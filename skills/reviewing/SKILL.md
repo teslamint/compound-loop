@@ -1,6 +1,6 @@
 ---
 name: reviewing
-description: "Multi-lane code review producing verified, deduplicated findings (mode:agent JSON per review-envelope.schema.json, or markdown pipe tables), and disciplined consumption of reviews received from anyone else. /reviewing or $reviewing: mandatorily after each subagent task, after completing a major feature, or before merge; optionally when stuck, before refactoring, or after a complex bugfix; whenever release-loop's Review phase fires; or whenever external feedback (a human reviewer, a bot, another agent) needs disciplined evaluation before you implement it."
+description: "Review code. /reviewing or $reviewing: mandatorily after each subagent task, after completing a major feature, or before merge; optionally when stuck, before refactoring, or after a complex bugfix; whenever release-loop's Review phase fires; or whenever external feedback (a human reviewer, a bot, another agent) needs disciplined evaluation before you implement it."
 ---
 
 # Reviewing
@@ -11,7 +11,7 @@ Purpose: produce multi-perspective findings that are verified and deduplicated -
 
 The reviewing consumer accepts only the complete one-time adoption branch below; all other post-approval reseals remain unauthorized.
 
-Plan-consumer contract lives in [references/plan-consumer-contract.md](references/plan-consumer-contract.md).
+When entering a plan-scoped review, read references/plan-consumer-contract.md and follow it before proceeding.
 
 ## Entry / Exit / Gate
 

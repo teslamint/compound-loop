@@ -1,6 +1,6 @@
 ---
 name: shipping
-description: Take reviewed, verified work from a clean local state to merged and cleaned up -- commit, push, open a PR, watch CI, resolve review feedback, gate the merge, and clean up the branch or worktree. /shipping or $shipping when review is clean and work is ready to ship, when release-loop's Ship phase fires, or on direct requests like "commit and open a PR", "ship this", "finish this branch".
+description: Ship: commit, push, PR, CI, merge, clean up. /shipping or $shipping when review is clean and work is ready to ship, when release-loop's Ship phase fires, or on direct requests like "commit and open a PR", "ship this", "finish this branch".
 ---
 
 # Shipping
@@ -13,7 +13,7 @@ From "review clean" to "merged and cleaned up," with evidence at every claim -- 
 - **Exit**: PR merged and cleaned up, or an explicit terminal state -- kept-as-is, discarded, escalated to human, or **preparation-only** (see Step 0).
 - **Gate**: merge is USER by default; `--auto` requires CI green and no open P0 (P1s addressed or explicitly deferred). `enforces: P7`
 
-Step 0: Capability Preflight moved to `references/capability-preflight.md`.
+When entering shipping on a harness whose capabilities are unknown or degraded, read references/capability-preflight.md and follow it before proceeding.
 
 ## Step 1: Verification Gate
 

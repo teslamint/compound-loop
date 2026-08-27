@@ -1,6 +1,6 @@
 ---
 name: designing
-description: Turn a feature idea into an approved, committed spec with measurable success criteria via collaborative dialogue. /designing or $designing when starting new feature work, when release-loop's Design phase fires, or whenever implementation is about to begin without an approved design -- including work that looks "too simple to need one".
+description: Turn an idea into a spec. /designing or $designing when starting new feature work, when release-loop's Design phase fires, or whenever implementation is about to begin without an approved design -- including work that looks "too simple to need one".
 ---
 
 # Designing
@@ -151,5 +151,5 @@ After the approval gate: scan the dialogue and the spec for **resolved** domain 
 
 The only skill invoked after `designing` is `planning`. Do not invoke any implementation, frontend, or scaffolding skill from here.
 
-Out of Scope moved to `references/out-of-scope.md`.
+When asked why a dropped capability is absent, read references/out-of-scope.md and follow it before proceeding.
 

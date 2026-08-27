@@ -13,7 +13,7 @@ description: Execute an approved plan to completion with review checkpoints, sur
 
 This consumer executes only the plan rules listed here; it does not require the full planning skill or its schema file.
 
-Plan-consumer contract lives in [references/plan-consumer-contract.md](references/plan-consumer-contract.md).
+When running the plan eligibility pre-flight, read references/plan-consumer-contract.md and follow it before proceeding.
 
 ### Shared literals used by implementing
 

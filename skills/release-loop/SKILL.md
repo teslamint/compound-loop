@@ -1,6 +1,6 @@
 ---
 name: release-loop
-description: "Drive a feature from idea to merged PR to retrospective through six phases: Design, Plan, Implement, Review, Ship, Retro. Each phase invokes a standalone compound-loop skill; this skill only sequences, gates, and persists state. /release-loop <feature> or $release-loop <feature>. Bare resume continues a live record; use <feature> resume when no live record exists."
+description: "Drive an idea to merged PR, retro, six phases. Each phase invokes a standalone compound-loop skill; this skill only sequences, gates, and persists state. /release-loop <feature> or $release-loop <feature>. Bare resume continues a live record; use <feature> resume when no live record exists."
 ---
 
 # Release Loop
@@ -18,7 +18,7 @@ Orchestrates the full lifecycle. Holds **no phase logic** — every phase is an 
 ## Standalone `--skip-plan` contract
 
 
-Plan-consumer contract lives in [references/plan-consumer-contract.md](references/plan-consumer-contract.md).
+When executing the --skip-plan gate, read references/plan-consumer-contract.md and follow it before proceeding.
 
 ### Minimum `--skip-plan` contract
 

@@ -1,6 +1,6 @@
 ---
 name: retrospective
-description: Measure outcomes against declared success criteria, reconcile carry-forward items, extract lessons, and feed the knowledge-compounding loop. /retrospective or $retrospective after a PR merges, at the end of a session or debugging arc, on direct request ("run a retro", "retrospective on this"), or when release-loop's Retro phase fires.
+description: Measure outcomes, carry-forward. /retrospective or $retrospective after a PR merges, at the end of a session or debugging arc, on direct request ("run a retro", "retrospective on this"), or when release-loop's Retro phase fires.
 ---
 
 # Retrospective
@@ -37,7 +37,7 @@ Gather what's available; degrade gracefully rather than blocking on a missing so
 
 Retrospective consumes only repo-relative origin, applicability, terminal-transition, coverage-selection, and frontmatter-immutability rules; it does not require the full planning skill or its schema file.
 
-Plan-consumer contract lives in [references/plan-consumer-contract.md](references/plan-consumer-contract.md).
+When entering a plan-covering retro, read references/plan-consumer-contract.md and follow it before proceeding.
 
 ### Origin and coverage selection
 
@@ -154,5 +154,5 @@ End every invocation with the exact terminal signal line from `schemas/headless-
 
 `compound` is the only skill invoked from inside `retrospective`, and only per Phase 7's gate. Nothing invokes `retrospective` automatically — `release-loop`'s Retro phase and direct user invocation are the only callers.
 
-Out of Scope moved to `references/out-of-scope.md`.
+When asked why a dropped capability is absent, read references/out-of-scope.md and follow it before proceeding.
 
