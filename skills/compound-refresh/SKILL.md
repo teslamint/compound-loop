@@ -1,6 +1,6 @@
 ---
 name: compound-refresh
-description: Refresh/consolidate/delete docs. /compound-refresh or $compound-refresh on direct request ("refresh my learnings", "audit docs/solutions/", "clean up stale docs", "consolidate overlapping docs"), or when compound flags an older doc as a refresh candidate. Do not trigger for general refactor or code-review work unless the user explicitly points at docs/solutions/.
+description: Refresh/delete docs. /compound-refresh or $compound-refresh on direct request ("refresh my learnings", "audit docs/solutions/", "clean up stale docs", "consolidate overlapping docs"), or when compound flags an older doc as a refresh candidate. Do not trigger for general refactor or code-review work unless the user explicitly points at docs/solutions/.
 ---
 
 # Compound Refresh

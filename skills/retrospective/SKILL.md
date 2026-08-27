@@ -23,14 +23,14 @@ Classify the source before collecting anything:
 | session-end | invoked at the close of a session with no PR (design/planning/debugging-only arc) |
 | ad-hoc | direct invocation with a named topic, no PR or session boundary |
 
-Check for `mode:headless` in arguments. In headless mode: no blocking questions, ambiguity resolves to the conservative default (see Phase 3/4), and the run ends with the exact terminal signal line from `schemas/headless-contract.md` — never an improvised variant.
+Check for `mode:headless` in arguments: no blocking questions, ambiguity resolves to the conservative default, and the run ends with the exact terminal signal line from `schemas/headless-contract.md`.
 
 ## Phase 2: Collect Data
 
 Gather what's available; degrade gracefully rather than blocking on a missing source.
 
 - **Git/PR metrics** (PR-merge mode): **Changed non-test lines**, commit count, review rounds, comments fixed/deferred, CI failures, duration from first spec commit to merge, units planned vs. completed. Shape per `schemas/retro-template.md`'s Release data table.
-- **Session-history search** (session-end mode, no PR): a pluggable capability, not a hard dependency — if a session-search tool is available, use it with a tight payload (topic, time window, one filter rule); if unavailable, skip and note the gap in the doc rather than blocking.
+- **Session-history search** (session-end mode, no PR): a pluggable capability — use a tight payload if available; if unavailable, skip and note the gap.
 - **Origin artifact**: Follow `Origin and coverage selection` below; with no plan, preserve the existing no-plan fallback. Otherwise, read the selected spec's `## Success Criteria` section verbatim (`skills/designing/references/spec-template.md` shape: statement + `Measured by`).
 
 ## Standalone plan contract
@@ -58,7 +58,7 @@ Retrospective never changes the plan body.
 Retrospective rejects any frontmatter mutation other than `status` and `completed_by`.
 Applicability is keyed to the plan's first commit after the terminal-state contract landed, not to its approval date; no terminal state is backfilled onto earlier plans.
 
-Transition validation inspects the actual parent-to-retro commit diff for every selected plan. It compares the committed plan bytes before and after that commit, allowing only `status` and `completed_by` frontmatter changes and rejecting any body or other-frontmatter mutation; mutation metadata never supplies the immutability verdict.
+Transition validation inspects the actual parent-to-retro commit diff for every selected plan, comparing the committed plan bytes before and after that commit, allowing only `status` and `completed_by` frontmatter changes and rejecting any body or other-frontmatter mutation; mutation metadata never supplies the immutability verdict.
 
 ## Phase 3: Measured vs. Declared (core)
 
@@ -66,24 +66,24 @@ For each criterion in the spec's Success Criteria section:
 
 1. Identify the proving command or judgment rubric exactly as declared — do not paraphrase it into something easier to run.
 2. **Run the command fresh, in this execution.** A prior claim in a commit message, PR body, or earlier retro is not evidence. `enforces: P3`
-3. Record the measured result next to the declared target and classify **Met / Partially Met / Not Met**, with the gap stated explicitly for anything short of Met. The Measured result cell uses the binary completion report form — `verified: <observation>` (naming the evidence tier where one applies; tier-free otherwise) or `unverified: <why the measurement could not run>`. For rubric-measured criteria the form reports evidence acquisition (`verified: <rubric applied, reading cited>`), never the judgment: the Verdict cell keeps Met / Partially Met / Not Met, and a `verified:` result can still carry Partially Met or Not Met; `unverified:` is never recorded as Met. The form binds Measured result cells only, not the doc's narrative prose.
+3. Record the measured result next to the declared target and classify **Met / Partially Met / Not Met**, with the gap stated explicitly for anything short of Met. The Measured result cell uses the binary completion report form — `verified: <observation>` (naming the evidence tier where one applies; tier-free otherwise) or `unverified: <why the measurement could not run>`. For rubric-measured criteria the form reports evidence acquisition (`verified: <rubric applied, reading cited>`), never the judgment: the Verdict cell keeps Met / Partially Met / Not Met, and a `verified:` result can still carry Partially Met or Not Met; `unverified:` is never recorded as Met.
 
-One row per criterion — vague summarization across criteria is banned. **If no spec exists, state that explicitly in the doc and skip this section.** Never reconstruct success criteria after the fact from what was actually built; a criterion invented post-hoc is not a measurement, it's a rationalization.
+One row per criterion — vague summarization across criteria is banned. **If no spec exists, state that explicitly and skip this section.** Never reconstruct success criteria after the fact.
 
 ## Phase 4: Carry-Forward Reconciliation
 
-Read the previous retro doc (most recent under `docs/retros/`), if any. For every item it registered, classify its trigger class — edit-based (fires on a named file or section edit), drift-based (fires on a named record deviating), or event-based (fires on a future occurrence) — before classifying its status as Done / In progress / Not started, citing the commit, PR, or file that proves it. An item from the previous retro that goes unmentioned here is a silent drop, which is itself a defect to report.
+Read the previous retro doc (most recent under `docs/retros/`), if any. For every item it registered, classify its trigger class — edit-based, drift-based, or event-based — before classifying its status as Done / In progress / Not started, citing the commit, PR, or file that proves it. An item unmentioned here is a silent drop, itself a defect to report.
 
 Reconcile mechanically, in four steps:
 
-1. Read the previous retro's `Carry-forward items registered` table, never its narrative. Its data-row count is registered N. A previous doc that carries no such table yields registered N = 0 and the degraded suffix on the reconciliation bullet: `— degraded: previous retro has no registration table`.
-2. Reconcile row by row, by name. Match each registered item name against the `Carry-forward from previous retro` table of this doc, ignoring case and surrounding whitespace. Counts that agree while the names do not are not a reconciliation.
-3. Record both counts in the template's reconciliation bullet — `- Reconciliation: registered <N>, accounted for <M>` — where M is this doc's row count. Both numbers are recorded, never only their agreement.
-4. A row naming an item the previous retro never registered is itself a defect, reported like a silent drop. It inflates M, and an inflated M can conceal an item that was dropped.
+1. Read the previous retro's `Carry-forward items registered` table, never its narrative. Its data-row count is registered N. A previous doc with no such table yields registered N = 0 and the degraded suffix: `— degraded: previous retro has no registration table`.
+2. Reconcile row by row, by name, ignoring case and surrounding whitespace. Counts that agree while the names do not are not a reconciliation.
+3. Record both counts in the reconciliation bullet — `- Reconciliation: registered <N>, accounted for <M>` — where M is this doc's row count.
+4. A row naming an item the previous retro never registered is itself a defect, reported like a silent drop, inflating M, which can conceal a dropped item.
 
 **Backward check** (`enforces: P3`): while reading the previous retro doc, verify its shape — an Interview Transcript section with a valid independence level, and no uncited findings. Record the result as this doc's `Previous doc shape` bullet: `conformant`, `violations recorded as findings`, or `pre-schema, exempt`. A violation becomes a finding in the current retro, never a silent repair; a previous doc predating the transcript schema is marked `pre-schema, exempt` and skipped. Running in a different execution than the one that wrote the doc, this check catches violations one cycle late but reliably.
 
-Register this cycle's new carry-forward items: type (architecture / performance / feature / edge-case / process) × priority (P1–P4). Push every item to a durable tracker (ROADMAP, issue tracker, or equivalent) — **never PR comments alone**, which are lost after merge.
+Register this cycle's new carry-forward items: type (architecture / performance / feature / edge-case / process) × priority (P1–P4). Push every item to a durable tracker (ROADMAP, issue tracker, or equivalent), never PR comments alone, which are lost after merge.
 
 ## Interview Protocol (governs Phases 4–5)
 
@@ -124,23 +124,23 @@ W1 through W4 raise the cost of a false `not-probed` claim; they do not remove i
 
 ## Phase 5: Findings & Lessons
 
-Findings use the three-part shape — **What happened / Why / How to apply** — bucketed into What Worked Well, What to Improve, Process Observations. Every finding cites something specific (a PR comment, a CI run, a review round); "tests caught bugs" is too vague, "the branch-level review caught the commit-threading bug that per-task review missed" is the bar. Never frame an acted-on review finding as "noise" or "trivial" — if it was worth fixing, it was legitimate.
+Findings use the three-part shape — **What happened / Why / How to apply** — bucketed into What Worked Well, What to Improve, Process Observations. Every finding cites something specific; "tests caught bugs" is too vague, "the branch-level review caught the commit-threading bug that per-task review missed" is the bar. Never frame an acted-on review finding as "noise" or "trivial": if it was worth fixing, it was legitimate.
 
 Distill the most important findings into **lessons**: quotable one-liners that are specific, evidence-backed, actionable, and **surprising** — "testing is good" does not qualify.
 
 ## Phase 6: Write the Retro Doc
 
-Write `docs/retros/YYYY-MM-DD-<context>-retro.md` following `schemas/retro-template.md` exactly — section order, table shapes, and the measured-vs-declared table are the contract other tooling may parse later. Do not invent additional top-level sections.
+Write `docs/retros/YYYY-MM-DD-<context>-retro.md` following `schemas/retro-template.md` exactly — section order and table shapes are the contract other tooling may parse later. Do not invent additional top-level sections.
 
 ## Phase 7: Headless Compound Invocation
 
-After writing the doc, invoke `compound` in `mode:headless` **only when at least one finding reaches reusable-lesson quality** — specific, surprising, and actionable enough to help a future occurrence, not every retro produces one. Skip the invocation silently (note "not attempted — no reusable lesson this cycle" in the doc's Compounding section) when nothing qualifies; do not force a thin doc into existence to satisfy this phase.
+After writing the doc, invoke `compound` in `mode:headless` **only when at least one finding reaches reusable-lesson quality**. Skip silently (note "not attempted — no reusable lesson this cycle") when nothing qualifies.
 
 When invoked, pass the qualifying finding as context and expect `compound`'s exact terminal signal (`Documentation complete — <path>` / `Documentation skipped — <reason>` / `Documentation failed — <reason>`, per `schemas/headless-contract.md`). Surface whichever line `compound` returned in this retro's Compounding section — do not paraphrase it.
 
 ## Phase 8: Commit & Report
 
-**Pre-commit check** (`enforces: P8`): the doc contains an Interview Transcript section with a valid independence level and a rounds-used count; in `self-checklist` mode the rows are the checklist answers. A missing section blocks the commit. A degraded level — `in-thread (approximated independence)` or `self-checklist` — must also name the capability that was absent, on the same `- Rounds used:` line; an unnamed capability blocks the commit. `mode:headless` is not an absent capability: the flag governs whether the user is asked blocking questions, not which worker dispatch the harness can perform. A strict dispatch budget is not an absent capability either: a budget is a choice about spend, not a missing primitive. A `self-checklist` claim names both facilitator channels of the ladder as absent — `no subagent primitive` and `no external facilitator CLI` — because rung 1 of `references/dispatch-degradation.md` (plugin root) names an external CLI facilitator that does not depend on the subagent primitive, so an absent subagent primitive alone still leaves a reachable facilitator. An `in-thread (approximated independence)` claim names why fresh context was unavailable.
+**Pre-commit check** (`enforces: P8`): the doc contains an Interview Transcript section with a valid independence level and a rounds-used count; in `self-checklist` mode the rows are the checklist answers. A missing section blocks the commit. A degraded level — `in-thread (approximated independence)` or `self-checklist` — must also name the capability that was absent, on the same `- Rounds used:` line; an unnamed capability blocks the commit. `mode:headless` is not an absent capability: the flag governs whether the user is asked blocking questions, not which worker dispatch the harness can perform. A strict dispatch budget is not an absent capability either: a budget is a choice about spend, not a missing primitive. A `self-checklist` claim names both facilitator channels of the ladder as absent — `no subagent primitive` and `no external facilitator CLI` — since the CLI facilitator named in `references/dispatch-degradation.md` (plugin root) is independent of the subagent primitive. An `in-thread (approximated independence)` claim names why fresh context was unavailable.
 
 Commit the retro document, every qualifying plan's `status`/`completed_by` frontmatter transition, and every applicable tracker update together in one commit. A retro commit that omits a qualifying plan or splits any transition into another commit is invalid.
 
@@ -148,11 +148,11 @@ Commit the retro document, every qualifying plan's `status`/`completed_by` front
 Report what was measured, what carried forward, and what — if anything — was compounded.
 
 End every invocation with the exact terminal signal line from `schemas/headless-contract.md`:
-`Retrospective complete — <path>` on success, `Retrospective skipped — <reason>` when no retro was warranted (e.g. nothing to measure and no session content), or `Retrospective failed — <reason>` on failure. This line is the last non-empty line of the report in every mode, not only headless.
+`Retrospective complete — <path>` on success, `Retrospective skipped — <reason>` when no retro was warranted (e.g. nothing to measure and no session content), or `Retrospective failed — <reason>` on failure — the last non-empty line of the report in every mode, not only headless.
 
 ## Handoff
 
-`compound` is the only skill invoked from inside `retrospective`, and only per Phase 7's gate. Nothing invokes `retrospective` automatically — `release-loop`'s Retro phase and direct user invocation are the only callers.
+`compound` is the only skill invoked from inside `retrospective`, and only per Phase 7's gate. Nothing invokes `retrospective` automatically: `release-loop`'s Retro phase and direct user invocation are the only callers.
 
 When asked why a dropped capability is absent, read references/out-of-scope.md and follow it before proceeding.
 

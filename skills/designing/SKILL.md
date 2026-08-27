@@ -33,11 +33,11 @@ cat CONCEPTS.md 2>/dev/null                 # authoritative vocabulary, if prese
 cat STRATEGY.md 2>/dev/null                 # target problem/persona, if present
 ```
 
-Look for carry-forward items from prior retros, existing patterns to follow, and recent changes that constrain the design space. **Verify before claiming absence** — a claim that something doesn't exist (a table, an endpoint, a dependency) must be checked against the codebase, not assumed; if unverified, label it as such.
+Look for carry-forward items from prior retros, existing patterns, and recent changes that constrain the design space. **Verify before claiming absence** — a claim that something doesn't exist must be checked against the codebase, not assumed; if unverified, label it as such.
 
 ## Step 2: Scope Check
 
-Flag immediately if the request spans multiple independent subsystems, different owners, or independently-shippable parts. Decompose into sub-projects first; each gets its own `designing` cycle. Don't spend dialogue refining a project that needs splitting first.
+Flag immediately if the request spans multiple independent subsystems, different owners, or independently-shippable parts. Decompose into sub-projects first; each gets its own `designing` cycle.
 
 ## Step 3: Scope Tiering
 
@@ -55,17 +55,17 @@ Tier gates probe depth (Step 5) and which spec sections are material (Step 8). I
 
 *(Scope note: the fast path skips dialogue steps only — Steps 10–12, independent review through the human gate, always still apply.)*
 
-If the request already has specific acceptance criteria, references an existing pattern to follow, and describes exact expected behavior with constrained scope, skip Steps 5-6. Confirm understanding, present a short spec only when a durable handoff to `planning` would help, and move on.
+If the request already has specific acceptance criteria, references an existing pattern, and describes exact expected behavior with constrained scope, skip Steps 5-6. Confirm understanding, present a short spec only when a durable handoff to `planning` would help, and move on.
 
 ## Step 5: Rigor-Gap Probes
 
-Before proposing approaches, scan the opening for gaps: evidence, specificity, counterfactual, attachment (+durability for Deep-product). This is internal analysis — raise only the gaps actually present, folded into normal dialogue, never as a checklist fired at the user. See `references/rigor-probes.md` for the gap definitions, concrete probe questions, and tier scaling (skip Lightweight / 4 for Standard / 5 for Deep-product). **One gap = one open-ended probe** — never bundle two gaps into one question. `enforces: P4`
+Before proposing approaches, scan the opening for gaps: evidence, specificity, counterfactual, attachment (+durability for Deep-product) — internal analysis, raising only gaps actually present, folded into normal dialogue, never as a checklist fired at the user. See `references/rigor-probes.md` for the gap definitions, concrete probe questions, and tier scaling (skip Lightweight / 4 for Standard / 5 for Deep-product). **One gap = one open-ended probe** — never bundle two gaps into one question. `enforces: P4`
 
 ## Step 6: Collaborative Dialogue
 
 Follow `references/question-tools.md` for the blocking-tool table and the open-ended-vs-menu test. Ask what the user is already thinking before offering your own framing. Start broad (problem, users, value), then narrow (constraints, exclusions, edge cases). All rigor-gap probes from Step 5 must fire before Step 7.
 
-**Integration check before exiting dialogue**: mentally combine what's been said so far (user-stated X + user-stated Y + your default Z) and probe any non-obvious downstream consequence the one-question-at-a-time flow hasn't surfaced yet — one probe per genuine combination effect.
+**Integration check before exiting dialogue**: combine what's been said so far and probe any non-obvious downstream consequence the one-question-at-a-time flow hasn't surfaced yet — one probe per genuine combination effect.
 
 Exit when the idea is clear and no integration-check questions are pending, or the user explicitly wants to proceed.
 
@@ -74,9 +74,9 @@ Exit when the idea is clear and no integration-check questions are pending, or t
 If multiple plausible directions remain, present 2-3 concrete approaches; otherwise state the recommendation directly.
 
 - **Anti-anchoring**: present all approaches before recommending — a recommendation shown first anchors the conversation prematurely.
-- **Granularity discipline**: name mechanism-level distinctions and product-relevant trade-offs (e.g. "pause as a rule property" vs "pause as an event filter"), never implementation specifics (column names, file paths, service classes) — those are `planning`'s job.
+- **Granularity discipline**: name mechanism-level distinctions and product-relevant trade-offs, never implementation specifics (column names, file paths, service classes) — those are `planning`'s job.
 - Use at least one non-obvious angle (inversion, constraint removal, analogy) rather than variations on one axis.
-- Optionally include one deliberately higher-upside challenger alongside the baseline — omit when the baseline is clearly right or the work is already over-scoped.
+- Optionally include one deliberately higher-upside challenger — omit when the baseline is clearly right or the work is already over-scoped.
 
 Template per approach:
 
@@ -115,13 +115,13 @@ Requirements get stable R-IDs, grouped by concern, only when the spec's scope wa
 
 ## Step 10: Independent Review Gate
 
-Before the user sees the spec, get a review from a fresh perspective — distinct from the user's own review in Step 12. Dispatch per `references/dispatch-degradation.md`: native reviewer subagent (most capable model) first; the `advisor` tool if the harness provides one and no subagent primitive exists; if neither is available, state that explicitly and perform a distanced self-review pass instead of skipping silently.
+Before the user sees the spec, get a review from a fresh perspective — distinct from the user's own review in Step 12. Dispatch per `references/dispatch-degradation.md`: native reviewer subagent (most capable model) first; the `advisor` tool if the harness provides one and no subagent primitive exists; if neither is available, state that explicitly and self-review instead of skipping silently.
 
 Treat independent review as mandatory for schema or pipeline changes, not optional ceremony.
 
-**Empirical grounding sub-step** (pilot-proven, `enforces: P3`): any spec example that names a specific existing file, line, or behavior — especially Testing-section fixture targets — must be checked against the live repo (grep/dry-run), not just reviewed for internal logic. Two independent reviews of the same spec both missed a fixture target that a one-line grep would have falsified; internal-logic review and live-repo grounding are different checks (see docs/solutions/workflow-issues/spec-review-empirical-grounding-gap.md where present).
+**Empirical grounding sub-step** (pilot-proven, `enforces: P3`): any spec example naming a specific existing file, line, or behavior — especially Testing-section fixture targets — must be checked against the live repo (grep/dry-run), not just reviewed for internal logic (see docs/solutions/workflow-issues/spec-review-empirical-grounding-gap.md where present).
 
-**Live assumption evidence**: whenever a spec makes a live assumption, retain it in `Assumptions and Preconditions` with exactly these five fields: claim, exact command, observation timestamp, concise result, and evidence source. Independent review must rerun the retained command or inspect the retained evidence source before treating the assumption as grounded. Never commit secrets, credentials, personal data, or unbounded raw command output as evidence; when output is unsafe or too large, store a committed sanitized evidence artifact and reference that artifact from the retained record instead of pasting the raw output. For post-approval observable-behavior drift and addendum content authority, link to `docs/solutions/workflow-issues/review-introduced-state-machine-deviation.md` rather than duplicating its guidance.
+**Live assumption evidence**: whenever a spec makes a live assumption, retain it in `Assumptions and Preconditions` with exactly these five fields: claim, exact command, observation timestamp, concise result, and evidence source. Independent review must rerun the retained command or inspect the retained evidence source before treating the assumption as grounded. Never commit secrets, credentials, personal data, or unbounded raw command output as evidence; when output is unsafe or too large, store a committed sanitized evidence artifact and reference that artifact from the retained record instead of pasting the raw output. For post-approval observable-behavior drift and addendum content authority, link to `docs/solutions/workflow-issues/review-introduced-state-machine-deviation.md`.
 
 ## Step 11: Spec Self-Review
 
@@ -143,9 +143,9 @@ Wait for the user's response. Changes requested → revise, re-run Step 11, re-c
 
 ## Step 13: Vocabulary Capture (tail, conditional)
 
-Runs only when `CONCEPTS.md` already exists at repo root — creation and bootstrapping stay owned by `compound`/`compound-refresh`. Domain terms are born in design dialogue, and waiting for a solved problem to capture them leaves the glossary blind to them; this step is the capture point at birth. `enforces: P5` (one canonical term, defined once).
+Runs only when `CONCEPTS.md` already exists at repo root — creation and bootstrapping stay owned by `compound`/`compound-refresh`. Domain terms are born in design dialogue, and waiting for a solved problem to capture them leaves the glossary blind; this step is the capture point at birth. `enforces: P5` (one canonical term, defined once).
 
-After the approval gate: scan the dialogue and the spec for **resolved** domain terms — terms whose precise local meaning the conversation actively pinned down, not terms mentioned in passing. Resolved means settled, not still under discussion; it runs last because the final canonical name often emerges only at approval. For each: add if missing, refine if new precision surfaced, no action if consistent. Glossary purity rules follow `compound`'s: domain entities, named processes, and status concepts only — no file paths, class names, or implementation decisions. Apply edits silently.
+After the approval gate: scan the dialogue and the spec for **resolved** domain terms — terms whose precise local meaning the conversation actively pinned down, not terms mentioned in passing. For each: add if missing, refine if new precision surfaced, no action if consistent. Glossary purity rules follow `compound`'s: domain entities, named processes, and status concepts only. Apply edits silently.
 
 ## Handoff
 

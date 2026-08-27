@@ -1,6 +1,6 @@
 ---
 name: compound
-description: Document solved problems in docs/solutions/. /compound or $compound right after verifying a fix, when retrospective invokes it in mode:headless with a qualifying finding, or on direct request ("document this", "compound this fix").
+description: Document a fix. /compound or $compound right after verifying a fix, when retrospective invokes it in mode:headless with a qualifying finding, or on direct request ("document this", "compound this fix").
 ---
 
 # Compound

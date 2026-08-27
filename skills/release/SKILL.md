@@ -1,6 +1,6 @@
 ---
 name: release
-description: Cut a release: CHANGELOG, USER gate, tag. /release or $release; mode:headless for a prepare-only handoff or a SemVer argument to propose that exact version.
+description: Cut a release. /release or $release; mode:headless for a prepare-only handoff or a SemVer argument to propose that exact version.
 ---
 
 # Release
