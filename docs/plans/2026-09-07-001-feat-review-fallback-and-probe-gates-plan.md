@@ -2,10 +2,11 @@
 schema: plan/v1
 title: Local Review Fallback and Planned-Probe Gates
 type: feat
-status: draft
+status: approved
 date: 2026-09-07
 execution: code
 origin: docs/specs/2026-09-07-review-fallback-and-probe-gates-design.md
+body_seal: c54796c9aadffb9308e74656a2bee5180cd941edc8183f8a0926cb6cb727c707
 ---
 
 # Local Review Fallback and Planned-Probe Gates Implementation Plan
