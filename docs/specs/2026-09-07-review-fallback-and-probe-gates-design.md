@@ -1,6 +1,6 @@
 ---
 title: Local review fallback and planned-probe gates
-status: draft
+status: approved
 date: 2026-09-07
 schema: spec/v1
 ---
