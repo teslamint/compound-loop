@@ -417,11 +417,14 @@ def command_audit(args):
         row = unit_report(ctx, unit_id)
         if row["status"] == "pass" and ctx.dispatched(unit_id) and not ctx.briefed(unit_id):
             row["status"] = "unbriefed"
-        row["owner_stamped"] = [
-            probe_id
-            for probe_id in ctx.units[unit_id].probes
-            if ctx.records(probe_id)
-        ]
+        owner_stamped = []
+        for probe_id in ctx.units[unit_id].probes:
+            record = ctx.latest_record(probe_id)
+            if record is None:
+                continue
+            if unit_id in parse_list(record.get("late_for", "[]")):
+                owner_stamped.append(probe_id)
+        row["owner_stamped"] = owner_stamped
         sys.stdout.write(json.dumps(row) + "\n")
     return 0
 
@@ -544,7 +547,8 @@ def command_record(args):
     late_for = [
         unit.id
         for unit in sorted(ctx.units.values(), key=lambda item: int(item.id[1:]))
-        if probe.id in unit.prerequisites and unit.id != probe.owner and ctx.dispatched(unit.id)
+        if (probe.id in unit.prerequisites or unit.id == probe.owner)
+        and ctx.dispatched(unit.id)
     ]
 
     stem = "probe-%s-%d" % (probe.id, attempt)
