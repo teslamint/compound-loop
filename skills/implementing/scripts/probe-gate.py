@@ -130,7 +130,18 @@ def parse_plan(path):
     probe = None
     in_probes = False
     in_steps = False
+    in_fence = False
     for number, line in enumerate(text.splitlines(), 1):
+        stripped = line.strip()
+        if stripped.startswith("```") or stripped.startswith("~~~"):
+            if not in_fence:
+                in_probes = False
+                in_steps = False
+                probe = None
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
         match = UNIT_RE.match(line)
         if match:
             in_probes = False
@@ -151,7 +162,9 @@ def parse_plan(path):
             in_steps = False
             if unit is not None:
                 unit.prerequisites = [
-                    item.strip() for item in match.group(1).split(",") if item.strip()
+                    item.strip()
+                    for item in match.group(1).split("#", 1)[0].split(",")
+                    if item.strip()
                 ]
             continue
         if not in_probes:
@@ -272,6 +285,20 @@ class Context(object):
                 found.append((int(match.group(2)), key))
         found.sort()
         return found
+
+    def next_attempt(self, probe_id):
+        used = set()
+        pattern = re.compile(
+            r"^evidence/U\d+/probe-%s-(\d+)(?:\.md|\.raw\.txt)$" % probe_id
+        )
+        for key in self.owned:
+            match = pattern.match(key)
+            if match:
+                used.add(int(match.group(1)))
+        attempt = 1
+        while attempt in used:
+            attempt += 1
+        return attempt
 
     def latest_record(self, probe_id):
         found = self.records(probe_id)
@@ -404,15 +431,32 @@ def command_validate(args):
 
 def command_check(args):
     ctx = Context(args)
+    if not ctx.errors and args.unit not in ctx.units:
+        reason = "unknown unit %s" % args.unit
+        sys.stdout.write(
+            json.dumps(
+                {
+                    "unit": args.unit,
+                    "prerequisites": [],
+                    "status": "invalid",
+                    "reason": reason,
+                }
+            )
+            + "\n"
+        )
+        sys.stderr.write(reason + "\n")
+        return 2
     sys.stdout.write(json.dumps(unit_report(ctx, args.unit)) + "\n")
     return 0
 
 
 def command_audit(args):
     ctx = Context(args)
+    if ctx.errors:
+        for reason in ctx.errors:
+            sys.stderr.write(reason + "\n")
+        return 2
     unit_ids = sorted(ctx.units, key=lambda value: int(value[1:]))
-    if not unit_ids and ctx.errors:
-        unit_ids = []
     for unit_id in unit_ids:
         row = unit_report(ctx, unit_id)
         if row["status"] == "pass" and ctx.dispatched(unit_id) and not ctx.briefed(unit_id):
@@ -451,7 +495,7 @@ def evaluate(clauses, exit_status, stdout, stderr):
 def derive_outcome(clauses, exit_status, stdout, stderr, completed):
     if completed and (exit_status == 127 or re.search(r"command not found", stderr)):
         return "unavailable"
-    if not completed or (exit_status is not None and (exit_status < 0 or exit_status > 128)):
+    if not completed or (exit_status is not None and exit_status < 0):
         return "failed"
     if evaluate(clauses, exit_status, stdout, stderr):
         return "match"
@@ -539,10 +583,7 @@ def command_record(args):
     fallback = probe.fields.get("fallback", "none").strip()
     fallback_used = outcome == "unavailable" and fallback.lower() != "none"
 
-    attempt = 1
-    existing = ctx.records(probe.id)
-    if existing:
-        attempt = existing[-1][0] + 1
+    attempt = ctx.next_attempt(probe.id)
 
     late_for = [
         unit.id
@@ -603,6 +644,10 @@ def command_record(args):
         "%s/.tmp/%s.md" % (ctx.root, stem),
         md_target,
     )
+
+    for leftover in sorted(tmp_dir.glob("probe-%s-*" % probe.id)):
+        if leftover.is_file():
+            leftover.unlink()
 
     text = ctx.progress.read_text(encoding="utf-8")
     if not text.endswith("\n"):
