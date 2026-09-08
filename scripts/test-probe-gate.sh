@@ -121,6 +121,33 @@ plan_variant() {
   local file="$1" variant="$2"
   plan_head "$file"
   case "$variant" in
+    fenced-in-unit)
+      cat >>"$file" <<EOF
+## U1: Fixture unit one
+
+Probes:
+  P1:
+    command: printf 'marker-ok\n'
+    expected: stdout contains marker-ok
+    fallback: none
+    evidence: ${ARTIFACT_ROOT}/evidence/U1/probe-P1-<attempt>.md
+
+Template for future units:
+
+\`\`\`markdown
+## U9: Template unit
+
+Probes:                             # optional; this unit owns each listed probe
+  P<N>:
+    command: <shell command>
+Prerequisites: P<N>, P<M>           # optional; probes whose pass evidence must exist
+\`\`\`
+
+## U3: Fixture unit three
+
+Prerequisites: P1
+EOF
+      ;;
     dangling)
       cat >>"$file" <<EOF
 ## U1: Fixture unit one
@@ -582,6 +609,74 @@ case_check_late_forbids_dispatch() {
   end
 }
 
+case_validate_fenced_in_unit() {
+  begin validate-fenced-in-unit
+  local repo out rc
+  repo="$(fixture_with_plan validate-fenced-in-unit fenced-in-unit)"
+  out="$(python3 "$GATE" validate --plan "$repo/$PLAN_REL" 2>&1)"
+  rc=$?
+  check_eq "0" "$rc" "validate exit status"
+  check_eq "" "$out" "validate output"
+  check_eq "missing" "$(check_status "$repo" U3)" "check U3"
+  end
+}
+
+case_exit_status_above_128() {
+  begin exit-status-above-128
+  local repo
+  repo="$(fixture_probe exit-status-above-128 "sh -c 'exit 200'" "exit 200" "none")"
+  record_p1 "$repo"
+  check_contains "$(ledger "$repo")" "implement: probe P1 attempt=1 outcome=match" "ledger line"
+  end
+}
+
+case_attempt_skips_owned_raw() {
+  begin attempt-skips-owned-raw
+  local repo rc
+  repo="$(fixture_default attempt-skips-owned-raw)"
+  own_artifact "$repo" "evidence/U1/probe-P1-1.raw.txt" "stale raw output"
+  printf 'stale\n' >"$repo/$ARTIFACT_ROOT/.tmp/probe-P1-1.md"
+  gate "$repo" record --probe P1 >/dev/null 2>&1
+  rc=$?
+  check_eq "0" "$rc" "record exit status"
+  check_contains "$(ledger "$repo")" "implement: probe P1 attempt=2 outcome=match" "ledger line"
+  if [ ! -f "$repo/$ARTIFACT_ROOT/evidence/U1/probe-P1-2.md" ]; then
+    fail "attempt 2 evidence record missing"
+  fi
+  local leftover
+  for leftover in "$repo/$ARTIFACT_ROOT/.tmp"/probe-P1-*; do
+    if [ -e "$leftover" ]; then
+      fail "temporary probe files left behind"
+    fi
+  done
+  record_p2 "$repo"
+  check_eq "pass" "$(check_status "$repo" U3)" "check U3"
+  end
+}
+
+case_check_unknown_unit() {
+  begin check-unknown-unit
+  local repo out rc
+  repo="$(fixture_default check-unknown-unit)"
+  out="$(gate "$repo" check --unit U9 2>&1)"
+  rc=$?
+  check_eq "2" "$rc" "check exit status"
+  check_contains "$out" "unknown unit U9" "check reason"
+  check_contains "$out" '"status": "invalid"' "check status"
+  end
+}
+
+case_audit_unreadable_plan() {
+  begin audit-unreadable-plan
+  local repo out rc
+  repo="$(fixture_default audit-unreadable-plan)"
+  out="$(python3 "$GATE" audit --all --repo "$repo" --progress-path "$PROGRESS" --plan docs/plans/nope.md 2>&1)"
+  rc=$?
+  check_eq "2" "$rc" "audit exit status"
+  check_contains "$out" "plan unreadable" "audit reason"
+  end
+}
+
 validate_case() {
   # validate_case CASE_NAME VARIANT REASON
   begin "$1"
@@ -615,6 +710,11 @@ case_expected_unparseable
 case_outcome_derivation
 case_invalid
 case_check_late_forbids_dispatch
+case_validate_fenced_in_unit
+case_exit_status_above_128
+case_attempt_skips_owned_raw
+case_check_unknown_unit
+case_audit_unreadable_plan
 validate_case validate-dangling dangling "dangling prerequisite"
 validate_case validate-double-owned double-owned "owned by more than one unit"
 validate_case validate-command-with-steps command-with-steps "command probe carries steps"
