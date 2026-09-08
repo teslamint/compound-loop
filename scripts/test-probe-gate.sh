@@ -410,6 +410,9 @@ case_owner_stamped_not_late() {
   own_artifact "$repo" "briefs/U1-brief.md" "U1 brief"
   record_p1 "$repo"
   check_eq "pass" "$(check_status "$repo" U1)" "check U1"
+  if ! grep -q 'late_for: \[U1\]' "$repo/$ARTIFACT_ROOT/evidence/U1/probe-P1-1.md"; then
+    fail "record does not stamp the owner in late_for"
+  fi
   local stamped status
   stamped="$(audit_field "$repo" U1 owner_stamped)"
   status="$(audit_field "$repo" U1 status)"
