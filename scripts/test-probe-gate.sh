@@ -1,0 +1,626 @@
+#!/usr/bin/env bash
+# Fixture tests for skills/implementing/scripts/probe-gate.py.
+set -u
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+GATE="$ROOT/skills/implementing/scripts/probe-gate.py"
+PUBLISHER="$ROOT/skills/implementing/scripts/phase-artifact-integrity.py"
+FIXTURE="$(mktemp -d "${TMPDIR:-/tmp}/probe-gate.XXXXXX")"
+trap 'rm -rf "$FIXTURE"' EXIT
+
+PLAN_REL="docs/plans/2026-09-07-001-feat-fixture-plan.md"
+ARTIFACT_ROOT=".release-loop/runs/2026-09-07-001-feat-fixture-plan"
+PROGRESS="$ARTIFACT_ROOT/progress.md"
+
+FAILURES=0
+CASE=""
+CASE_OK=1
+
+begin() {
+  CASE="$1"
+  CASE_OK=1
+}
+
+fail() {
+  CASE_OK=0
+  printf 'FAIL %s: %s\n' "$CASE" "$1" >&2
+}
+
+check_eq() {
+  if [ "$1" != "$2" ]; then
+    fail "$3: expected '$1' got '$2'"
+  fi
+}
+
+check_contains() {
+  case "$1" in
+    *"$2"*) : ;;
+    *) fail "$3: '$2' not found" ;;
+  esac
+}
+
+check_not_contains() {
+  case "$1" in
+    *"$2"*) fail "$3: '$2' unexpectedly found" ;;
+    *) : ;;
+  esac
+}
+
+end() {
+  if [ "$CASE_OK" -eq 1 ]; then
+    printf 'PASS %s\n' "$CASE"
+  else
+    FAILURES=$((FAILURES + 1))
+  fi
+}
+
+# ---------------------------------------------------------------- plan writers
+
+plan_head() {
+  cat >"$1" <<'EOF'
+---
+schema: plan/v1
+status: approved
+---
+
+# Fixture plan
+
+Fixture plan body for probe-gate tests.
+
+EOF
+}
+
+# plan_base FILE P1COMMAND P1EXPECTED P1FALLBACK
+plan_base() {
+  local file="$1" p1cmd="$2" p1exp="$3" p1fb="$4"
+  plan_head "$file"
+  cat >>"$file" <<EOF
+## U1: Fixture unit one
+
+Probes:
+  P1:
+    command: ${p1cmd}
+    expected: ${p1exp}
+    fallback: ${p1fb}
+    evidence: ${ARTIFACT_ROOT}/evidence/U1/probe-P1-<attempt>.md
+  P2:
+    command: procedure
+    steps:
+      1. Open the fixture console.
+      2. Read the fixture banner.
+    expected: stdout contains marker-ok
+    fallback: none
+    evidence: ${ARTIFACT_ROOT}/evidence/U1/probe-P2-<attempt>.md
+
+## U3: Fixture unit three
+
+Prerequisites: P1, P2
+EOF
+}
+
+plan_default() {
+  plan_base "$1" "printf 'marker-ok\n'" "stdout contains marker-ok" "none"
+}
+
+plan_tab() {
+  plan_head "$1"
+  {
+    printf '## U1: Fixture unit one\n\n'
+    printf 'Probes:\n'
+    printf '  P1:\n'
+    printf '\tcommand: printf 1\n'
+    printf '    expected: stdout contains marker-ok\n'
+    printf '    fallback: none\n'
+    printf '    evidence: %s/evidence/U1/probe-P1-<attempt>.md\n' "$ARTIFACT_ROOT"
+    printf '\n## U3: Fixture unit three\n\nPrerequisites: P1\n'
+  } >>"$1"
+}
+
+plan_variant() {
+  # plan_variant FILE VARIANT
+  local file="$1" variant="$2"
+  plan_head "$file"
+  case "$variant" in
+    dangling)
+      cat >>"$file" <<EOF
+## U1: Fixture unit one
+
+Probes:
+  P1:
+    command: printf 'marker-ok\n'
+    expected: stdout contains marker-ok
+    fallback: none
+    evidence: ${ARTIFACT_ROOT}/evidence/U1/probe-P1-<attempt>.md
+
+## U3: Fixture unit three
+
+Prerequisites: P9
+EOF
+      ;;
+    double-owned)
+      cat >>"$file" <<EOF
+## U1: Fixture unit one
+
+Probes:
+  P1:
+    command: printf 'marker-ok\n'
+    expected: stdout contains marker-ok
+    fallback: none
+    evidence: ${ARTIFACT_ROOT}/evidence/U1/probe-P1-<attempt>.md
+
+## U2: Fixture unit two
+
+Probes:
+  P1:
+    command: printf 'marker-ok\n'
+    expected: stdout contains marker-ok
+    fallback: none
+    evidence: ${ARTIFACT_ROOT}/evidence/U2/probe-P1-<attempt>.md
+EOF
+      ;;
+    command-with-steps)
+      cat >>"$file" <<EOF
+## U1: Fixture unit one
+
+Probes:
+  P1:
+    command: printf 'marker-ok\n'
+    steps:
+      1. Not allowed on a command probe.
+    expected: stdout contains marker-ok
+    fallback: none
+    evidence: ${ARTIFACT_ROOT}/evidence/U1/probe-P1-<attempt>.md
+EOF
+      ;;
+    procedure-without-steps)
+      cat >>"$file" <<EOF
+## U1: Fixture unit one
+
+Probes:
+  P2:
+    command: procedure
+    expected: stdout contains marker-ok
+    fallback: none
+    evidence: ${ARTIFACT_ROOT}/evidence/U1/probe-P2-<attempt>.md
+EOF
+      ;;
+    self-prerequisite)
+      cat >>"$file" <<EOF
+## U1: Fixture unit one
+
+Probes:
+  P1:
+    command: printf 'marker-ok\n'
+    expected: stdout contains marker-ok
+    fallback: none
+    evidence: ${ARTIFACT_ROOT}/evidence/U1/probe-P1-<attempt>.md
+
+Prerequisites: P1
+EOF
+      ;;
+    procedure-exit-clause)
+      cat >>"$file" <<EOF
+## U1: Fixture unit one
+
+Probes:
+  P2:
+    command: procedure
+    steps:
+      1. Open the fixture console.
+      2. Read the fixture banner.
+    expected: exit 0; stdout contains marker-ok
+    fallback: none
+    evidence: ${ARTIFACT_ROOT}/evidence/U1/probe-P2-<attempt>.md
+EOF
+      ;;
+    unparseable)
+      cat >>"$file" <<EOF
+## U1: Fixture unit one
+
+Probes:
+  P1:
+    command: printf 'marker-ok\n'
+    expected: prints something useful
+    fallback: none
+    evidence: ${ARTIFACT_ROOT}/evidence/U1/probe-P1-<attempt>.md
+
+## U3: Fixture unit three
+
+Prerequisites: P1
+EOF
+      ;;
+    *)
+      printf 'unknown plan variant %s\n' "$variant" >&2
+      exit 1
+      ;;
+  esac
+}
+
+# ------------------------------------------------------------------- fixtures
+
+new_repo() {
+  # new_repo NAME  -> prints repo path; plan must be written by the caller hook
+  local name="$1"
+  local repo="$FIXTURE/$name"
+  mkdir -p "$repo/docs/plans"
+  git -C "$repo" init -q -b main
+  git -C "$repo" config user.name fixture
+  git -C "$repo" config user.email fixture@example.invalid
+  git -C "$repo" config commit.gpgsign false
+  git -C "$repo" config core.autocrlf false
+  git -C "$repo" config core.safecrlf false
+  printf '%s\n' "$repo"
+}
+
+seal_repo() {
+  local repo="$1"
+  printf 'fixture\n' >"$repo/README.md"
+  git -C "$repo" add -A >/dev/null 2>&1
+  git -C "$repo" commit -qm 'fixture base' >/dev/null 2>&1
+  python3 "$PUBLISHER" initialize --repo "$repo" --plan "$PLAN_REL" >/dev/null
+}
+
+fixture_default() {
+  local repo
+  repo="$(new_repo "$1")"
+  plan_default "$repo/$PLAN_REL"
+  seal_repo "$repo"
+  printf '%s\n' "$repo"
+}
+
+fixture_with_plan() {
+  # fixture_with_plan NAME VARIANT
+  local repo
+  repo="$(new_repo "$1")"
+  plan_variant "$repo/$PLAN_REL" "$2"
+  seal_repo "$repo"
+  printf '%s\n' "$repo"
+}
+
+fixture_probe() {
+  # fixture_probe NAME COMMAND EXPECTED FALLBACK
+  local repo
+  repo="$(new_repo "$1")"
+  plan_base "$repo/$PLAN_REL" "$2" "$3" "$4"
+  seal_repo "$repo"
+  printf '%s\n' "$repo"
+}
+
+own_artifact() {
+  # own_artifact REPO TARGET_RELATIVE CONTENT
+  local repo="$1" target="$2" content="$3" name
+  name="$(basename "$target")"
+  mkdir -p "$repo/$ARTIFACT_ROOT/.tmp"
+  printf '%s\n' "$content" >"$repo/$ARTIFACT_ROOT/.tmp/$name"
+  python3 "$PUBLISHER" publish --repo "$repo" --progress-path "$PROGRESS" \
+    --source "$ARTIFACT_ROOT/.tmp/$name" --target "$ARTIFACT_ROOT/$target" >/dev/null
+}
+
+gate() {
+  local repo="$1"
+  shift
+  python3 "$GATE" "$@" --repo "$repo" --progress-path "$PROGRESS" --plan "$PLAN_REL"
+}
+
+record_p1() {
+  gate "$1" record --probe P1 >/dev/null 2>&1
+}
+
+record_p2() {
+  local repo="$1"
+  printf 'marker-ok observed by hand\n' >"$FIXTURE/observed-$$.txt"
+  gate "$repo" record --probe P2 --observer alice --observed-file "$FIXTURE/observed-$$.txt" >/dev/null 2>&1
+}
+
+record_both() {
+  record_p1 "$1"
+  record_p2 "$1"
+}
+
+status_of() {
+  python3 -c 'import json,sys; print(json.loads(sys.stdin.read())["status"])'
+}
+
+check_status() {
+  gate "$1" check --unit "$2" 2>/dev/null | status_of
+}
+
+audit_field() {
+  # audit_field REPO UNIT FIELD
+  gate "$1" audit --all 2>/dev/null | python3 -c '
+import json, sys
+unit, field = sys.argv[1], sys.argv[2]
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    row = json.loads(line)
+    if row.get("unit") == unit:
+        value = row.get(field)
+        print(json.dumps(value) if not isinstance(value, str) else value)
+        break
+else:
+    print("NOROW")
+' "$2" "$3"
+}
+
+ledger() {
+  cat "$1/$PROGRESS"
+}
+
+# ----------------------------------------------------------------------- cases
+
+case_pass() {
+  begin pass
+  local repo
+  repo="$(fixture_default pass)"
+  record_both "$repo"
+  check_eq "pass" "$(check_status "$repo" U3)" "check U3"
+  check_not_contains "$(ledger "$repo")" "late_for" "ledger"
+  end
+}
+
+case_unavailable_with_fallback() {
+  begin unavailable-with-fallback
+  local repo
+  repo="$(fixture_probe unavailable-with-fallback "sh -c 'exit 127'" "stdout contains marker-ok" "read the value from the spec table")"
+  record_both "$repo"
+  check_eq "pass" "$(check_status "$repo" U3)" "check U3"
+  check_contains "$(ledger "$repo")" "outcome=unavailable" "ledger"
+  end
+}
+
+case_missing() {
+  begin missing
+  local repo
+  repo="$(fixture_default missing)"
+  check_eq "missing" "$(check_status "$repo" U3)" "check U3 before record"
+  record_both "$repo"
+  check_eq "pass" "$(check_status "$repo" U3)" "check U3 after record"
+  check_contains "$(ledger "$repo")" "implement: probe P1 attempt=1 outcome=match" "ledger line"
+  check_contains "$(ledger "$repo")" "evidence=$ARTIFACT_ROOT/evidence/U1/probe-P1-1.md" "ledger evidence"
+  [ -f "$repo/$ARTIFACT_ROOT/evidence/U1/probe-P1-1.raw.txt" ] || fail "raw output not published"
+  end
+}
+
+case_late() {
+  begin late
+  local repo
+  repo="$(fixture_default late)"
+  own_artifact "$repo" "briefs/U3-brief.md" "U3 brief"
+  record_both "$repo"
+  check_eq "late" "$(check_status "$repo" U3)" "check U3"
+  end
+}
+
+case_dispatch_without_gate() {
+  begin dispatch-without-gate
+  local repo
+  repo="$(fixture_default dispatch-without-gate)"
+  own_artifact "$repo" "briefs/U3-brief.md" "U3 brief"
+  record_both "$repo"
+  check_eq "late" "$(audit_field "$repo" U3 status)" "audit U3"
+  end
+}
+
+case_owner_stamped_not_late() {
+  begin owner-stamped-not-late
+  local repo
+  repo="$(fixture_default owner-stamped-not-late)"
+  own_artifact "$repo" "briefs/U1-brief.md" "U1 brief"
+  record_p1 "$repo"
+  check_eq "pass" "$(check_status "$repo" U1)" "check U1"
+  local stamped status
+  stamped="$(audit_field "$repo" U1 owner_stamped)"
+  status="$(audit_field "$repo" U1 status)"
+  check_contains "$stamped" "P1" "audit owner_stamped"
+  if [ "$status" = "late" ]; then
+    fail "audit U1 status is late"
+  fi
+  end
+}
+
+case_redispatch_keeps_late() {
+  begin redispatch-keeps-late
+  local repo
+  repo="$(fixture_default redispatch-keeps-late)"
+  own_artifact "$repo" "briefs/U3-brief.md" "U3 brief"
+  record_both "$repo"
+  own_artifact "$repo" "briefs/U3-brief-2.md" "U3 brief second dispatch"
+  check_eq "late" "$(check_status "$repo" U3)" "check U3"
+  end
+}
+
+case_unbriefed() {
+  begin unbriefed
+  local repo
+  repo="$(fixture_default unbriefed)"
+  record_both "$repo"
+  sed -i.bak 's|^current_unit: null$|current_unit: U3|' "$repo/$PROGRESS"
+  rm -f "$repo/$PROGRESS.bak"
+  check_eq "unbriefed" "$(audit_field "$repo" U3 status)" "audit U3"
+  end
+}
+
+case_brief_after_probe() {
+  begin brief-after-probe
+  local repo
+  repo="$(fixture_default brief-after-probe)"
+  own_artifact "$repo" "reports/U3-report.md" "U3 report without commits"
+  record_both "$repo"
+  own_artifact "$repo" "briefs/U3-brief.md" "U3 brief published late"
+  check_eq "late" "$(check_status "$repo" U3)" "check U3"
+  end
+}
+
+case_code_ancestor_of_probe() {
+  begin code-ancestor-of-probe
+  local repo head
+  repo="$(fixture_default code-ancestor-of-probe)"
+  record_both "$repo"
+  head="$(git -C "$repo" rev-parse HEAD)"
+  own_artifact "$repo" "reports/U3-report.md" "Commit $head landed for U3."
+  check_eq "late" "$(audit_field "$repo" U3 status)" "audit U3"
+  end
+}
+
+case_unavailable_without_fallback() {
+  begin unavailable-without-fallback
+  local repo
+  repo="$(fixture_probe unavailable-without-fallback "sh -c 'exit 127'" "stdout contains marker-ok" "none")"
+  record_both "$repo"
+  check_eq "unavailable" "$(check_status "$repo" U3)" "check U3"
+  end
+}
+
+case_failed() {
+  begin failed
+  local repo
+  repo="$(fixture_probe failed "sh -c 'kill -TERM \$\$'" "stdout contains marker-ok" "none")"
+  record_both "$repo"
+  check_eq "failed" "$(check_status "$repo" U3)" "check U3"
+  end
+}
+
+case_contradiction() {
+  begin contradiction
+  local repo
+  repo="$(fixture_probe contradiction "sh -c \"printf 'other\n'\"" "stdout contains marker-ok" "none")"
+  record_both "$repo"
+  check_eq "contradiction" "$(check_status "$repo" U3)" "check U3"
+  end
+}
+
+case_record_without_output() {
+  begin record-without-output
+  local repo rc
+  repo="$(fixture_probe record-without-output "sh -c 'exit 0'" "exit 0" "none")"
+  gate "$repo" record --probe P1 >/dev/null 2>&1
+  rc=$?
+  check_eq "2" "$rc" "record exit status"
+  if [ -d "$repo/$ARTIFACT_ROOT/evidence/U1" ]; then
+    if [ -n "$(ls -A "$repo/$ARTIFACT_ROOT/evidence/U1")" ]; then
+      fail "evidence published for an empty-output probe"
+    fi
+  fi
+  check_not_contains "$(ledger "$repo")" "implement: probe P1" "ledger untouched"
+  gate "$repo" record --probe P2 >/dev/null 2>&1
+  rc=$?
+  check_eq "2" "$rc" "procedure record without observer"
+  end
+}
+
+case_procedure_without_observed_file() {
+  begin procedure-without-observed-file
+  local repo rc
+  repo="$(fixture_default procedure-without-observed-file)"
+  gate "$repo" record --probe P2 --observer alice >/dev/null 2>&1
+  rc=$?
+  check_eq "2" "$rc" "observer without observed file"
+  check_not_contains "$(ledger "$repo")" "implement: probe P2" "ledger untouched"
+  printf 'marker-ok observed by hand\n' >"$FIXTURE/observed-procedure.txt"
+  gate "$repo" record --probe P2 --observer alice --observed-file "$FIXTURE/observed-procedure.txt" >/dev/null 2>&1
+  rc=$?
+  check_eq "0" "$rc" "procedure record with both flags"
+  check_contains "$(ledger "$repo")" "implement: probe P2 attempt=1 outcome=match" "ledger line"
+  end
+}
+
+case_expected_unparseable() {
+  begin expected-unparseable
+  local repo out rc
+  repo="$(fixture_with_plan expected-unparseable unparseable)"
+  out="$(python3 "$GATE" validate --plan "$repo/$PLAN_REL" 2>&1)"
+  rc=$?
+  check_eq "2" "$rc" "validate exit status"
+  check_contains "$out" "expected unparseable" "validate reason"
+  check_eq "invalid" "$(check_status "$repo" U3)" "check U3"
+  end
+}
+
+case_outcome_derivation() {
+  begin outcome-derivation
+  local repo
+  repo="$(fixture_probe derivation-unavailable "sh -c 'exit 127'" "stdout contains marker-ok" "none")"
+  record_p1 "$repo"
+  check_contains "$(ledger "$repo")" "implement: probe P1 attempt=1 outcome=unavailable" "exit 127"
+  repo="$(fixture_probe derivation-contradiction "sh -c \"printf 'other\n'\"" "stdout contains marker-ok" "none")"
+  record_p1 "$repo"
+  check_contains "$(ledger "$repo")" "implement: probe P1 attempt=1 outcome=contradiction" "other output"
+  repo="$(fixture_probe derivation-failed "sh -c 'kill -TERM \$\$'" "stdout contains marker-ok" "none")"
+  record_p1 "$repo"
+  check_contains "$(ledger "$repo")" "implement: probe P1 attempt=1 outcome=failed" "killed command"
+  repo="$(fixture_probe derivation-match "sh -c \"printf 'marker-ok\n'\"" "exit 0; stdout contains marker-ok; stdout matches [^[:space:]]" "none")"
+  record_p1 "$repo"
+  check_contains "$(ledger "$repo")" "implement: probe P1 attempt=1 outcome=match" "posix class clause"
+  end
+}
+
+case_invalid() {
+  begin invalid
+  local repo status
+  repo="$(new_repo invalid)"
+  plan_tab "$repo/$PLAN_REL"
+  seal_repo "$repo"
+  status="$(check_status "$repo" U3)"
+  check_eq "invalid" "$status" "check U3"
+  end
+}
+
+case_check_late_forbids_dispatch() {
+  begin check-late-forbids-dispatch
+  local repo
+  repo="$(fixture_default check-late-forbids-dispatch)"
+  own_artifact "$repo" "briefs/U3-brief.md" "U3 brief"
+  record_both "$repo"
+  check_eq "late" "$(check_status "$repo" U3)" "check U3"
+  printf -- '- 2026-09-08T00:00:00Z implement: U3 dispatched prerequisites=[P1,P2] gate=pass\n' >>"$repo/$PROGRESS"
+  check_eq "late" "$(audit_field "$repo" U3 status)" "audit U3 after forced dispatch"
+  end
+}
+
+validate_case() {
+  # validate_case CASE_NAME VARIANT REASON
+  begin "$1"
+  local repo out rc
+  repo="$(fixture_with_plan "$1" "$2")"
+  out="$(python3 "$GATE" validate --plan "$repo/$PLAN_REL" 2>&1)"
+  rc=$?
+  check_eq "2" "$rc" "validate exit status"
+  check_contains "$out" "$3" "validate reason"
+  end
+}
+
+# -------------------------------------------------------------------- driver
+
+case_pass
+case_unavailable_with_fallback
+case_missing
+case_late
+case_dispatch_without_gate
+case_owner_stamped_not_late
+case_redispatch_keeps_late
+case_unbriefed
+case_brief_after_probe
+case_code_ancestor_of_probe
+case_unavailable_without_fallback
+case_failed
+case_contradiction
+case_record_without_output
+case_procedure_without_observed_file
+case_expected_unparseable
+case_outcome_derivation
+case_invalid
+case_check_late_forbids_dispatch
+validate_case validate-dangling dangling "dangling prerequisite"
+validate_case validate-double-owned double-owned "owned by more than one unit"
+validate_case validate-command-with-steps command-with-steps "command probe carries steps"
+validate_case validate-procedure-without-steps procedure-without-steps "procedure probe without steps"
+validate_case validate-self-prerequisite self-prerequisite "self prerequisite"
+validate_case validate-procedure-exit-clause procedure-exit-clause "procedure probe carries exit clause"
+
+if [ "$FAILURES" -ne 0 ]; then
+  printf '%d probe gate case(s) failed\n' "$FAILURES" >&2
+  exit 1
+fi
+printf 'probe gate fixtures OK\n'

@@ -1,0 +1,674 @@
+#!/usr/bin/env python3
+"""Planned-probe gate for the implementing skill.
+
+Subcommands:
+  validate  structural checks on a plan's Probes/Prerequisites blocks
+  check     prerequisite gate status for one unit
+  audit     one row per unit plus informational owner stamps
+  record    execute a probe, publish an evidence record, append the ledger
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import platform
+import re
+import socket
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import phase_artifact_core as core  # noqa: E402
+
+PRECEDENCE = (
+    "invalid",
+    "late",
+    "contradiction",
+    "failed",
+    "unavailable",
+    "missing",
+    "unbriefed",
+    "pass",
+)
+
+POSIX_CLASSES = {
+    "[:alpha:]": "a-zA-Z",
+    "[:digit:]": "0-9",
+    "[:alnum:]": "a-zA-Z0-9",
+    "[:space:]": " \\t\\n\\r\\f\\v",
+    "[:blank:]": " \\t",
+    "[:upper:]": "A-Z",
+    "[:lower:]": "a-z",
+    "[:xdigit:]": "0-9A-Fa-f",
+    "[:word:]": "0-9A-Za-z_",
+    "[:punct:]": "!-/:-@\\[-`{-~",
+    "[:cntrl:]": "\\x00-\\x1f\\x7f",
+    "[:print:]": "\\x20-\\x7e",
+    "[:graph:]": "\\x21-\\x7e",
+}
+
+UNIT_RE = re.compile(r"^##\s+U(\d+)\s*:")
+PROBE_RE = re.compile(r"^  P(\d+):\s*$")
+FIELD_RE = re.compile(r"^    ([a-z_]+):\s?(.*)$")
+STEP_RE = re.compile(r"^      \d+\.\s+\S")
+PREREQ_RE = re.compile(r"^Prerequisites:\s*(.*)$")
+SHA_RE = re.compile(r"\b[0-9a-f]{40}\b")
+
+REQUIRED_FIELDS = ("command", "expected", "fallback", "evidence")
+
+
+# --------------------------------------------------------------- plan parsing
+
+
+class Probe(object):
+    def __init__(self, ident, owner, line):
+        self.id = ident
+        self.owner = owner
+        self.line = line
+        self.fields = {}
+        self.steps = []
+
+    @property
+    def is_procedure(self):
+        return self.fields.get("command", "").strip() == "procedure"
+
+
+class Unit(object):
+    def __init__(self, ident):
+        self.id = ident
+        self.probes = []
+        self.prerequisites = []
+
+
+def translate_ere(pattern):
+    for key, value in POSIX_CLASSES.items():
+        pattern = pattern.replace(key, value)
+    return pattern
+
+
+def parse_expected(text):
+    """Return (clauses, error). Each clause is (stream, kind, operand)."""
+    raw = text.strip()
+    if not raw:
+        return None, "empty"
+    clauses = []
+    for part in raw.split("; "):
+        part = part.strip()
+        match = re.match(r"^exit (\d+)$", part)
+        if match:
+            clauses.append(("exit", "exit", int(match.group(1))))
+            continue
+        match = re.match(r"^(stdout|stderr) (contains|matches) (.+)$", part)
+        if not match:
+            return None, "unparseable"
+        stream, kind, operand = match.group(1), match.group(2), match.group(3)
+        if kind == "matches":
+            try:
+                re.compile(translate_ere(operand))
+            except re.error:
+                return None, "unparseable"
+        clauses.append((stream, kind, operand))
+    return clauses, None
+
+
+def parse_plan(path):
+    """Return (units, probes, errors)."""
+    errors = []
+    units = {}
+    probes = {}
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        return {}, {}, ["plan unreadable: %s" % exc]
+
+    unit = None
+    probe = None
+    in_probes = False
+    in_steps = False
+    for number, line in enumerate(text.splitlines(), 1):
+        match = UNIT_RE.match(line)
+        if match:
+            in_probes = False
+            in_steps = False
+            probe = None
+            unit = units.setdefault("U" + match.group(1), Unit("U" + match.group(1)))
+            continue
+        if line.strip() == "Probes:" and not line.startswith(" "):
+            if unit is None:
+                errors.append("line %d: Probes block outside a unit" % number)
+            in_probes = True
+            in_steps = False
+            probe = None
+            continue
+        match = PREREQ_RE.match(line)
+        if match:
+            in_probes = False
+            in_steps = False
+            if unit is not None:
+                unit.prerequisites = [
+                    item.strip() for item in match.group(1).split(",") if item.strip()
+                ]
+            continue
+        if not in_probes:
+            continue
+        if not line.strip():
+            in_probes = False
+            in_steps = False
+            probe = None
+            continue
+        match = PROBE_RE.match(line)
+        if match:
+            ident = "P" + match.group(1)
+            probe = Probe(ident, unit.id if unit else None, number)
+            in_steps = False
+            if ident in probes:
+                errors.append("%s: owned by more than one unit" % ident)
+            else:
+                probes[ident] = probe
+            if unit is not None:
+                unit.probes.append(ident)
+            continue
+        match = FIELD_RE.match(line)
+        if match and probe is not None:
+            key, value = match.group(1), match.group(2)
+            if key == "steps":
+                in_steps = True
+                if value.strip():
+                    errors.append("%s: steps must be a list" % probe.id)
+                continue
+            in_steps = False
+            probe.fields[key] = value
+            continue
+        if in_steps and STEP_RE.match(line):
+            probe.steps.append(line.strip())
+            continue
+        errors.append("line %d: malformed probe block line" % number)
+        in_probes = False
+        in_steps = False
+        probe = None
+
+    for ident in sorted(probes, key=lambda value: int(value[1:])):
+        probe = probes[ident]
+        for field in REQUIRED_FIELDS:
+            if field not in probe.fields:
+                errors.append("%s: missing %s" % (ident, field))
+        expected = probe.fields.get("expected", "")
+        clauses, problem = parse_expected(expected)
+        if problem:
+            errors.append("%s: expected unparseable" % ident)
+        elif probe.is_procedure and any(item[1] == "exit" for item in clauses):
+            errors.append("%s: procedure probe carries exit clause" % ident)
+        if probe.is_procedure and not probe.steps:
+            errors.append("%s: procedure probe without steps" % ident)
+        if not probe.is_procedure and probe.steps:
+            errors.append("%s: command probe carries steps" % ident)
+        evidence = probe.fields.get("evidence", "")
+        shape = r"^\.release-loop/runs/[^/]+/evidence/%s/probe-%s-<attempt>\.md$" % (
+            probe.owner,
+            ident,
+        )
+        if probe.owner is None or not re.match(shape, evidence.strip()):
+            errors.append("%s: evidence path does not match the required shape" % ident)
+
+    for unit in units.values():
+        for prereq in unit.prerequisites:
+            if prereq not in probes:
+                errors.append("%s: dangling prerequisite %s" % (unit.id, prereq))
+            elif probes[prereq].owner == unit.id:
+                errors.append("%s: self prerequisite %s" % (unit.id, prereq))
+
+    return units, probes, errors
+
+
+# ------------------------------------------------------------------- context
+
+
+class Context(object):
+    def __init__(self, args):
+        self.repo = Path(args.repo).resolve(strict=True)
+        self.progress_relative = args.progress_path
+        self.progress, values = core.validate_progress(self.repo, args.progress_path)
+        self.root = values["artifact_root"]
+        self.ledger_values = values
+        self.plan_path = plan_path(self.repo, args.plan)
+        self.units, self.probes, self.errors = parse_plan(self.plan_path)
+        _, _, self.journal = core.read_journal(self.repo, self.root)
+        self.owned = dict(self.journal["owned"])
+        self.ledger_text = self.progress.read_text(encoding="utf-8")
+
+    # -- ownership helpers
+
+    def owns(self, pattern):
+        return [key for key in self.owned if re.match(pattern, key)]
+
+    def dispatched(self, unit):
+        number = unit[1:]
+        if self.owns(r"^briefs/U%s-brief[^/]*\.md$" % number):
+            return True
+        if self.owns(r"^reports/U%s-report[^/]*\.md$" % number):
+            return True
+        if self.ledger_values.get("current_unit") == unit:
+            return True
+        if re.search(r"Unit %s: complete" % number, self.ledger_text):
+            return True
+        if re.search(r"implement: U%s dispatched" % number, self.ledger_text):
+            return True
+        return False
+
+    def briefed(self, unit):
+        return bool(self.owns(r"^briefs/U%s-brief[^/]*\.md$" % unit[1:]))
+
+    def records(self, probe_id):
+        found = []
+        pattern = re.compile(r"^evidence/(U\d+)/probe-%s-(\d+)\.md$" % probe_id)
+        for key in self.owned:
+            match = pattern.match(key)
+            if match:
+                found.append((int(match.group(2)), key))
+        found.sort()
+        return found
+
+    def latest_record(self, probe_id):
+        found = self.records(probe_id)
+        if not found:
+            return None
+        attempt, key = found[-1]
+        path = self.repo / self.root / key
+        try:
+            values = read_frontmatter(path)
+        except OSError:
+            return None
+        values["_attempt"] = attempt
+        values["_path"] = "%s/%s" % (self.root, key)
+        return values
+
+    def anchor_late(self, unit, subject_head):
+        if not subject_head:
+            return False
+        for key in self.owns(r"^reports/U%s-report[^/]*\.md$" % unit[1:]):
+            try:
+                text = (self.repo / self.root / key).read_text(encoding="utf-8")
+            except OSError:
+                continue
+            for sha in SHA_RE.findall(text):
+                result = subprocess.run(
+                    ("git", "merge-base", "--is-ancestor", sha, subject_head),
+                    cwd=str(self.repo),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+                if result.returncode == 0:
+                    return True
+        return False
+
+
+def plan_path(repo, value):
+    candidate = Path(value)
+    if candidate.is_absolute():
+        return candidate
+    return repo / value
+
+
+def read_frontmatter(path):
+    text = path.read_text(encoding="utf-8")
+    values = {}
+    if text.startswith("---\n"):
+        body = text[4:].split("\n---", 1)[0]
+        for line in body.splitlines():
+            if ":" in line:
+                key, value = line.split(":", 1)
+                values[key.strip()] = value.strip()
+    return values
+
+
+def parse_list(value):
+    value = (value or "").strip()
+    if value.startswith("[") and value.endswith("]"):
+        value = value[1:-1]
+    return [item.strip() for item in value.split(",") if item.strip()]
+
+
+def worst(statuses):
+    for name in PRECEDENCE:
+        if name in statuses:
+            return name
+    return "pass"
+
+
+# ------------------------------------------------------------------ gate core
+
+
+def unit_report(ctx, unit_id):
+    if ctx.errors:
+        return {"unit": unit_id, "prerequisites": [], "status": "invalid"}
+    unit = ctx.units.get(unit_id)
+    prerequisites = []
+    statuses = []
+    if unit is not None:
+        for prereq in unit.prerequisites:
+            record = ctx.latest_record(prereq)
+            if record is None:
+                prerequisites.append(
+                    {
+                        "id": prereq,
+                        "status": "missing",
+                        "evidence": None,
+                        "recorded_at": None,
+                        "late_for": [],
+                    }
+                )
+                statuses.append("missing")
+                continue
+            outcome = record.get("outcome", "")
+            fallback_used = record.get("fallback_used", "false") == "true"
+            late_for = parse_list(record.get("late_for", "[]"))
+            if outcome == "match":
+                status = "pass"
+            elif outcome == "unavailable":
+                status = "pass" if fallback_used else "unavailable"
+            elif outcome in ("contradiction", "failed"):
+                status = outcome
+            else:
+                status = "failed"
+            if unit_id in late_for or ctx.anchor_late(unit_id, record.get("subject_head")):
+                status = "late"
+            prerequisites.append(
+                {
+                    "id": prereq,
+                    "status": status,
+                    "evidence": record.get("_path"),
+                    "recorded_at": record.get("recorded_at"),
+                    "late_for": late_for,
+                }
+            )
+            statuses.append(status)
+    return {"unit": unit_id, "prerequisites": prerequisites, "status": worst(statuses)}
+
+
+def command_validate(args):
+    path = Path(args.plan)
+    if not path.is_absolute() and args.repo:
+        path = Path(args.repo).resolve() / args.plan
+    _, _, errors = parse_plan(path)
+    if errors:
+        for reason in errors:
+            sys.stdout.write(reason + "\n")
+        return 2
+    return 0
+
+
+def command_check(args):
+    ctx = Context(args)
+    sys.stdout.write(json.dumps(unit_report(ctx, args.unit)) + "\n")
+    return 0
+
+
+def command_audit(args):
+    ctx = Context(args)
+    unit_ids = sorted(ctx.units, key=lambda value: int(value[1:]))
+    if not unit_ids and ctx.errors:
+        unit_ids = []
+    for unit_id in unit_ids:
+        row = unit_report(ctx, unit_id)
+        if row["status"] == "pass" and ctx.dispatched(unit_id) and not ctx.briefed(unit_id):
+            row["status"] = "unbriefed"
+        row["owner_stamped"] = [
+            probe_id
+            for probe_id in ctx.units[unit_id].probes
+            if ctx.records(probe_id)
+        ]
+        sys.stdout.write(json.dumps(row) + "\n")
+    return 0
+
+
+# --------------------------------------------------------------------- record
+
+
+def evaluate(clauses, exit_status, stdout, stderr):
+    for stream, kind, operand in clauses:
+        if kind == "exit":
+            if exit_status != operand:
+                return False
+            continue
+        text = stdout if stream == "stdout" else stderr
+        if kind == "contains":
+            if operand not in text:
+                return False
+        else:
+            if not re.search(translate_ere(operand), text):
+                return False
+    return True
+
+
+def derive_outcome(clauses, exit_status, stdout, stderr, completed):
+    if completed and (exit_status == 127 or re.search(r"command not found", stderr)):
+        return "unavailable"
+    if not completed or (exit_status is not None and (exit_status < 0 or exit_status > 128)):
+        return "failed"
+    if evaluate(clauses, exit_status, stdout, stderr):
+        return "match"
+    return "contradiction"
+
+
+def host_string():
+    return "%s:%s:%s" % (socket.gethostname(), platform.system().lower(), platform.machine())
+
+
+def timestamp():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def command_record(args):
+    ctx = Context(args)
+    if ctx.errors:
+        for reason in ctx.errors:
+            sys.stderr.write(reason + "\n")
+        return 2
+    probe = ctx.probes.get(args.probe)
+    if probe is None:
+        sys.stderr.write("unknown probe %s\n" % args.probe)
+        return 2
+    clauses, problem = parse_expected(probe.fields["expected"])
+    if problem:
+        sys.stderr.write("%s: expected unparseable\n" % probe.id)
+        return 2
+
+    procedure = probe.is_procedure
+    if procedure and not (args.observer and args.observed_file):
+        sys.stderr.write("procedure probe requires --observer and --observed-file\n")
+        return 2
+    if not os.access(str(ctx.progress), os.W_OK):
+        sys.stderr.write("ledger is not writable: %s\n" % ctx.progress_relative)
+        return 2
+
+    head = subprocess.run(
+        ("git", "rev-parse", "HEAD"),
+        cwd=str(ctx.repo),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        universal_newlines=True,
+    )
+    subject_head = head.stdout.strip() if head.returncode == 0 else ""
+
+    completed = True
+    if procedure:
+        exit_status = None
+        try:
+            observed_text = Path(args.observed_file).read_text(encoding="utf-8")
+        except OSError as exc:
+            sys.stderr.write("observed file unreadable: %s\n" % exc)
+            return 2
+        stdout, stderr = observed_text, ""
+        raw_text = observed_text
+        if not observed_text.strip():
+            sys.stderr.write("procedure probe produced no observation\n")
+            return 2
+        outcome = "match" if evaluate(clauses, None, stdout, stderr) else "contradiction"
+    else:
+        try:
+            result = subprocess.run(
+                probe.fields["command"],
+                shell=True,
+                cwd=str(ctx.repo),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                universal_newlines=True,
+                timeout=600,
+            )
+            exit_status = result.returncode
+            stdout, stderr = result.stdout, result.stderr
+        except subprocess.TimeoutExpired:
+            completed = False
+            exit_status = None
+            stdout, stderr = "", ""
+        if completed and exit_status == 0 and not stdout and not stderr:
+            sys.stderr.write("probe completed with no observable output\n")
+            return 2
+        raw_text = "--- stdout ---\n%s--- stderr ---\n%s" % (stdout, stderr)
+        outcome = derive_outcome(clauses, exit_status, stdout, stderr, completed)
+
+    fallback = probe.fields.get("fallback", "none").strip()
+    fallback_used = outcome == "unavailable" and fallback.lower() != "none"
+
+    attempt = 1
+    existing = ctx.records(probe.id)
+    if existing:
+        attempt = existing[-1][0] + 1
+
+    late_for = [
+        unit.id
+        for unit in sorted(ctx.units.values(), key=lambda item: int(item.id[1:]))
+        if probe.id in unit.prerequisites and unit.id != probe.owner and ctx.dispatched(unit.id)
+    ]
+
+    stem = "probe-%s-%d" % (probe.id, attempt)
+    tmp_dir = ctx.repo / ctx.root / ".tmp"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    raw_tmp = tmp_dir / (stem + ".raw.txt")
+    raw_tmp.write_text(raw_text, encoding="utf-8")
+    digest = core.sha256(raw_tmp)
+
+    raw_target = "%s/evidence/%s/%s.raw.txt" % (ctx.root, probe.owner, stem)
+    md_target = "%s/evidence/%s/%s.md" % (ctx.root, probe.owner, stem)
+
+    observed = " ".join(sanitize(raw_text).split())[:400] or "(no observation)"
+    record_lines = [
+        "---",
+        "schema: evidence-record/v1",
+        "kind: planned-probe",
+        "id: %s" % probe.id,
+        "owner: %s" % probe.owner,
+        "subject_head: %s" % subject_head,
+        "host: %s" % host_string(),
+        "command: %s" % ("procedure" if procedure else probe.fields["command"]),
+        "expected: %s" % probe.fields["expected"],
+        "observed: %s" % observed,
+        "exit_status: %s" % ("null" if exit_status is None else exit_status),
+        "outcome: %s" % outcome,
+        "fallback_used: %s" % ("true" if fallback_used else "false"),
+        "late_for: [%s]" % ", ".join(late_for),
+        "raw_output: %s" % raw_target,
+        "artifact_digest: %s" % digest,
+        "observer: %s" % (args.observer or "null"),
+        "recorded_at: %s" % timestamp(),
+        "---",
+        "",
+        "# Probe %s attempt %d" % (probe.id, attempt),
+        "",
+        "Outcome: %s" % outcome,
+        "",
+    ]
+    md_tmp = tmp_dir / (stem + ".md")
+    md_tmp.write_text("\n".join(record_lines), encoding="utf-8")
+
+    core.publish(
+        ctx.repo,
+        ctx.progress_relative,
+        "%s/.tmp/%s.raw.txt" % (ctx.root, stem),
+        raw_target,
+    )
+    core.publish(
+        ctx.repo,
+        ctx.progress_relative,
+        "%s/.tmp/%s.md" % (ctx.root, stem),
+        md_target,
+    )
+
+    text = ctx.progress.read_text(encoding="utf-8")
+    if not text.endswith("\n"):
+        text += "\n"
+    text += "- %s implement: probe %s attempt=%d outcome=%s evidence=%s head=%s host=%s\n" % (
+        timestamp(),
+        probe.id,
+        attempt,
+        outcome,
+        md_target,
+        subject_head,
+        socket.gethostname(),
+    )
+    ctx.progress.write_text(text, encoding="utf-8")
+    sys.stdout.write(json.dumps({"probe": probe.id, "attempt": attempt, "outcome": outcome, "evidence": md_target}) + "\n")
+    return 0
+
+
+def sanitize(text):
+    cleaned = re.sub(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+", "<redacted-email>", text)
+    cleaned = re.sub(r"(?i)(token|secret|password|api[_-]?key)\s*[:=]\s*\S+", r"\1=<redacted>", cleaned)
+    return cleaned
+
+
+# ----------------------------------------------------------------------- main
+
+
+def add_common(parser, need_progress=True):
+    parser.add_argument("--repo", default=".")
+    parser.add_argument("--progress-path", required=need_progress)
+    parser.add_argument("--plan", required=True)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="probe-gate.py")
+    subparsers = parser.add_subparsers(dest="command")
+
+    validate = subparsers.add_parser("validate")
+    validate.add_argument("--repo", default=None)
+    validate.add_argument("--progress-path", default=None)
+    validate.add_argument("--plan", required=True)
+    validate.set_defaults(func=command_validate)
+
+    check = subparsers.add_parser("check")
+    check.add_argument("--unit", required=True)
+    add_common(check)
+    check.set_defaults(func=command_check)
+
+    audit = subparsers.add_parser("audit")
+    audit.add_argument("--all", action="store_true")
+    add_common(audit)
+    audit.set_defaults(func=command_audit)
+
+    record = subparsers.add_parser("record")
+    record.add_argument("--probe", required=True)
+    record.add_argument("--observer", default=None)
+    record.add_argument("--observed-file", default=None)
+    add_common(record)
+    record.set_defaults(func=command_record)
+
+    args = parser.parse_args(argv)
+    if not getattr(args, "func", None):
+        parser.print_usage(sys.stderr)
+        return 2
+    try:
+        return args.func(args)
+    except core.ArtifactBlocked as exc:
+        sys.stderr.write("%s\n" % exc)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
