@@ -148,6 +148,63 @@ Prerequisites: P<N>, P<M>           # optional; probes whose pass evidence must 
 Prerequisites: P1
 EOF
       ;;
+    indented-fence-marker)
+      cat >>"$file" <<EOF
+## U1: Fixture unit one
+
+Probes:
+  P1:
+    command: printf 'marker-ok\n'
+    expected: stdout contains marker-ok
+    fallback: none
+    evidence: ${ARTIFACT_ROOT}/evidence/U1/probe-P1-<attempt>.md
+
+## U3: Fixture unit three
+
+An indented example line, which CommonMark treats as code content:
+
+    \`\`\`
+
+Prerequisites: P1
+EOF
+      ;;
+    mismatched-fence-char)
+      cat >>"$file" <<EOF
+## U1: Fixture unit one
+
+Probes:
+  P1:
+    command: printf 'marker-ok\n'
+    expected: stdout contains marker-ok
+    fallback: none
+    evidence: ${ARTIFACT_ROOT}/evidence/U1/probe-P1-<attempt>.md
+
+## U3: Fixture unit three
+
+~~~text
+\`\`\`
+~~~
+
+Prerequisites: P1
+EOF
+      ;;
+    unclosed-fence)
+      cat >>"$file" <<EOF
+## U1: Fixture unit one
+
+Probes:
+  P1:
+    command: printf 'marker-ok\n'
+    expected: stdout contains marker-ok
+    fallback: none
+    evidence: ${ARTIFACT_ROOT}/evidence/U1/probe-P1-<attempt>.md
+
+## U3: Fixture unit three
+
+\`\`\`markdown
+Prerequisites: P1
+EOF
+      ;;
     dangling)
       cat >>"$file" <<EOF
 ## U1: Fixture unit one
@@ -621,6 +678,19 @@ case_validate_fenced_in_unit() {
   end
 }
 
+prereq_kept_case() {
+  # prereq_kept_case CASE_NAME VARIANT
+  begin "$1"
+  local repo out rc
+  repo="$(fixture_with_plan "$1" "$2")"
+  out="$(python3 "$GATE" validate --plan "$repo/$PLAN_REL" 2>&1)"
+  rc=$?
+  check_eq "0" "$rc" "validate exit status"
+  check_eq "" "$out" "validate output"
+  check_eq "missing" "$(check_status "$repo" U3)" "check U3"
+  end
+}
+
 case_exit_status_above_128() {
   begin exit-status-above-128
   local repo
@@ -715,6 +785,9 @@ case_exit_status_above_128
 case_attempt_skips_owned_raw
 case_check_unknown_unit
 case_audit_unreadable_plan
+prereq_kept_case validate-indented-fence-marker indented-fence-marker
+prereq_kept_case validate-mismatched-fence-char mismatched-fence-char
+validate_case validate-unclosed-fence unclosed-fence "unclosed fence"
 validate_case validate-dangling dangling "dangling prerequisite"
 validate_case validate-double-owned double-owned "owned by more than one unit"
 validate_case validate-command-with-steps command-with-steps "command probe carries steps"

@@ -57,6 +57,7 @@ PROBE_RE = re.compile(r"^  P(\d+):\s*$")
 FIELD_RE = re.compile(r"^    ([a-z_]+):\s?(.*)$")
 STEP_RE = re.compile(r"^      \d+\.\s+\S")
 PREREQ_RE = re.compile(r"^Prerequisites:\s*(.*)$")
+FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 SHA_RE = re.compile(r"\b[0-9a-f]{40}\b")
 
 REQUIRED_FIELDS = ("command", "expected", "fallback", "evidence")
@@ -130,17 +131,19 @@ def parse_plan(path):
     probe = None
     in_probes = False
     in_steps = False
-    in_fence = False
+    fence = None
     for number, line in enumerate(text.splitlines(), 1):
-        stripped = line.strip()
-        if stripped.startswith("```") or stripped.startswith("~~~"):
-            if not in_fence:
-                in_probes = False
-                in_steps = False
-                probe = None
-            in_fence = not in_fence
+        marker = FENCE_RE.match(line)
+        run = marker.group(1) if marker else ""
+        if fence is not None:
+            if run and run[0] == fence[0] and len(run) >= fence[1]:
+                fence = None
             continue
-        if in_fence:
+        if run:
+            fence = (run[0], len(run), number)
+            in_probes = False
+            in_steps = False
+            probe = None
             continue
         match = UNIT_RE.match(line)
         if match:
@@ -204,6 +207,9 @@ def parse_plan(path):
         in_probes = False
         in_steps = False
         probe = None
+
+    if fence is not None:
+        errors.append("line %d: unclosed fence" % fence[2])
 
     for ident in sorted(probes, key=lambda value: int(value[1:])):
         probe = probes[ident]
