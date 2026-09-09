@@ -88,7 +88,7 @@ Every fired trigger gets a disposition in the same planning pass: fold the row i
 
 Record the result in the plan's Carry-forward trigger audit section per `schemas/plan-schema.md` — fired rows, unobservable rows, and the attestation line.
 
-Reviewer mandate: any independent plan review re-derives this audit — open tracker rows versus the plan's File structure and the audit section's dispositions — rather than trusting the section's claims; an omitted fired row is a blocking finding. Whoever composes a plan-review dispatch prompt carries this re-derive instruction into the prompt verbatim, so the mandate travels with the dispatch.
+Reviewer mandate: any independent plan review re-derives this audit — open tracker rows versus the plan's File structure and the audit section's dispositions — rather than trusting the section's claims; an omitted fired row is a blocking finding. Whoever composes a plan-review dispatch prompt carries this re-derive instruction into the prompt verbatim, so the mandate travels with the dispatch. Any independent plan review scans Open unknowns and `unavailable` Assumption Recheck rows and rejects any host-observation item that has no `Probes:` entry.
 
 ## 6. Deliverable-type gate
 
@@ -128,7 +128,7 @@ If the deliverable contains no stateful ceremony, write exactly:
 
 ## 11. Planning-time vs. implementation-time unknowns
 
-Split every open unknown by when it can resolve. Planning-time unknowns block approval — resolve them, or ask, before finalizing the plan. Implementation-time unknowns (exact method or helper names, final SQL, runtime-dependent behavior only discoverable once code is touched) are not gaps — record them under the implementation-time half of Open unknowns so they read as deferred-by-design, never as something missed.
+Split every open unknown by when it can resolve. Planning-time unknowns block approval — resolve them, or ask, before finalizing the plan. Implementation-time unknowns (exact method or helper names, final SQL, runtime-dependent behavior only discoverable once code is touched) are not gaps — record them under the implementation-time half of Open unknowns so they read as deferred-by-design, never as something missed. Every implementation-time unknown that requires a host or environment observation before dependent code becomes a `Probes:` entry on the earliest unit that needs it.
 
 ## 12. Anti-expansion
 

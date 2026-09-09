@@ -440,6 +440,7 @@ for f in "$ROOT"/docs/plans/*.md; do
   else
     fail "[plan-frontmatter] $err"
   fi
+  if grep -q 'Probes:\|Prerequisites:' "$f"; then if ! python3 "$ROOT/skills/implementing/scripts/probe-gate.py" validate --plan "$f"; then fail "[probe-gate] $f"; fi; fi
 done
 if [ "$PLAN_TOTAL" -eq 0 ]; then
   fail "[plan-frontmatter] no plan files found"
