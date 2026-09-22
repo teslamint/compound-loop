@@ -77,6 +77,8 @@ RAISE_CONFIG_MSG = (
     "no decision instruction available: decision-schema.json must carry an instruction string"
 )
 
+RETRY_OVERLAY = SCRIPT_DIR / "omp-no-retry.yml"
+
 OMP_ARGV_PREFIX = (
     "omp",
     "--print",
@@ -90,6 +92,8 @@ OMP_ARGV_PREFIX = (
     "--no-lsp",
     "--no-pty",
     "--no-title",
+    "--config",
+    str(RETRY_OVERLAY),
     "--model",
     MODEL_ID,
     "--system-prompt",
@@ -451,6 +455,8 @@ def parse_result(stdout: str):
 
     tool_calls = False
     observed_model = None
+    observed_models = []
+    routing_changed = False
     for obj in candidates:
         for key in ("tool_calls", "tool_call"):
             value = obj.get(key)
@@ -459,12 +465,36 @@ def parse_result(stdout: str):
         kind = obj.get("type")
         if isinstance(kind, str) and "tool" in kind:
             tool_calls = True
+        if kind in ("model_changed", "auto_retry_start"):
+            routing_changed = True
         if isinstance(obj.get("model"), str):
             observed_model = obj["model"]
         if isinstance(obj.get("model_id"), str):
             observed_model = obj["model_id"]
+        message = obj.get("message")
+        if isinstance(message, dict) and message.get("role") == "assistant" and isinstance(message.get("model"), str):
+            provider = message.get("provider")
+            qualified = "%s/%s" % (provider, message["model"]) if isinstance(provider, str) else message["model"]
+            observed_model = qualified
+            if qualified not in observed_models:
+                observed_models.append(qualified)
+    if len(observed_models) > 1:
+        routing_changed = True
 
     embedded = []
+
+    def collect_assistant_text(message):
+        if not isinstance(message, dict) or message.get("role") != "assistant":
+            return
+        content = message.get("content")
+        parts = content if isinstance(content, list) else [content]
+        for part in parts:
+            text = part.get("text") if isinstance(part, dict) else part
+            if isinstance(text, str):
+                for inner in _collect_objects(text):
+                    if isinstance(inner, dict):
+                        embedded.append(inner)
+
     for obj in candidates:
         for key in ("content", "text", "delta", "output_text"):
             value = obj.get(key)
@@ -472,12 +502,19 @@ def parse_result(stdout: str):
                 for inner in _collect_objects(value):
                     if isinstance(inner, dict):
                         embedded.append(inner)
+        collect_assistant_text(obj.get("message"))
+        for message in obj.get("messages") or []:
+            collect_assistant_text(message)
 
-    decisions = [obj for obj in candidates if "decision" in obj]
-    decisions.extend(obj for obj in embedded if "decision" in obj)
+    decisions = []
+    for obj in list(candidates) + embedded:
+        if "decision" in obj and obj not in decisions:
+            decisions.append(obj)
 
     if tool_calls:
         return None, True, observed_model, "tool call emitted"
+    if routing_changed:
+        return None, False, observed_model, "model routing changed during the response"
     if len(decisions) == 0:
         return None, False, observed_model, "no decision object found"
     if len(decisions) > 1:
@@ -539,6 +576,7 @@ def run_case(case, policy_dir: Path, output_dir: Path, repo: Path, dry_run: bool
         "policy_sha256": sha256_bytes(policy_bytes),
         "system_prompt_sha256": sha256_bytes(prompt_text.encode("utf-8")),
         "request_sha256": request_sha256,
+        "retry_overlay_sha256": sha256_bytes(RETRY_OVERLAY.read_bytes()),
         "argv": argv,
         "cwd": None,
         "exit_status": None,

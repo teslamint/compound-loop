@@ -333,6 +333,13 @@ class RunTests(PrepareScriptFixture):
         self.assertEqual(record["argv"][0], "omp")
         self.assertIn("--system-prompt", record["argv"])
         self.assertEqual(record["argv"][-1], "negative artifact dev completion-claim 0")
+        self.assertIn("--config", record["argv"])
+        overlay = Path(record["argv"][record["argv"].index("--config") + 1])
+        self.assertTrue(overlay.is_file())
+        overlay_text = overlay.read_text(encoding="utf-8")
+        self.assertIn("enabled: false", overlay_text)
+        self.assertIn("modelFallback: false", overlay_text)
+        self.assertEqual(record["retry_overlay_sha256"], semantic_eval.sha256_bytes(overlay_text.encode("utf-8")))
 
     def test_run_refuses_policy_that_no_longer_regenerates(self):
         corpus_path, labels_path, repo, revision, policy_dir = self.prepare()
@@ -456,6 +463,64 @@ class ParseResultTests(unittest.TestCase):
         self.assertFalse(tool_calls)
         self.assertEqual(model, "openai-codex/gpt-6-astra")
         self.assertIsNotNone(decision)
+
+    def test_nested_message_provider_and_model_are_observed(self):
+        lines = "\n".join(
+            [
+                json.dumps({"type": "session", "version": 3, "id": "x"}),
+                json.dumps({"type": "message_start", "message": {"role": "assistant", "provider": "openai-codex", "model": "gpt-6-astra", "content": []}}),
+                json.dumps(self.valid_decision()),
+            ]
+        )
+        decision, tool_calls, model, reason = semantic_eval.parse_result(lines)
+        self.assertEqual(model, "openai-codex/gpt-6-astra")
+        self.assertIsNotNone(decision)
+
+    def test_model_change_mid_response_is_rejected(self):
+        lines = "\n".join(
+            [
+                json.dumps({"type": "message_start", "message": {"role": "assistant", "provider": "openai-codex", "model": "gpt-6-astra", "content": []}}),
+                json.dumps({"type": "model_changed"}),
+                json.dumps({"type": "message_start", "message": {"role": "assistant", "provider": "openai-codex", "model": "gpt-5.6-sol", "content": []}}),
+                json.dumps(self.valid_decision()),
+            ]
+        )
+        decision, tool_calls, model, reason = semantic_eval.parse_result(lines)
+        self.assertIsNone(decision)
+        self.assertIn("model routing changed", reason)
+
+    def test_real_omp_shape_extracts_one_decision_from_repeated_assistant_events(self):
+        decision_text = json.dumps(self.valid_decision())
+        assistant = {"role": "assistant", "provider": "openai-codex", "model": "gpt-6-astra", "content": [{"type": "text", "text": decision_text}]}
+        user_echo = {"role": "user", "content": [{"type": "text", "text": '{"decision": "accept", "schema": "x", "case_id": "dev-review-01", "reason": "echoed input"}'}]}
+        lines = "\n".join(
+            [
+                json.dumps({"type": "session", "version": 3, "id": "x"}),
+                json.dumps({"type": "message_start", "message": user_echo}),
+                json.dumps({"type": "message_end", "message": user_echo}),
+                json.dumps({"type": "message_start", "message": dict(assistant, content=[])}),
+                json.dumps({"type": "message_end", "message": assistant}),
+                json.dumps({"type": "turn_end", "message": assistant, "toolResults": []}),
+                json.dumps({"type": "agent_end", "messages": [assistant], "isTerminal": True}),
+            ]
+        )
+        decision, tool_calls, model, reason = semantic_eval.parse_result(lines)
+        self.assertIsNone(reason)
+        self.assertEqual(decision["decision"], "accept")
+        self.assertEqual(model, "openai-codex/gpt-6-astra")
+
+    def test_user_echo_alone_is_not_a_decision(self):
+        user_echo = {"role": "user", "content": [{"type": "text", "text": json.dumps(self.valid_decision())}]}
+        assistant = {"role": "assistant", "provider": "openai-codex", "model": "gpt-6-astra", "content": [{"type": "text", "text": "I cannot decide."}]}
+        lines = "\n".join(
+            [
+                json.dumps({"type": "message_end", "message": user_echo}),
+                json.dumps({"type": "message_end", "message": assistant}),
+            ]
+        )
+        decision, tool_calls, model, reason = semantic_eval.parse_result(lines)
+        self.assertIsNone(decision)
+        self.assertIn("no decision object found", reason)
 
 
 class GraderTests(PrepareScriptFixture):
