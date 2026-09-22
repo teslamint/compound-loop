@@ -1,0 +1,21 @@
+{
+  "schema": "native-main-claude-ui/v1",
+  "grant_question_id": "native_probe_reauthorization_after_scope_breach",
+  "native_form_displayed": true,
+  "native_user_response_observed": false,
+  "outcome": "timeout; no approval",
+  "launcher": {
+    "schema": "native-ui-probe/v1",
+    "harness": "claude2.1.269",
+    "pid": 13272,
+    "profile_sha256": "f1bbe56abf03bbe2a3e82a995305442a0d7b863814b463d05f99488b718718c9",
+    "limit_seconds": 120,
+    "automated_input": false,
+    "state": "blocked",
+    "diagnostic": "native-ui-timeout",
+    "returncode": 143,
+    "elapsed_seconds": 117.537
+  },
+  "terminal_handle": "term_2d3c5960-4248-44e9-bf07-62f2bdb76432",
+  "no_automated_answer": true
+}

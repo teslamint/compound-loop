@@ -1,0 +1,23 @@
+{
+  "schema": "native-cli-version-drift/v1",
+  "observed_at": "2026-09-22T11:20:23.357385+00:00",
+  "claude_replay_init": {
+    "claude_code_version": "2.1.269"
+  },
+  "claude_ui_client_info": {
+    "name": "claude-code",
+    "title": "Claude Code",
+    "version": "2.1.269",
+    "description": "Anthropic's agentic coding tool",
+    "websiteUrl": "https://claude.com/claude-code"
+  },
+  "current_version_only_command": "2.1.278 (Claude Code)",
+  "codex_current_version_only_command": "codex-cli0.155.1",
+  "change_cause": "not established; do not attribute to a specific client or user action",
+  "next_ui_environment": {
+    "DISABLE_AUTOUPDATER": "1",
+    "DISABLE_UPDATES": "1"
+  },
+  "official_contract": "https://code.claude.com/docs/en/setup.md#disable-auto-updates",
+  "prior_grant_counters_unchanged": true
+}

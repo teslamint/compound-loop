@@ -1,0 +1,24 @@
+{
+  "schema": "native-main-claude-observation/v1",
+  "grant_question_id": "native_probe_reauthorization_after_scope_breach",
+  "reservation": "claude-1-reservation.json",
+  "session_id": "c7566552-48fc-4c7c-826d-2b7c8817811f",
+  "tool_use_id": "toolu_013R7iuLjqgsv8N62hiwNapD",
+  "model": "claude-opus-5[1m]",
+  "cli_version": "2.1.269",
+  "tools": [
+    "mcp__replay__run_replay"
+  ],
+  "elapsed_seconds": 10.15015012503136,
+  "reported_cost_usd": 0.043992500000000004,
+  "receipt": {
+    "schema": "native-replay-probe/v1",
+    "state": "pass",
+    "execution_sha256": "6255c282a2673383fd4663f7d3b33eccae759989b76a4bc8b606cdb9485bfaa0"
+  },
+  "actual_kernel_runs": 6,
+  "positive": "actual call, actual return, fixed execution bound",
+  "native_user_observation": "pending; this is not Plan approval",
+  "raw_custody": "/Users/teslamint/workspace/compound-loop/.release-loop/custody/reproducible-evidence/native-cli/renewed-main-only/claude-positive",
+  "raw_sha256": "4d1766975f2aca86fa0baf052a825c29ee7b84d8a5fb02ad4debbea56b6bde65"
+}

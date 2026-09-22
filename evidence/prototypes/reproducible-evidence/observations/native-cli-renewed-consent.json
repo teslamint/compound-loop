@@ -1,0 +1,33 @@
+{
+  "schema": "first-hand-experiment-consent/v2",
+  "question_id": "native_probe_reauthorization_after_scope_breach",
+  "selected_label": "Claude 2\ud68c\u00b7Codex 3\ud68c \ucd94\uac00 \uc2b9\uc778",
+  "source": "actual Main ask response",
+  "approved_at": "2026-09-22T10:19:31.890098+00:00",
+  "additional_client_limits": {
+    "claude": 2,
+    "codex": 3
+  },
+  "previous_confirmed_client_counts": {
+    "claude": 6,
+    "codex": 5
+  },
+  "maximum_total_client_counts_after_this_grant": {
+    "claude": 8,
+    "codex": 8
+  },
+  "max_seconds_per_client": 120,
+  "claude_model_budget_option_usd": 1,
+  "codex_monetary_cap": null,
+  "execution_owner": "Main only",
+  "all_preliminary_failed_ui_retry_clients_count": true,
+  "not_retroactive": true,
+  "not_plan_approval": true,
+  "exclusions": [
+    "global configuration changes",
+    "installation",
+    "publication",
+    "biometrics",
+    "automated USER responses"
+  ]
+}

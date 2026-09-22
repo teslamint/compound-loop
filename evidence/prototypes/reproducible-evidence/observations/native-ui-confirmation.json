@@ -1,0 +1,89 @@
+{
+  "schema": "native-ui-confirmation/v1",
+  "consent_question_id": "native_ui_confirmation_readiness",
+  "consent_selected": "\uc9c0\uae08 \uac00\ub2a5\u2014UI \uac01 1\ud68c \uc2b9\uc778",
+  "claude": {
+    "state": "native-direct-user-positive",
+    "client_version": "2.1.269",
+    "trigger": "/mcp__native_ui_probe__approval",
+    "request_id": "native-user-a39da76000028c38dd1dd93f8aa712c5",
+    "response": {
+      "action": "accept",
+      "content": {
+        "approval": "approve"
+      }
+    },
+    "response_sha256": "41e79852f61a9eb20a4129b938f73e3187181eb51d39552a78a511bf391a6398",
+    "launcher": {
+      "schema": "native-ui-probe/v1",
+      "harness": "claude2.1.269",
+      "pid": 55494,
+      "profile_sha256": "119df1ae16df57f0aac9a97cec4b7dbaa84ebfd859d22495ab49be09d8dc0557",
+      "limit_seconds": 120,
+      "automated_input": false,
+      "state": "native-response-observed",
+      "response_sha256": "41e79852f61a9eb20a4129b938f73e3187181eb51d39552a78a511bf391a6398",
+      "returncode": 143,
+      "elapsed_seconds": 20.373
+    },
+    "automated_form_answer": false,
+    "controller_actions": [
+      "open prompt command",
+      "switch terminal view"
+    ],
+    "terminal": "term_7f2045ab-95d0-40df-88ee-59b5179ef265"
+  },
+  "codex": {
+    "state": "blocked-before-inference",
+    "client_version": "0.155.1",
+    "native_screen": "native_ui_probe: connected (0 tools)",
+    "server_tools_list": {
+      "tools": [
+        {
+          "name": "request_approval",
+          "description": "Ask the actual USER to approve or reject only this native UI connection test. Never supply an answer as an argument.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+          },
+          "annotations": {
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "openWorldHint": false
+          }
+        }
+      ]
+    },
+    "model_prompt_sent": false,
+    "automated_form_answer": false,
+    "controller_actions": [
+      "/mcp read-only status command",
+      "Ctrl-C after empty prompt and no question form"
+    ],
+    "launcher": {
+      "schema": "native-ui-probe/v1",
+      "harness": "codex0.155.1",
+      "pid": 59128,
+      "profile_sha256": "6794b796ef2bec3311bb246e815bb29d7c95f364febc274549ff34fc50aa0909",
+      "limit_seconds": 120,
+      "automated_input": false,
+      "state": "blocked",
+      "diagnostic": "native-ui-exited",
+      "returncode": 0,
+      "elapsed_seconds": 88.076
+    },
+    "terminal": "term_e82ac364-de08-4252-915f-86f09f3b6e3b"
+  },
+  "accounting": {
+    "claude_used": 1,
+    "claude_limit": 1,
+    "codex_used": 1,
+    "codex_limit": 1,
+    "remaining_clients": 0
+  },
+  "launcher_field_clarification": "Historical automated_input=false means no automated form answer. The controller did send the explicitly listed non-answer commands.",
+  "production_authority": false,
+  "plan_approval": false,
+  "custody": "/Users/teslamint/workspace/compound-loop/.release-loop/custody/reproducible-evidence/native-cli/ui-confirmation-prepared"
+}

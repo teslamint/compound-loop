@@ -1,0 +1,57 @@
+{
+  "schema": "native-ui-multi-connection-regression/v1",
+  "native_clients_started": 0,
+  "native_user_approvals": 0,
+  "fixture_response": "synthetic cancel; transport test only",
+  "original_source_snapshot": "/Users/teslamint/workspace/compound-loop/.release-loop/custody/reproducible-evidence/native-cli/offline-main-fix/multi-connection/server-before.py",
+  "server_red_returncodes": [
+    0,
+    1
+  ],
+  "server_green_returncodes": [
+    0,
+    0
+  ],
+  "collector_red": {
+    "returncode": 0,
+    "result": {
+      "schema": "native-ui-probe/v1",
+      "harness": "offline-fixture-not-a-native-client",
+      "pid": 9788,
+      "profile_sha256": "ecaa6b29fdc807884779a40455b244323b962c2bc30645000f14be877a3e1ab2",
+      "limit_seconds": 120,
+      "automated_input": false,
+      "state": "blocked",
+      "diagnostic": "native-ui-exited",
+      "returncode": 1,
+      "elapsed_seconds": 0.212
+    },
+    "stderr": "Traceback (most recent call last):\n  File \"/Users/teslamint/workspace/compound-loop/.release-loop/custody/reproducible-evidence/native-cli/offline-main-fix/multi-connection/offline_client.py\", line 14, in <module>\n    exchange(child,{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"elicitation\":{\"form\":{}}},\"clientInfo\":{\"name\":\"offline-fixture-not-a-user\",\"version\":\"1\"}}})\n    ~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/Users/teslamint/workspace/compound-loop/.release-loop/custody/reproducible-evidence/native-cli/offline-main-fix/multi-connection/offline_client.py\", line 8, in exchange\n    if not raw: raise RuntimeError(child.stderr.read())\n                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nRuntimeError: Traceback (most recent call last):\n  File \"/Users/teslamint/workspace/compound-loop/.release-loop/custody/reproducible-evidence/native-cli/offline-main-fix/multi-connection/server-before.py\", line 83, in <module>\n    main()\n    ~~~~^^\n  File \"/Users/teslamint/workspace/compound-loop/.release-loop/custody/reproducible-evidence/native-cli/offline-main-fix/multi-connection/server-before.py\", line 16, in main\n    output.mkdir(parents=True, exist_ok=False)\n    ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/opt/homebrew/Caskroom/miniconda/base/lib/python3.14/pathlib/__init__.py\", line 1011, in mkdir\n    os.mkdir(self, mode)\n    ~~~~~~~~^^^^^^^^^^^^\nFileExistsError: [Errno 17] File exists: '/Users/teslamint/workspace/compound-loop/.release-loop/custody/reproducible-evidence/native-cli/offline-main-fix/multi-connection/collector-red/mcp'\n\n",
+    "executed": true
+  },
+  "collector_green": {
+    "returncode": 0,
+    "result": {
+      "schema": "native-ui-probe/v2",
+      "harness": "offline-fixture-not-a-native-client",
+      "pid": 9830,
+      "profile_sha256": "6b97182d65326ca526bd87e1d1396b1e0723c844d8e4628cceec9f97732384e9",
+      "limit_seconds": 120,
+      "automated_form_answer": false,
+      "state": "native-response-observed",
+      "response_sha256": "ef5a218652f6619eb93dac5a5c4140c9b96c7ff4454194b948566c976c8b7019",
+      "connection": "connection-cf745ed58a38f1487b91a5eecfe2c0f9",
+      "returncode": -15,
+      "elapsed_seconds": 1.11
+    },
+    "stderr": "",
+    "executed": true
+  },
+  "existing_root_refused_before_child": {
+    "returncode": 1,
+    "result": null,
+    "stderr": "Traceback (most recent call last):\n  File \"/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence/evidence/prototypes/reproducible-evidence/native_ui_launcher.py\", line 68, in <module>\n    main()\n    ~~~~^^\n  File \"/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence/evidence/prototypes/reproducible-evidence/native_ui_launcher.py\", line 24, in main\n    mcp_output.mkdir(exist_ok=False)\n    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^\n  File \"/opt/homebrew/Caskroom/miniconda/base/lib/python3.14/pathlib/__init__.py\", line 1011, in mkdir\n    os.mkdir(self, mode)\n    ~~~~~~~~^^^^^^^^^^^^\nFileExistsError: [Errno 17] File exists: '/Users/teslamint/workspace/compound-loop/.release-loop/custody/reproducible-evidence/native-cli/offline-main-fix/multi-connection/collector-existing-root/mcp'\n",
+    "executed": false
+  },
+  "custody": "/Users/teslamint/workspace/compound-loop/.release-loop/custody/reproducible-evidence/native-cli/offline-main-fix/multi-connection"
+}

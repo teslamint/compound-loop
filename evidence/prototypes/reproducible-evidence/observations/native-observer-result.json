@@ -1,0 +1,10 @@
+{
+  "actual_native_worker_and_run": "accepted-bounded-probe",
+  "copied_receipt_without_observer": "observer-unavailable",
+  "copied_handle_string": "observer-unavailable",
+  "substituted_output": "observed-result-mismatch",
+  "reused_capability": {
+    "state": "blocked",
+    "diagnostic": "capability-already-used"
+  }
+}

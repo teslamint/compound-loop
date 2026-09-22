@@ -1,0 +1,19 @@
+{
+  "schema": "first-hand-experiment-consent/v1",
+  "question_id": "native_harness_probe_execution",
+  "selected_label": "실제 실행과 UI 실험 승인",
+  "source": "actual Main ask response",
+  "max_sessions_per_cli": 4,
+  "max_seconds_per_session": 120,
+  "claude_max_usd_per_inference_session": 1,
+  "codex_cost_cap": "No verified monetary cap; bounded sessions and duration",
+  "worker_allocation_each": 2,
+  "native_ui_allocation_each": 2,
+  "exclusions": [
+    "global configuration changes",
+    "installation",
+    "publication",
+    "biometric authentication",
+    "automated USER answers"
+  ]
+}
