@@ -1,6 +1,6 @@
 ---
 title: Reproducible Planning and Review Evidence
-status: draft
+status: approved
 date: 2026-09-22
 schema: spec/v1
 ---
