@@ -1356,10 +1356,10 @@
   "minimal_evidence_contract": {
     "authority": "docs/deviations/2026-09-22-minimal-gate-evidence.md",
     "boundary": "Existing approval event, never an execution item or worker task.",
-    "project_obligation": "Existing source, tests, locks, and commands only. No new project evidence sidecars, approval JSON, receipt writers, or evidence-only commits.",
+    "project_obligation": "Existing source, tests, locks, and commands only. Require no separate evidence files or evidence-generation plans, including sections or checklists added to existing project plans. No new project evidence sidecars, approval JSON, receipt writers, or evidence-only commits.",
     "canonical_record": "One harness-generated manifest with claim, material, verification, and observation sections per event.",
     "storage": "One immutable generation references content-addressed raw bytes and existing ledger, review, ownership, and separate privileged authority records.",
-    "collection": "Capture raw outputs automatically. Capture additional replay instructions in harness custody when needed; ambiguous requirements block for clarification.",
+    "collection": "Compound-loop derives collection, preservation, and replay procedures and captures raw outputs automatically. Capture additional replay instructions in harness custody when needed. Clarification may request missing requirements or existing commands, never project-authored evidence-generation plans.",
     "preservation": "Retain distinct executions and failed attempts. Deduplication does not imply fresh execution or allow deletion of historical evidence.",
     "acceptance_command": "bash scripts/test-reproducible-evidence.sh integration --case minimal-gate-evidence",
     "test_status": "Planned; production implementation remains unapproved.",

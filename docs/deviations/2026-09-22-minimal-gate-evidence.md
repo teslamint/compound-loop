@@ -66,3 +66,11 @@ Update the draft plan and its twenty-item assignment packet; keep U1-U7 and all 
 U3 owns collection and manifest sections; U4 owns storage reuse; U5 owns raw capture; U6 owns consumer integration.
 U1 defines the controls and U7 proves the complete zero-sidecar workflow.
 Production tests have not run because production implementation remains unapproved.
+
+## USER clarification: no project evidence-generation plans
+
+Consuming projects provide neither separate evidence files nor evidence-generation plans.
+This includes evidence-specific sections or checklists added to existing project plans.
+Compound-loop derives collection, preservation, and replay procedures from existing project information.
+Missing requirements or commands may need clarification; the project does not design the evidence workflow.
+The zero-sidecar acceptance control must also pass without a project-authored evidence-generation plan.

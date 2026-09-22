@@ -83,6 +83,9 @@ The observer contract below is therefore a pending integration obligation, not a
 
 Compound-loop derives one canonical manifest for each existing approval event from existing source, tests, commands, and observed outputs.
 Consuming projects create no evidence-only files, verification receipts, approval JSON, or dedicated evidence-checking scripts.
+Consuming projects must not author evidence-generation plans, including extra sections or checklists in existing plans.
+Compound-loop derives collection, preservation, and replay procedures from existing requirements, source, tests, and commands.
+Clarification may request missing requirements or existing commands, never delegate evidence-generation planning to the project.
 `reproduction-materials/v1` is a harness-generated manifest section, not a tracked project sidecar.
 It binds recipes, predicates or rubric bytes, sanitized inputs, environment, controls, and retrieval.
 Reuse existing project recipes; capture necessary additional replay instructions inside harness custody, never mandatory project source files.
@@ -762,7 +765,7 @@ U1 freezes these controls in the existing regression driver; U3-U6 implement the
 Use `bash scripts/test-reproducible-evidence.sh integration --case minimal-gate-evidence`.
 This is a planned command, not a claim of successful production execution.
 
-- A fresh consuming fixture has only ordinary source, tests, locks, and commands; complete replay without adding evidence-only project paths.
+- A fresh consuming fixture has only ordinary source, tests, locks, and commands; complete replay without evidence-only project paths or an evidence-generation plan.
 - Compare project source-tree paths and reviewed HEAD before and after; permitted writes are existing harness runtime and evidence custody only.
 - Run the same approval boundary with one task and twenty tasks; require one canonical manifest per event and no per-task reports.
 - Compare metadata cardinality, not nondeterministic timestamps; extra genuine observations remain attributable and are never discarded to meet a count.
