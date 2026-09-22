@@ -197,10 +197,11 @@
       "depends_on": [],
       "inputs": [
         "All contracts, inputs, and constraints in ownership_groups.U1",
-        "Completed outputs of: approved plan"
+        "Completed outputs of: approved plan",
+        "minimal_evidence_contract and docs/deviations/2026-09-22-minimal-gate-evidence.md"
       ],
       "write_scope": "Only ownership_groups.U1.owned_files; retain the same owner across this group.",
-      "acceptance": "Freeze labels, thresholds, grader, baseline, and all step selectors before production changes.",
+      "acceptance": "Freeze labels, thresholds, grader, baseline, and all step selectors before production changes. Freeze zero-project-sidecar, task-count invariance, byte-sharing, missing-object, and fresh-restoration controls.",
       "verification_command": "bash scripts/test-reproducible-evidence.sh unit --case corpus && bash scripts/test-reproducible-evidence.sh unit --case grader",
       "verification_status": "Planned command; U1 must provide selectors. This is not recorded execution evidence.",
       "transitions": [],
@@ -217,10 +218,11 @@
       ],
       "inputs": [
         "All contracts, inputs, and constraints in ownership_groups.U3A",
-        "Completed outputs of: U1"
+        "Completed outputs of: U1",
+        "minimal_evidence_contract and docs/deviations/2026-09-22-minimal-gate-evidence.md"
       ],
       "write_scope": "Only ownership_groups.U3A.owned_files; retain the same owner across this group.",
-      "acceptance": "Each new acceptance binds every material path, digest, size, and declared environment dimension to a reviewed head; a manifest-selected requirement downgrade is impossible because classes derive from sealed source or a publisher-owned pre-dispatch caller-requirements/v1 record.",
+      "acceptance": "Each new acceptance binds every material path, digest, size, and declared environment dimension to a reviewed head; a manifest-selected requirement downgrade is impossible because classes derive from sealed source or a publisher-owned pre-dispatch caller-requirements/v1 record. Generate inventories and verification sections from existing sources and observations; never require project-authored receipts or materials files.",
       "verification_command": "bash scripts/test-reproducible-evidence.sh unit --case source-contract",
       "verification_status": "Planned command; U1 must provide selectors. This is not recorded execution evidence.",
       "transitions": [
@@ -239,7 +241,8 @@
       ],
       "inputs": [
         "All contracts, inputs, and constraints in ownership_groups.U3B",
-        "Completed outputs of: U1"
+        "Completed outputs of: U1",
+        "minimal_evidence_contract and docs/deviations/2026-09-22-minimal-gate-evidence.md"
       ],
       "write_scope": "Only ownership_groups.U3B.owned_files; retain the same owner across this group.",
       "acceptance": "A future plan that omits any required matrix field is rejected by name; historically approved plan bodies stay readable and unedited.",
@@ -260,7 +263,8 @@
       ],
       "inputs": [
         "All contracts, inputs, and constraints in ownership_groups.U2",
-        "Completed outputs of: U3A, U3B"
+        "Completed outputs of: U3A, U3B",
+        "minimal_evidence_contract and docs/deviations/2026-09-22-minimal-gate-evidence.md"
       ],
       "write_scope": "Only ownership_groups.U2.owned_files; retain the same owner across this group.",
       "acceptance": "Create owned events and bind manifest/native dispatch atomically; no task runs before binding.",
@@ -285,7 +289,8 @@
       ],
       "inputs": [
         "All contracts, inputs, and constraints in ownership_groups.U2",
-        "Completed outputs of: U2.1"
+        "Completed outputs of: U2.1",
+        "minimal_evidence_contract and docs/deviations/2026-09-22-minimal-gate-evidence.md"
       ],
       "write_scope": "Only ownership_groups.U2.owned_files; retain the same owner across this group.",
       "acceptance": "Issue, present, reserve, consume, and cancel approval; substituted, expired, and repeated answers cannot approve.",
@@ -309,7 +314,8 @@
       ],
       "inputs": [
         "All contracts, inputs, and constraints in ownership_groups.U2",
-        "Completed outputs of: U2.2"
+        "Completed outputs of: U2.2",
+        "minimal_evidence_contract and docs/deviations/2026-09-22-minimal-gate-evidence.md"
       ],
       "write_scope": "Only ownership_groups.U2.owned_files; retain the same owner across this group.",
       "acceptance": "Seal genuine outcomes; enforce re-review, deferral, fixed findings, and gate decisions without fabricated completion.",
@@ -334,10 +340,11 @@
       ],
       "inputs": [
         "All contracts, inputs, and constraints in ownership_groups.U4",
-        "Completed outputs of: U2.3"
+        "Completed outputs of: U2.3",
+        "minimal_evidence_contract and docs/deviations/2026-09-22-minimal-gate-evidence.md"
       ],
       "write_scope": "Only ownership_groups.U4.owned_files; retain the same owner across this group.",
-      "acceptance": "Publish with journal ownership and append generations using compare-and-swap; preserve competing writes.",
+      "acceptance": "Publish with journal ownership and append generations using compare-and-swap; preserve competing writes. Use existing Git content identity to store required bytes once; keep event identity and privileged authority separate.",
       "verification_command": "bash scripts/test-reproducible-evidence.sh unit --case custody-archive",
       "verification_status": "Planned command; U1 must provide selectors. This is not recorded execution evidence.",
       "transitions": [
@@ -357,7 +364,8 @@
       ],
       "inputs": [
         "All contracts, inputs, and constraints in ownership_groups.U4",
-        "Completed outputs of: U4.1"
+        "Completed outputs of: U4.1",
+        "minimal_evidence_contract and docs/deviations/2026-09-22-minimal-gate-evidence.md"
       ],
       "write_scope": "Only ownership_groups.U4.owned_files; retain the same owner across this group.",
       "acceptance": "Append an independent authority anchor only through the live minting observer; copied anchors cannot certify a generation.",
@@ -379,7 +387,8 @@
       ],
       "inputs": [
         "All contracts, inputs, and constraints in ownership_groups.U4",
-        "Completed outputs of: U4.2"
+        "Completed outputs of: U4.2",
+        "minimal_evidence_contract and docs/deviations/2026-09-22-minimal-gate-evidence.md"
       ],
       "write_scope": "Only ownership_groups.U4.owned_files; retain the same owner across this group.",
       "acceptance": "Export bundles or authorized refs and restore fresh destinations; verify completeness and clean only owned partial output.",
@@ -402,10 +411,11 @@
       ],
       "inputs": [
         "All contracts, inputs, and constraints in ownership_groups.U5A",
-        "Completed outputs of: U4.3"
+        "Completed outputs of: U4.3",
+        "minimal_evidence_contract and docs/deviations/2026-09-22-minimal-gate-evidence.md"
       ],
       "write_scope": "Only ownership_groups.U5A.owned_files; retain the same owner across this group.",
-      "acceptance": "Both actual engines run the same retained archive with declared limits; unavailable engines stay failing rather than mocked, and no stage can claim accepted.",
+      "acceptance": "Both actual engines run the same retained archive with declared limits; unavailable engines stay failing rather than mocked, and no stage can claim accepted. Capture actual command outputs automatically into the boundary generation, not new project evidence documents.",
       "verification_command": "bash scripts/test-reproducible-evidence.sh unit --case engine-boundary",
       "verification_status": "Planned command; U1 must provide selectors. This is not recorded execution evidence.",
       "transitions": [
@@ -424,7 +434,8 @@
       ],
       "inputs": [
         "All contracts, inputs, and constraints in ownership_groups.U5B",
-        "Completed outputs of: U4.3"
+        "Completed outputs of: U4.3",
+        "minimal_evidence_contract and docs/deviations/2026-09-22-minimal-gate-evidence.md"
       ],
       "write_scope": "Only ownership_groups.U5B.owned_files; retain the same owner across this group.",
       "acceptance": "Implement receipt binding, capability arming, single-use replay, authority sealing, and revocation in the common session.",
@@ -444,7 +455,8 @@
       ],
       "inputs": [
         "All contracts, inputs, and constraints in ownership_groups.U5B",
-        "Completed outputs of: U5B.1"
+        "Completed outputs of: U5B.1",
+        "minimal_evidence_contract and docs/deviations/2026-09-22-minimal-gate-evidence.md"
       ],
       "write_scope": "Only ownership_groups.U5B.owned_files; retain the same owner across this group.",
       "acceptance": "Resolve the pinned runner bridge and preserve actual worker/UI observations across pending steps; reject absent or mismatched bindings.",
@@ -464,7 +476,8 @@
       ],
       "inputs": [
         "All contracts, inputs, and constraints in ownership_groups.U5B",
-        "Completed outputs of: U5B.2"
+        "Completed outputs of: U5B.2",
+        "minimal_evidence_contract and docs/deviations/2026-09-22-minimal-gate-evidence.md"
       ],
       "write_scope": "Only ownership_groups.U5B.owned_files; retain the same owner across this group.",
       "acceptance": "Connect the closed Claude profile to real worker returns and USER responses; never infer consent from text or client startup.",
@@ -484,7 +497,8 @@
       ],
       "inputs": [
         "All contracts, inputs, and constraints in ownership_groups.U5B",
-        "Completed outputs of: U5B.3"
+        "Completed outputs of: U5B.3",
+        "minimal_evidence_contract and docs/deviations/2026-09-22-minimal-gate-evidence.md"
       ],
       "write_scope": "Only ownership_groups.U5B.owned_files; retain the same owner across this group.",
       "acceptance": "Connect the closed Codex profile to real worker returns and USER responses; retain actual connection and request identity.",
@@ -505,10 +519,11 @@
       ],
       "inputs": [
         "All contracts, inputs, and constraints in ownership_groups.U5B",
-        "Completed outputs of: U5A, U5B.4"
+        "Completed outputs of: U5A, U5B.4",
+        "minimal_evidence_contract and docs/deviations/2026-09-22-minimal-gate-evidence.md"
       ],
       "write_scope": "Only ownership_groups.U5B.owned_files; retain the same owner across this group.",
-      "acceptance": "Run the complete ordered chain, submit tasks once after binding, enforce watchdog cancellation, and verify a fresh restored generation.",
+      "acceptance": "Run the complete ordered chain, submit tasks once after binding, enforce watchdog cancellation, and verify a fresh restored generation. Retain actual native observations and consent authority without per-worker duplicate summary reports.",
       "verification_command": "bash scripts/test-reproducible-evidence.sh integration --case native-chain",
       "verification_status": "Planned command; U1 must provide selectors. This is not recorded execution evidence.",
       "transitions": [
@@ -527,10 +542,11 @@
       ],
       "inputs": [
         "All contracts, inputs, and constraints in ownership_groups.U6A",
-        "Completed outputs of: U5B.5"
+        "Completed outputs of: U5B.5",
+        "minimal_evidence_contract and docs/deviations/2026-09-22-minimal-gate-evidence.md"
       ],
       "write_scope": "Only ownership_groups.U6A.owned_files; retain the same owner across this group.",
-      "acceptance": "Author self-attestation, copied receipts, new events, changed body/materials/requirements/class, expired or unavailable inputs, and unresolved disagreement all block at the consumer gate that would otherwise pass.",
+      "acceptance": "Author self-attestation, copied receipts, new events, changed body/materials/requirements/class, expired or unavailable inputs, and unresolved disagreement all block at the consumer gate that would otherwise pass. Remove consumer instructions requiring project evidence sidecars, embedded duplicate inventories, or dedicated evidence verifiers.",
       "verification_command": "bash scripts/test-reproducible-evidence.sh integration --case consumer-gates",
       "verification_status": "Planned command; U1 must provide selectors. This is not recorded execution evidence.",
       "transitions": [
@@ -549,10 +565,11 @@
       ],
       "inputs": [
         "All contracts, inputs, and constraints in ownership_groups.U6B",
-        "Completed outputs of: U5B.5"
+        "Completed outputs of: U5B.5",
+        "minimal_evidence_contract and docs/deviations/2026-09-22-minimal-gate-evidence.md"
       ],
       "write_scope": "Only ownership_groups.U6B.owned_files; retain the same owner across this group.",
-      "acceptance": "Every attempted bypass through the real acceptance entrypoint fails by name; the envelope references evidence identity but never becomes a second issuer.",
+      "acceptance": "Every attempted bypass through the real acceptance entrypoint fails by name; the envelope references evidence identity but never becomes a second issuer. Exercise consumers without project-specific evidence writers; preserve missing-input and forged-authority rejection.",
       "verification_command": "bash scripts/test-reproducible-evidence.sh integration --case envelope-consumers",
       "verification_status": "Planned command; U1 must provide selectors. This is not recorded execution evidence.",
       "transitions": [
@@ -572,7 +589,8 @@
       ],
       "inputs": [
         "All contracts, inputs, and constraints in ownership_groups.U7",
-        "Completed outputs of: U6A, U6B"
+        "Completed outputs of: U6A, U6B",
+        "minimal_evidence_contract and docs/deviations/2026-09-22-minimal-gate-evidence.md"
       ],
       "write_scope": "Only ownership_groups.U7.owned_files; retain the same owner across this group.",
       "acceptance": "Recompute all three digest levels, wire validation, and reconcile README, CONCEPTS, and ROADMAP against implemented behavior.",
@@ -592,7 +610,8 @@
       ],
       "inputs": [
         "All contracts, inputs, and constraints in ownership_groups.U7",
-        "Completed outputs of: U7.1"
+        "Completed outputs of: U7.1",
+        "minimal_evidence_contract and docs/deviations/2026-09-22-minimal-gate-evidence.md"
       ],
       "write_scope": "Only ownership_groups.U7.owned_files; retain the same owner across this group.",
       "acceptance": "Freeze the candidate policy and preserve real dev/holdout outputs, counts, and Wilson intervals; missing consent or observations blocks.",
@@ -612,10 +631,11 @@
       ],
       "inputs": [
         "All contracts, inputs, and constraints in ownership_groups.U7",
-        "Completed outputs of: U7.2"
+        "Completed outputs of: U7.2",
+        "minimal_evidence_contract and docs/deviations/2026-09-22-minimal-gate-evidence.md"
       ],
       "write_scope": "Only ownership_groups.U7.owned_files; retain the same owner across this group.",
-      "acceptance": "Complete matrix, compatibility, independent reviews, and the single final full validation gate; no unresolved P0/P1/P2 remains.",
+      "acceptance": "Complete matrix, compatibility, independent reviews, and the single final full validation gate; no unresolved P0/P1/P2 remains. Run minimal-gate-evidence and prove zero added project evidence paths, task-count invariance, and independent restoration.",
       "verification_command": "bash scripts/test-reproducible-evidence.sh integration && bash scripts/test-release-loop-conformance.sh static && bash scripts/test-python-compatibility.sh all",
       "verification_status": "Planned command; U1 must provide selectors. This is not recorded execution evidence.",
       "transitions": [],
@@ -630,7 +650,10 @@
       "All 20 item_order entries completed with their acceptance evidence; all ten ownership-group contracts remain mandatory.",
       "all 21 transitions T0-T20 owned and exercised with their fault controls",
       "release-loop conformance static digests repinned from current bytes",
-      "no unresolved P0/P1/P2 finding remains at the applicable acceptance gate"
+      "no unresolved P0/P1/P2 finding remains at the applicable acceptance gate",
+      "minimal-gate-evidence passes: zero project evidence sidecars, no per-task artifact multiplier, full raw-byte and authority preservation.",
+      "Fresh restoration actually reruns predicates without author-local state; each missing required dependency blocks while unrelated dump removal does not.",
+      "Comparison follows the predeclared claim domain: byte equality for reproducible-build claims, predicates for behavior, independent rubric assessment for judgment."
     ],
     "run_once": true,
     "note": "Main is the only validation runner; workers never run project-wide suites.",
@@ -705,7 +728,7 @@
           "the single regression driver all later items invoke"
         ]
       },
-      "output": "A frozen, label-sealed corpus plus a deterministic grader and one driver that every later unit is exercised through; U1 acceptance leaves production work explicitly blocked if baseline observations are unavailable or unauthorized.",
+      "output": "A frozen, label-sealed corpus plus a deterministic grader and one driver that every later unit is exercised through; U1 acceptance leaves production work explicitly blocked if baseline observations are unavailable or unauthorized. Freeze zero-project-sidecar, task-count invariance, byte-sharing, missing-object, and fresh-restoration controls.",
       "verification_command": "bash scripts/test-reproducible-evidence.sh unit --case corpus && bash scripts/test-reproducible-evidence.sh unit --case grader",
       "transitions": [],
       "concurrent": false,
@@ -714,7 +737,8 @@
       "notes": [
         "First unit; nothing else may start until its contracts are frozen (plan: 'U1 precedes every production change').",
         "Live provider calls (openai-codex/gpt-6-astra, <=150 calls, 4 concurrent, 120s each) require separate explicit approval; absence blocks, never relaxes the frozen bounds.",
-        "Must not create or modify any production module; Create-only plus the new driver."
+        "Must not create or modify any production module; Create-only plus the new driver.",
+        "Freeze zero-project-sidecar, task-count invariance, byte-sharing, missing-object, and fresh-restoration controls."
       ]
     },
     {
@@ -731,7 +755,8 @@
         "replay-manifest/v1",
         "claim-inventory/v1",
         "reproduction-materials/v1",
-        "project verification receipt fields {schema,baseline,head,verification_assets,requirements,result_refs}"
+        "harness-generated verification section fields {schema,baseline,head,verification_assets,requirements,result_refs}",
+        "collect_contract(repo, progress_path, event_id) -> {manifest_path, manifest_sha256, source_inventory_sha256}"
       ],
       "upstream": {
         "consumes": [
@@ -739,7 +764,7 @@
           "claim-inventory/v1",
           "reproduction-materials/v1",
           "actual baseline/head diff",
-          "project verification receipt"
+          "harness-generated verification section"
         ],
         "produces": [
           "validated canonical replay-manifest/v1 with exact source/material/requirement/reviewer bindings",
@@ -747,14 +772,14 @@
           "replay-evidence schema bytes consumed by policy generation and U6"
         ]
       },
-      "output": "Each new acceptance binds every material path, digest, size, and declared environment dimension to a reviewed head; a manifest-selected requirement downgrade is impossible because classes derive from sealed source or a publisher-owned pre-dispatch caller-requirements/v1 record.",
+      "output": "Each new acceptance binds every material path, digest, size, and declared environment dimension to a reviewed head; a manifest-selected requirement downgrade is impossible because classes derive from sealed source or a publisher-owned pre-dispatch caller-requirements/v1 record. Generate inventories and verification sections from existing sources and observations; never require project-authored receipts or materials files.",
       "verification_command": "bash scripts/test-reproducible-evidence.sh unit --case source-contract",
       "transitions": [
         {
           "id": "T1",
-          "fault": "before-material-commit",
+          "fault": "before-material-publish",
           "command": "bash scripts/test-reproducible-evidence.sh matrix --transition T1 --outcome all",
-          "forced_failure_command": "bash scripts/test-reproducible-evidence.sh matrix --transition T1 --outcome forced-failure --fault before-material-commit"
+          "forced_failure_command": "bash scripts/test-reproducible-evidence.sh matrix --transition T1 --outcome forced-failure --fault before-material-publish"
         }
       ],
       "concurrent": true,
@@ -765,7 +790,8 @@
       "notes": [
         "PARENT DIRECTORIES DO NOT EXIST: skills/reviewing/schemas/ and docs/adr/ are new directories; create them.",
         "Neither parent path exists anywhere in the current tree (verified: ls skills/reviewing -> SKILL.md + references/ + scripts/ only; no top-level docs/adr/).",
-        "Result JSON must never contain the string 'replay-evidence.py'; that token is U5A's entrypoint and collides with the replay-evidence schema name."
+        "Result JSON must never contain the string 'replay-evidence.py'; that token is U5A's entrypoint and collides with the replay-evidence schema name.",
+        "Generate inventories and verification sections from existing sources and observations; never require project-authored receipts or materials files."
       ]
     },
     {
@@ -944,7 +970,7 @@
           "native-only CAS authority anchor {generation_sha256, authority_record_sha256, evidence_ref_oid, event_id}"
         ]
       },
-      "output": "Anchored state survives observer exit for same-event read-only verify; no anchor means no acceptance, and a caller-selected bundle destination can never carry acceptance authority.",
+      "output": "Anchored state survives observer exit for same-event read-only verify; no anchor means no acceptance, and a caller-selected bundle destination can never carry acceptance authority. Use existing Git content identity to store required bytes once; keep event identity and privileged authority separate.",
       "verification_command": "bash scripts/test-reproducible-evidence.sh unit --case custody && bash scripts/test-reproducible-evidence.sh unit --case publisher",
       "transitions": [
         {
@@ -984,7 +1010,8 @@
       "notes": [
         "The two phase_artifact_core.py copies MUST stay byte-identical (distribution contract) and their stdout/custody behavior is not file-disjoint from evidence_store.py; keep this as one item. Verify byte equality across the two paths as part of the item's own check; do not add it to the shared suite.",
         "Do not modify released CHANGELOG sections, versions, recovery/handoff algorithms, or unrelated local changes.",
-        "T11 push is prepare-only: emit the exact target/ref packet, never execute an outward push."
+        "T11 push is prepare-only: emit the exact target/ref packet, never execute an outward push.",
+        "Use existing Git content identity to store required bytes once; keep event identity and privileged authority separate."
       ]
     },
     {
@@ -1016,7 +1043,7 @@
           "T3 owned-resource cleanup behavior"
         ]
       },
-      "output": "Both actual engines run the same retained archive with declared limits; unavailable engines stay failing rather than mocked, and no stage can claim accepted.",
+      "output": "Both actual engines run the same retained archive with declared limits; unavailable engines stay failing rather than mocked, and no stage can claim accepted. Capture actual command outputs automatically into the boundary generation, not new project evidence documents.",
       "verification_command": "bash scripts/test-reproducible-evidence.sh unit --case engine-boundary",
       "transitions": [
         {
@@ -1034,7 +1061,8 @@
       "notes": [
         "File-disjoint from U5B. Shared interface is pinned, not negotiated: `run` returns {state, generation, observations: {setup,execution,predicate,cleanup}, provenance, exit, stdout_ref, stderr_ref} and NEVER an accepted decision; U5B's run_replay consumes exactly that shape.",
         "Requires actual Podman and Docker present; absence is a named block, not a mock substitution.",
-        "Do not touch evidence_observer.py or native-evidence-session.py (U5B)."
+        "Do not touch evidence_observer.py or native-evidence-session.py (U5B).",
+        "Capture actual command outputs automatically into the boundary generation, not new project evidence documents."
       ]
     },
     {
@@ -1065,7 +1093,7 @@
           "generation-bound decision dictionary identical to the CLI controller's"
         ]
       },
-      "output": "The packaged controller completes the full chain through each measured native backend; a fixture observer cannot substitute, and any authority-minting operation without the live observer blocks.",
+      "output": "The packaged controller completes the full chain through each measured native backend; a fixture observer cannot substitute, and any authority-minting operation without the live observer blocks. Retain actual native observations and consent authority without per-worker duplicate summary reports.",
       "verification_command": "bash scripts/test-reproducible-evidence.sh integration --case native-chain",
       "transitions": [
         {
@@ -1085,7 +1113,8 @@
         "OMP uses step_omp_event across Eval cells with one retained observer. Pending never advances a gate. CLI clients use the separate claude|codex controller. Do not invent an authenticated context getter or block the parent kernel on a callback-dependent worker.",
         "Late-round obligations that must be implemented as written, not invented: post-binding start_worker(worker, task) (T19), restore-before-verify chain, executable-profile pinning before launch, custody destination outside caller control, and external anchor minting via seal_authority.",
         "Never select a native client from ambient PATH, caller configuration, or a restored artifact; unverifiable identity blocks before replay or approval.",
-        "No daemon, global registration, SDK dependency, or second event store."
+        "No daemon, global registration, SDK dependency, or second event store.",
+        "Retain actual native observations and consent authority without per-worker duplicate summary reports."
       ]
     },
     {
@@ -1120,7 +1149,7 @@
           "no production acceptance using prototype adapters or synthetic human receipts"
         ]
       },
-      "output": "Author self-attestation, copied receipts, new events, changed body/materials/requirements/class, expired or unavailable inputs, and unresolved disagreement all block at the consumer gate that would otherwise pass.",
+      "output": "Author self-attestation, copied receipts, new events, changed body/materials/requirements/class, expired or unavailable inputs, and unresolved disagreement all block at the consumer gate that would otherwise pass. Remove consumer instructions requiring project evidence sidecars, embedded duplicate inventories, or dedicated evidence verifiers.",
       "verification_command": "bash scripts/test-reproducible-evidence.sh integration --case consumer-gates",
       "transitions": [
         {
@@ -1139,7 +1168,8 @@
         "File-disjoint from U6B. U6A owns skill bodies and prose references; U6B owns the machine-readable envelope and the test drivers.",
         "Cheapest-conforming-counterexample requirement and criterion-based severity belong here (ROADMAP rows 58, 59 folded by the plan).",
         "Preserve every existing USER question path; never infer consent from agent results.",
-        "U6 calls step_omp_event, yields on pending, and resumes after native completion; U5B owns the callable and retained observer."
+        "U6 calls step_omp_event, yields on pending, and resumes after native completion; U5B owns the callable and retained observer.",
+        "Remove consumer instructions requiring project evidence sidecars, embedded duplicate inventories, or dedicated evidence verifiers."
       ]
     },
     {
@@ -1174,7 +1204,7 @@
           "named bypass failures preserved before the consumer change"
         ]
       },
-      "output": "Every attempted bypass through the real acceptance entrypoint fails by name; the envelope references evidence identity but never becomes a second issuer.",
+      "output": "Every attempted bypass through the real acceptance entrypoint fails by name; the envelope references evidence identity but never becomes a second issuer. Exercise consumers without project-specific evidence writers; preserve missing-input and forged-authority rejection.",
       "verification_command": "bash scripts/test-reproducible-evidence.sh integration --case envelope-consumers",
       "transitions": [
         {
@@ -1192,7 +1222,8 @@
       "notes": [
         "File-disjoint from U6A; both must land before U7.",
         "Do not re-pin release-loop conformance digests here: that is U7's step 5. U6B may change skills/ bytes only via U6A; if a schema change alters a pinned digest, hand it to U7.",
-        "Keep edits inside the named drivers; the driver scripts/test-reproducible-evidence.sh is U1-owned."
+        "Keep edits inside the named drivers; the driver scripts/test-reproducible-evidence.sh is U1-owned.",
+        "Exercise consumers without project-specific evidence writers; preserve missing-input and forged-authority rejection."
       ]
     },
     {
@@ -1231,7 +1262,7 @@
           "corrected ROADMAP dispositions for rows 23/56/57/58/59/64/67/68/70"
         ]
       },
-      "output": "All five scenario chains, both actual engines, a fresh clone, CPython endpoint checks, and ordinary repository validation are green with no relabeling or threshold relaxation.",
+      "output": "All five scenario chains, both actual engines, a fresh clone, CPython endpoint checks, and ordinary repository validation are green with no relabeling or threshold relaxation. Run minimal-gate-evidence and prove zero added project evidence paths, task-count invariance, and independent restoration.",
       "verification_command": "bash scripts/test-reproducible-evidence.sh integration && bash scripts/test-release-loop-conformance.sh static && bash scripts/test-python-compatibility.sh all",
       "transitions": [],
       "concurrent": false,
@@ -1241,7 +1272,8 @@
         "Digest repin order: verify each pinned text literal still extracts, then recompute Level 1 (skill_sha256 in all eight golden fixtures), Level 2 (per-clause digests in source-manifest.json), Level 3 (source_generation mirrored in baseline-policy.json AND corpus.json). Never repin over a semantic mutation.",
         "ROADMAP rows 67 and 68 are already implemented (handoff-after-copy-one-file cases exist): reconcile the stale rows with existing evidence; do not duplicate the implementation. Row 12/13 backlog is deferred with a recorded disposition.",
         "Candidate policy is frozen after the development eval passes and before the single authorized holdout run; holdout errors block acceptance.",
-        "Do not edit released CHANGELOG sections or bump versions; do not remove retained proof while removing disposable development helpers."
+        "Do not edit released CHANGELOG sections or bump versions; do not remove retained proof while removing disposable development helpers.",
+        "Run minimal-gate-evidence and prove zero added project evidence paths, task-count invariance, and independent restoration."
       ]
     }
   ],
@@ -1266,7 +1298,8 @@
     "integration_join": "U5B.5 waits for both the real runner and all native adapter steps.",
     "scope": "No new modules or abstractions solely to enable this split; U1-U7 acceptance boundaries remain unchanged.",
     "test_driver_owner": "U1 defines all new per-step case selectors in the existing planned regression driver. Each selector must exercise its acceptance contract, not return placeholder success.",
-    "evaluation_gate": "U1 baseline observations remain a prerequisite for production. Existing exhausted grants are not renewed."
+    "evaluation_gate": "U1 baseline observations remain a prerequisite for production. Existing exhausted grants are not renewed.",
+    "evidence_granularity": "Twenty execution steps do not create twenty evidence sets. Collect into the existing approval event and preserve original U1-U7 review boundaries."
   },
   "new_step_case_selectors": [
     {
@@ -1319,5 +1352,25 @@
       "command": "bash scripts/test-reproducible-evidence.sh integration --case semantic-evaluation",
       "contract": "Freeze the candidate policy and preserve real dev/holdout outputs, counts, and Wilson intervals; missing consent or observations blocks."
     }
-  ]
+  ],
+  "minimal_evidence_contract": {
+    "authority": "docs/deviations/2026-09-22-minimal-gate-evidence.md",
+    "boundary": "Existing approval event, never an execution item or worker task.",
+    "project_obligation": "Existing source, tests, locks, and commands only. No new project evidence sidecars, approval JSON, receipt writers, or evidence-only commits.",
+    "canonical_record": "One harness-generated manifest with claim, material, verification, and observation sections per event.",
+    "storage": "One immutable generation references content-addressed raw bytes and existing ledger, review, ownership, and separate privileged authority records.",
+    "collection": "Capture raw outputs automatically. Capture additional replay instructions in harness custody when needed; ambiguous requirements block for clarification.",
+    "preservation": "Retain distinct executions and failed attempts. Deduplication does not imply fresh execution or allow deletion of historical evidence.",
+    "acceptance_command": "bash scripts/test-reproducible-evidence.sh integration --case minimal-gate-evidence",
+    "test_status": "Planned; production implementation remains unapproved.",
+    "replay_closure": "Preserve reachable source, required input bytes, exact setup/run/predicate/cleanup instructions, locks, environment and image identities, actual bounded results, causal controls, independent review, and genuine consent. Digests never replace availability.",
+    "fresh_replay": "Remove author workspace, scratch, and unrecorded caches; restore from declared custody and actually rerun. Missing required dependencies block; unrelated debug dumps are not prerequisites.",
+    "retention": "Select decision-relevant raw evidence without duplicate summaries or whole transcripts. Preserve failed-attempt identity and contradictory observations. Do not delete historical records or add automatic pruning.",
+    "comparison_domains": {
+      "build_reproducibility_claim": "Two fresh builds; byte-identical declared primary artifacts under the declared environment.",
+      "behavioral_claim": "Pinned effect-bearing predicate and causal controls; logs need not be byte-identical.",
+      "judgment": "Independent evidence acquisition and pinned rubric; preserve disagreement, never require identical prose."
+    },
+    "environment_recording": "Capture only relevant declared buildinfo-like facts in the existing manifest; no host dumps, secrets, or new project sidecar."
+  }
 }

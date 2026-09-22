@@ -16,6 +16,11 @@ Require restorable, independently replayed evidence before new planning and revi
 Keep existing review events, publisher ownership, human consent, and exact-head gates authoritative.
 Complete R1–R5 and all nine Issue 37 criteria without adding a storage service or a second review lifecycle.
 
+## Current evidence placement contract
+
+The USER-directed addendum `docs/deviations/2026-09-22-minimal-gate-evidence.md` supersedes the origin spec's project-sidecar requirements.
+The original spec remains unchanged. This draft changes evidence placement and authorship, not R1-R5 or Issue 37 integrity obligations.
+
 ## Assumption Recheck
 
 Origin spec retains no live assumptions; no assumption recheck required.
@@ -74,23 +79,27 @@ The observer contract below is therefore a pending integration obligation, not a
 - `CONCEPTS.md` supplies source inventory, discriminating criterion, invariance guard, claim layer, and review event terminology.
 - The cycle-specific `skills/release-loop/scripts/regenerate-matrix-evidence.py` remains cycle-specific. Do not generalize it.
 
-### One lifecycle, two material stages
+### One lifecycle, minimal evidence per approval boundary
 
-Tracked `evidence/<subject>/materials.json` uses `reproduction-materials/v1`.
-It declares source-local claim IDs, recipes, predicates or rubric bytes, sanitized inputs, environment, controls, and retrieval.
-Every material has a relative path, SHA-256, size, and role.
+Compound-loop derives one canonical manifest for each existing approval event from existing source, tests, commands, and observed outputs.
+Consuming projects create no evidence-only files, verification receipts, approval JSON, or dedicated evidence-checking scripts.
+`reproduction-materials/v1` is a harness-generated manifest section, not a tracked project sidecar.
+It binds recipes, predicates or rubric bytes, sanitized inputs, environment, controls, and retrieval.
+Reuse existing project recipes; capture necessary additional replay instructions inside harness custody, never mandatory project source files.
+Every material has a relative path or immutable object reference, SHA-256, size, and role.
 Source selectors are full Git object IDs or the literal `reviewed-head`.
 Resolve `reviewed-head` only from the allocated event; never from a mutable branch during replay.
 
-After materials are committed, create publisher-owned `replay-manifest/v1` beneath the selected runtime scope.
+After required materials have immutable owned snapshots and content identities, create publisher-owned `replay-manifest/v1` beneath the selected runtime scope.
 It binds full baseline/head IDs, resolved source IDs, source inventory/body digest, materials digest, event, requirements, and canonical reviewer class.
-It also binds changed verification-asset inventory, RED/GREEN finals, project receipt, and a reserved approval-artifact reference.
+It also binds harness-collected changed verification assets, RED/GREEN observations, and a reserved approval-artifact reference.
 Derive these values from the committed contract, actual diff, and publisher journal; do not trust manifest-selected authority.
 The approval reference names a reserved path, not a self-referential future digest.
-This split avoids asking a tracked manifest to contain its own commit ID.
+Capture required bytes through the scoped publisher; archive them on the existing evidence ref before acceptance, without an evidence-only source commit.
 The runtime manifest is the challenge input, not another source of requirements.
 
-Source inventories live in a marked JSON block in the source artifact: `claim-inventory/v1`.
+Compound-loop derives `claim-inventory/v1` from the authoritative source and retains it as a manifest section.
+Reuse existing requirement IDs, anchors, finding fingerprints, and transition IDs; do not require projects to add a duplicate JSON inventory.
 Each claim has `id`, `source_anchor`, `statement`, `layer`, `obligation`, `owner`, `gate`, and `required_reviewer_class`.
 `obligation` is `planning-time` or `implementation-time`.
 Reviewer classes are `independent-agent` and `human`; human requirements dominate defaults.
@@ -98,6 +107,54 @@ Missing, unknown, conflicting, or weaker authority fails closed.
 An explicit empty inventory requires a reason and independent semantic review.
 Finding fingerprints and transition/outcome identities remain their existing stable IDs.
 The parser compares exact sets and source identities; an independent reviewer checks omissions from both sets.
+Ambiguous source requirements block for clarification, not sidecar creation or invented predicates.
+
+Keep one canonical manifest and one immutable generation per completed approval event, not per worker or micro-task.
+Reuse the existing ledger, sealed review result, ownership journal, and privileged authority records; do not create parallel summary documents.
+Logical schemas are manifest sections where authority permits, not a requirement for one physical file per schema.
+Store identical raw bytes once using Git object identity; retain distinct execution, authorship, outcome, and consent bindings.
+Scratch files are not acceptance evidence until captured; final references never depend on `.tmp` or author-local paths.
+Failed attempts retain bounded observations within existing event custody, not mandatory per-attempt narrative reports.
+No existing evidence is deleted or automatically pruned. Trust-separated authority and immutable history take precedence over reducing file count.
+
+### Minimum sufficient replay closure
+
+Select evidence by the acceptance decision and its replay dependencies, not a target file count.
+For every accepted claim, preserve source commit reachability, required input bytes, and exact setup, execution, predicate, and cleanup instructions.
+Bind dependency locks, relevant runtime and tool versions, container image identity, and all effect-bearing environment controls.
+Retain baseline and corrected-source bindings plus the causal control when the claim depends on their difference.
+Preserve bounded actual results, exit status, failure stage, independent assessment, and required native consent provenance.
+A digest identifies bytes; it never replaces unavailable input, source, image, or a runnable predicate.
+Reuse reachable immutable Git objects for existing source and tests; capture otherwise disposable required bytes in the same generation.
+External prerequisites must have verified retrieval and a declared support lifetime. Unavailable dependencies block current acceptance.
+Never claim universal hermetic replay or install, pull, or contact a service without the existing authorization.
+
+Do not preserve duplicate prose, whole agent transcripts, unrelated debug dumps, or every intermediate workspace snapshot by default.
+Retain failed or cancelled attempt identity and decision-relevant observations; do not hide contradictory results to reduce storage.
+Required output that exceeds capture bounds blocks certification rather than passing from a truncated summary.
+Material selection itself receives independent completeness review against the original claim and actual execution.
+This change minimizes new capture; it authorizes no deletion of existing evidence or automatic garbage collection.
+
+### Reproducible Builds principles within the replay contract
+
+Apply the [definition](https://reproducible-builds.org/docs/definition/) and [environment recording](https://reproducible-builds.org/docs/recording/) principles.
+Declare source identity, relevant environment, instructions, and expected outputs before execution.
+Record environment facts automatically in the existing manifest, analogous to buildinfo; do not require another project file.
+Relevant variation controls include time, locale, timezone, randomness, paths, input ordering, and archive metadata.
+Pin these only where they affect the claim; do not record the entire host environment or secrets.
+
+Choose the comparison domain from the source claim before replay:
+- A claim of reproducible build output requires byte-identical declared primary artifacts from two fresh builds under the declared environment.
+- A behavioral claim uses its recorded predicate and causal controls, not byte-identical logs or timestamps.
+- A judgment preserves retrieved evidence, rubric, independent assessment, and disagreement; it does not promise identical model wording.
+
+Different fresh work directories must not introduce an undeclared author-local dependency.
+Any broader environment invariance claim requires changing that dimension while preserving the intended inputs.
+Do not normalize differences after observing failure or silently downgrade artifact equality to a weaker predicate.
+Build-time deterministic controls belong in the declared recipe and must be supported by the existing toolchain.
+Raw outputs remain available for inspection; metadata differences alone do not demonstrate the claimed effect.
+U3 binds the comparison domain, U5 executes the existing replay interface, and U7 checks matching and deliberately changed outputs.
+This borrows reproducibility principles; it does not add a general build service, new dependencies, or mandatory project-wide deterministic-build remediation.
 
 ### Packaged boundaries
 
@@ -527,16 +584,20 @@ Files:
 - Test: `scripts/test-reproducible-evidence.sh unit --case source-contract`.
 
 Interfaces:
-- Consumes: committed source artifact, claim-inventory/v1, reproduction-materials/v1, actual baseline/head diff, project verification receipt.
+- Consumes: existing committed source, tests and commands, actual baseline/head diff, and harness-observed result bytes.
+- Derives claim-inventory/v1 and reproduction-materials/v1 sections without project-authored evidence files.
 - Produces: validated canonical replay-manifest/v1 with exact source/material/requirement/reviewer bindings.
 - Python interface: `validate_contract(repo, progress_path, manifest_path) -> dict`; validation failures raise the existing named integrity-error pattern.
-- Project receipt fields are `schema`, `baseline`, `head`, `verification_assets`, `requirements`, and bounded result references.
+- Collector: `collect_contract(repo, progress_path, event_id) -> dict`; resolve event-bound sources and existing commands, capture required bytes through the publisher.
+- Return manifest_path, manifest_sha256, and source_inventory_sha256 for bind-manifest; missing or ambiguous source contracts block before dispatch.
+- The harness-generated verification section contains `schema`, `baseline`, `head`, `verification_assets`, `requirements`, and bounded result references.
+- No project-specific receipt writer or integrity verifier is required; generic code contains no project test names or path constants.
 - Generic code validates complete declared coverage; independent review checks project classification against the actual diff.
 
 Test scenarios:
 - happy: planning-time and future claims remain distinct; full source/material inventories agree.
 - edge: reviewed empty inventory has a reason; no-plan caller requirements are recorded before dispatch.
-- error: omitted/extra/duplicate/wrong-source IDs, incomplete asset coverage, conflicting classes, dirty materials, and temporary final references fail by name.
+- error: omitted/extra/duplicate/wrong-source IDs, incomplete asset coverage, conflicting classes, uncaptured material changes, and temporary final references fail by name.
 - integration: pre-approval source body and its immutable approval transition retain the same claim meaning; semantic corpus catches joint omissions. Covers S1.
 
 Steps:
@@ -544,13 +605,14 @@ Steps:
 2. Define strict JSON shapes, canonical serialization, stable IDs, named diagnostics, and explicit historical-uncertified handling.
 3. Resolve reviewed-head selectors from the event and bind every material path, digest, size, and declared environment dimension.
 4. Derive requirement classes from sealed source or pre-dispatch caller requirements; never accept a manifest-selected downgrade.
-5. Add source-inventory and reusable stateful-matrix contracts for new acceptances without editing historical approved plan bodies.
+5. Derive source inventories and add reusable stateful-matrix contracts without requiring duplicate project records or editing historical approved plan bodies.
    Require transition IDs, six outcomes, literal fault controls, mechanism checks, exact partial states, rerun rules, and compensation owners.
    Add future-plan consumer fixtures omitting each required field; each must reject, not merely validate this feature's table.
 6. Record the existing-event and separate-evidence-ref decision in the ADR, including rejected parallel authority storage.
 7. Commit: `feat(evidence): bind replay to source-owned claims`.
 
 Acceptance: source-contract cases reject each mutation with its named cause; historical plan fixtures remain readable and unchanged.
+A project without evidence sidecars remains eligible; the harness collects and seals the required coverage instead.
 
 ### U4: Preserve complete generations with race-safe custody
 
@@ -653,7 +715,7 @@ Test scenarios:
 
 Steps:
 1. Add consumer regressions that attempt each bypass through the real acceptance entrypoint, not only the manifest parser.
-2. Dispatch fresh verification after event persistence; record provenance and reviewer output verbatim through the publisher.
+2. After event allocation, invoke collect_contract, bind its canonical manifest, then dispatch fresh verification; publish actual provenance and reviewer bytes.
 3. Require source-inventory completeness review and the cheapest conforming counterexample; grade findings against threatened success criteria.
 4. Bind genuine first-hand human approval when required; preserve existing USER questions and never infer consent from agent results.
 5. Require fresh retrieval/expiry checks before acceptance or exact-event reuse; preserve historical bytes on invalidation.
@@ -661,6 +723,7 @@ Steps:
 7. Commit: `feat(workflow): require independently replayed acceptance`.
 
 Acceptance: five end-to-end scenarios and Issue 37 AC1–AC9 fixtures pass; no production acceptance uses prototype adapters or synthetic human receipts.
+Consumers request existing sources and runnable commands, never new project evidence documents, approval files, or evidence-only commits.
 
 ### U7: Prove the integrated contract and preserve compatibility
 
@@ -693,18 +756,37 @@ Steps:
 
 Acceptance: SC1–SC12 and Issue 37 AC1–AC9 have fresh matching-layer proof; SC13 remains the historical planning-time prototype gate.
 
+## Minimal-evidence acceptance controls
+
+U1 freezes these controls in the existing regression driver; U3-U6 implement them and U7 runs the integrated proof.
+Use `bash scripts/test-reproducible-evidence.sh integration --case minimal-gate-evidence`.
+This is a planned command, not a claim of successful production execution.
+
+- A fresh consuming fixture has only ordinary source, tests, locks, and commands; complete replay without adding evidence-only project paths.
+- Compare project source-tree paths and reviewed HEAD before and after; permitted writes are existing harness runtime and evidence custody only.
+- Run the same approval boundary with one task and twenty tasks; require one canonical manifest per event and no per-task reports.
+- Compare metadata cardinality, not nondeterministic timestamps; extra genuine observations remain attributable and are never discarded to meet a count.
+- Store identical raw outputs by one content identity while preserving every distinct execution occurrence and review author.
+- Remove a required raw object or substitute its digest; acceptance blocks even when the summary remains intact.
+- Remove original scratch, author workspace, and unrecorded caches; fresh restoration resolves every reference and actually reruns the recorded predicate.
+- Omit each required source, input, recipe, environment prerequisite, and predicate in turn; each omission blocks with its named cause.
+- Remove an unrelated debug dump; the same replay remains valid. Evidence selection must distinguish necessary dependencies from incidental output.
+- Re-run an unchanged same-event operation; no duplicate narrative or manifest appears and no fresh execution is falsely claimed.
+- Human authority remains separate: a compact producer-authored approval field never substitutes for an actual native response.
+
 ## Mutation/failure-state matrix
 
 Each row has six required outcomes and one safe executable forced-failure probe.
 Run probes as `bash scripts/test-reproducible-evidence.sh matrix --transition Tn --outcome all`.
 The driver creates disposable repositories and local bare remotes; it never injects faults into the user's live scope.
-The named row owner preserves raw observations under `<artifact_root>/evidence/U<N>/` through the publisher.
+The named row owner supplies raw observations to the existing publisher and the applicable approval event's generation.
+Unit and transition IDs index records inside that generation; they do not mandate separate evidence files for every task or matrix cell.
 No simulated approval in these fixtures counts as actual human approval.
 
 | ID / owner | Pre-state → action → success | Forced failure: exact partial state / injection | Rerun | Compensation owner | Headless | Cancellation or abort |
 |---|---|---|---|---|---|---|
 | T0 / U2 | No scope → initialize → one valid selected progress record | Interrupt after owned directory creation, before ledger publication: owned empty directory, no ledger or event | Resume only matching owned initialization; foreign collision blocks | U2 removes only owned empty reservation | Allowed initialization; no approval inferred | Before create: absent; after create: same partial state and owned cleanup |
-| T1 / U3 | Clean fixture → commit tracked materials → immutable source/material revision | Fail before Git commit: only declared material paths dirty, HEAD unchanged | Block until dirty material decision resolves; no automatic adoption | U3 restores only fixture-owned paths | Material preparation allowed; no acceptance | Before commit: dirty owned paths; after commit: retained revision, never pretend rollback |
+| T1 / U3 | Existing source and commands → capture owned immutable material snapshot → pinned replay inputs, unchanged project tree and HEAD | `before-material-publish`: owned scratch exists, final snapshot absent, project tree unchanged | Revalidate source and exact owned scratch; resume matching publication only | U3 uses existing publisher compensation for owned scratch; never edits project source | Capture allowed without approval; capture is not acceptance | Before publication: owned partial capture; after publication: immutable snapshot retained for the event generation |
 | T2 / U2 | Valid scope, no event → allocate → one reserved event and result path | Interrupt after event reservation: started event, no final result, ordinal consumed once | Resume same event, never allocate another ordinal | U2 retains the started event and logs interruption; no invented failed/aborted event state | Independent-agent dispatch allowed; human gate remains blocked | Started event remains auditable; no accepted result |
 | T3 / U5 | Valid challenge → stage/run → bounded observations and owned resources removed | Kill recipe after scratch write: partial observation, non-accepted event, owned container/volume may remain | Detect owned stale resources; clean and rerun same interrupted event under existing rules | U5 removes exact owned resources and preserves partial output | Engine replay allowed with existing prerequisites; no USER approval | Same partial state; cleanup failure blocks and names remaining resource |
 | T4 / U4 | Staged output → publisher → immutable final plus journal ownership | `publish-after-final`: source absent, final has expected digest, journal retains pending row without final ownership | Existing publisher resumes exact pending identity; foreign bytes block | U4 uses packaged compensation, never deletes unowned final | Publication inside selected scope allowed | Preserve pending journal and final; recover before further publication |
@@ -736,7 +818,7 @@ A failure without its mechanism marker fails as wrong-cause evidence. `all` runs
 | Transition | Fault control | Mechanism check |
 |---|---|---|
 | T0 | `after-owned-directory` | Directory creation returned before intercepted ledger publication. |
-| T1 | `before-material-commit` | Commit invocation intercepted; declared dirty paths and unchanged HEAD verified. |
+| T1 | `before-material-publish` | Existing publisher intercepted before material final publication; owned scratch, absent final, unchanged project tree and HEAD verified. |
 | T2 | `after-event-reservation` | Atomic reservation completed; dispatch count remains zero. |
 | T3 | `after-scratch-write` | Actual recipe emits scratch sentinel before targeted container termination. |
 | T4 | `publish-after-final` | Existing publisher hook fires after rename; pending journal and absent source verified. |
