@@ -602,7 +602,12 @@
     }
   },
   "review": {
-    "status": "pending-independent-review"
+    "agreement": "120/120 verdict and family",
+    "evidence": ".release-loop/runs/reproducible-evidence/evidence/U1/independent-label-review.json",
+    "evidence_sha256": "45c66a5c1f595e06f069e7a106434ddcef06726212ad5e37a1314e155d09ce7e",
+    "reviewed_at": "2026-09-23T12:00:00Z",
+    "reviewer": "LabelReviewer (scout)",
+    "status": "independently-reviewed"
   },
   "schema": "reproducible-evidence-labels/v1",
   "thresholds": {
