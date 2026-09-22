@@ -2,7 +2,8 @@
 schema: plan/v1
 title: Reproducible Planning and Review Evidence
 type: feat
-status: draft
+status: approved
+body_seal: f5110611061176cdb4a9f3a2f5d2d4742a6cf2cc307a4a14f13028449dc4b409
 date: 2026-09-22
 execution: code
 origin: docs/specs/2026-09-22-reproducible-evidence-design.md
