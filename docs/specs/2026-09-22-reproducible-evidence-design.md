@@ -253,6 +253,35 @@ External expiry or unavailability blocks current acceptance, even when historica
 Only repository-controlled bytes receive the support-lifetime retention guarantee; external metadata records historical observation, not continued availability.
 Keep prior records immutable. Introduce no automatic deletion or historical recertification.
 
+## Mandatory Planning-Time Prototype Gate
+
+After Design approval, Planning must demonstrate the load-bearing replay assumptions before plan approval.
+This gate is mandatory, independent of whether the normal planning deepening triggers fire.
+Prototype code is disposable experimental code, not authorization to start production implementation.
+Preserve its source, inputs, environment requirements, exact commands, bounded observations, and predicates as committed reproduction materials.
+Run three bounded experiments:
+
+1. Preserve a complete evidence generation through a local bare remote and the evidence ref.
+   Remove the original disposable temporary state. A fresh clone must fetch and validate every preserved byte and binding.
+2. Run one causal control pair and denied-capability probes through both Podman and Docker.
+   Both engines must distinguish the causal change while setup succeeds. Missing engines or isolation failures block plan approval.
+3. Exercise existing publisher/review-event primitives with a prototype of the proposed evidence bindings.
+   Reject missing evidence, altered digests, wrong event/baseline, human-to-agent downgrade, and forged approval strings.
+   Observe one first-hand human approval for the exact prototype manifest and reject its use with a changed manifest.
+   Synthetic approvals remain protocol tests only and cannot replace that first-hand observation.
+
+A fresh verifier must reconstruct and rerun all three experiments using only the preserved materials and declared supported environment.
+The verifier records actual outputs and failed attempts, not an endorsement of the author's summary.
+Use existing custody and current first-hand gate machinery as the bootstrap authority; never assume the unimplemented replay gate already exists.
+The experimental verifier must execute real local primitives, not mocks that echo expected acceptance.
+Record prototype-only code separately from existing primitives and explicitly bound what the experiment proves.
+No network publication, installation, or permission grant is implied by this gate.
+
+Failure, unavailable environments, missing inputs, or unsuccessful independent replay block plan approval.
+Resolve the cause or return to Design for an explicit requirement change; do not relabel the blocker as implementation-time work.
+Prototype success establishes feasibility of these paths, not completion of R1-R5, Issue 37, or the production implementation.
+Production behavior still requires its own regression tests, independent reviews, and semantic evals.
+
 ## Testing and Eval Contract
 
 Use disposable repositories and existing Python/shell test conventions. Test actual consumers, not prose substrings.
@@ -295,6 +324,9 @@ Planning specifies the exact executable harness and command before implementatio
     - Measured by: real publisher/verifier fixtures map one-to-one to the nine criteria above, including fresh-clone recovery and every listed mutation.
 12. Required human semantic approval cannot be replaced by an agent seal.
     - Measured by: human-to-agent class downgrade, missing/unknown/conflicting classes, and missing, relayed, stale, wrong-baseline, wrong-requirement, wrong-manifest, or forged-string approvals fail. An observed first-hand approval passes its exact binding; synthetic fixtures prove protocol behavior only.
+
+13. Planning cannot approve feasibility claims before the three mandatory prototypes pass independent replay.
+    - Measured by: committed prototype materials and fresh-verifier results for all three experiments. Missing, failed, author-only, or unavailable results block plan approval; future production obligations remain distinct.
 
 ## Risks
 
