@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+# Deterministic entry point for the reproducible-evidence conformance harness.
+#
+# Usage: bash scripts/test-reproducible-evidence.sh <unit|integration|matrix> [--case NAME]
+#        [--transition Tn] [--outcome all|forced-failure] [--fault NAME]
+#
+# U1 implements only the two unit cases. Every other selector exits 1 with a
+# named "case not implemented" diagnostic; an unknown mode exits 2 with usage.
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+HARNESS_DIR="tests/conformance/reproducible-evidence"
+
+usage() {
+  cat >&2 <<'USAGE'
+usage: bash scripts/test-reproducible-evidence.sh <unit|integration|matrix> [--case NAME] [--transition Tn] [--outcome all|forced-failure] [--fault NAME]
+USAGE
+}
+
+if [ "$#" -lt 1 ]; then
+  usage
+  exit 2
+fi
+
+mode="$1"
+shift
+
+case_name=""
+transition=""
+outcome="all"
+fault=""
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --case)
+      if [ "$#" -lt 2 ]; then
+        echo "FAIL: [reproducible-evidence] --case requires a value" >&2
+        exit 2
+      fi
+      case_name="$2"
+      shift 2
+      ;;
+    --transition)
+      if [ "$#" -lt 2 ]; then
+        echo "FAIL: [reproducible-evidence] --transition requires a value" >&2
+        exit 2
+      fi
+      transition="$2"
+      shift 2
+      ;;
+    --outcome)
+      if [ "$#" -lt 2 ]; then
+        echo "FAIL: [reproducible-evidence] --outcome requires a value" >&2
+        exit 2
+      fi
+      outcome="$2"
+      shift 2
+      ;;
+    --fault)
+      if [ "$#" -lt 2 ]; then
+        echo "FAIL: [reproducible-evidence] --fault requires a value" >&2
+        exit 2
+      fi
+      fault="$2"
+      shift 2
+      ;;
+    *)
+      echo "FAIL: [reproducible-evidence] unknown option: $1" >&2
+      usage
+      exit 2
+      ;;
+  esac
+done
+
+case "$mode" in
+  unit|integration|matrix) ;;
+  *)
+    echo "FAIL: [reproducible-evidence] unknown mode: $mode" >&2
+    usage
+    exit 2
+    ;;
+esac
+
+case "$outcome" in
+  all|forced-failure) ;;
+  *)
+    echo "FAIL: [reproducible-evidence] unknown outcome: $outcome" >&2
+    usage
+    exit 2
+    ;;
+esac
+
+selector="${mode}"
+if [ -n "$case_name" ]; then
+  selector="${mode}:${case_name}"
+fi
+if [ -n "$transition" ]; then
+  selector="${selector}:${transition}"
+fi
+if [ -n "$fault" ]; then
+  selector="${selector}:${fault}"
+fi
+
+case "$mode:$case_name" in
+  unit:corpus)
+    exec python3 "$ROOT/$HARNESS_DIR/semantic-eval.py" check \
+      --corpus "$ROOT/$HARNESS_DIR/corpus.json" \
+      --labels "$ROOT/$HARNESS_DIR/labels.json"
+    ;;
+  unit:grader)
+    cd "$ROOT" && exec python3 "$HARNESS_DIR/semantic-eval.test.py"
+    ;;
+esac
+
+echo "FAIL: [reproducible-evidence] case not implemented: $selector" >&2
+exit 1

@@ -1,0 +1,44 @@
+{
+  "schema": "reproducible-evidence-policy-sources/v1",
+  "strata": {
+    "plan-with-origin": [
+      "skills/planning/SKILL.md",
+      "skills/planning/schemas/plan-schema.md",
+      "skills/reviewing/SKILL.md",
+      "skills/reviewing/schemas/replay-evidence.md"
+    ],
+    "plan-without-origin": [
+      "skills/planning/SKILL.md",
+      "skills/planning/schemas/plan-schema.md",
+      "skills/reviewing/SKILL.md",
+      "skills/reviewing/schemas/replay-evidence.md"
+    ],
+    "review": [
+      "schemas/review-envelope.schema.json",
+      "skills/implementing/SKILL.md",
+      "skills/release-loop/references/progress-schema.md",
+      "skills/reviewing/SKILL.md",
+      "skills/reviewing/schemas/replay-evidence.md"
+    ],
+    "matrix-cell": [
+      "skills/planning/SKILL.md",
+      "skills/planning/schemas/plan-schema.md",
+      "skills/reviewing/SKILL.md",
+      "skills/reviewing/schemas/replay-evidence.md"
+    ],
+    "completion-claim": [
+      "schemas/review-envelope.schema.json",
+      "skills/implementing/SKILL.md",
+      "skills/release-loop/SKILL.md",
+      "skills/release-loop/references/progress-schema.md",
+      "skills/release-loop/references/transition-hooks.md",
+      "skills/reviewing/SKILL.md",
+      "skills/shipping/SKILL.md"
+    ],
+    "rubric-judgment": [
+      "references/dispatch-degradation.md",
+      "skills/reviewing/SKILL.md",
+      "skills/reviewing/schemas/replay-evidence.md"
+    ]
+  }
+}

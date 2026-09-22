@@ -1,0 +1,21 @@
+{
+  "files": {
+    "completion-claim.json": "5bd3f049eca798c6bf7b30e47c6ed77aa26e7846b7b2d1ee28ccab2a833a2499",
+    "matrix-cell.json": "0e9f7fc5b8f4ada3985d2a59e876ca3c1be16645ec59e3d99a17d3a811c29bbd",
+    "plan-with-origin.json": "9b801c0149dc5c664c24a10948eeb22da3e62d42d84bc557f9c1adec396fa1bc",
+    "plan-without-origin.json": "7bbaf550c08a54e9b23a37d47dcd73e2218ad46ac7ce855768bd02c4bc96cabc",
+    "review.json": "8751e6a9f07656a0cff71fd8dd3b1115eded36d2c14d9f45e6add27b0dfdbea6",
+    "rubric-judgment.json": "7bfb228a9407303a38377d59a50b3d2b7a5cd9024a3552d16aed2fba00dd54b9"
+  },
+  "kind": "baseline",
+  "revision": "51401d580b37b79c94872fb626347ea35689ee9b",
+  "schema": "evidence-policy-manifest/v1",
+  "strata": [
+    "plan-with-origin",
+    "plan-without-origin",
+    "review",
+    "matrix-cell",
+    "completion-claim",
+    "rubric-judgment"
+  ]
+}
