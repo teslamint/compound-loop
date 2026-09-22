@@ -1,0 +1,17 @@
+{
+  "schema": "prototype-environment/v1",
+  "scope": "Planning feasibility experiment only; not production acceptance",
+  "host": "macOS arm64 with Python >=3.8, Podman and Docker clients connected to Linux arm64 engines with cgroup v2",
+  "docker_context": "colima-compound-loop-replay",
+  "image_archive_sha256": "7439b02a02008c453e53e5d0a453dd4a1db3a95e2e099ddaff9d01815e64ebb7",
+  "image_archive_origin": "Exported from preexisting local docker.io/library/python:3.12-slim image. Replay never pulls a tag.",
+  "restore_commands": [
+    "podman load --input IMAGE_ARCHIVE",
+    "docker --context colima-compound-loop-replay load --input IMAGE_ARCHIVE"
+  ],
+  "command": "python3 evidence/prototypes/reproducible-evidence/isolation.py --output NEW_OUTPUT_DIRECTORY --image-archive IMAGE_ARCHIVE",
+  "predicate": "Both engines yield effect values [14,14,21]. Every declared isolation probe passes. Filesystem layers match. Constant-effect and denied-capability mutations fail the same predicate.",
+  "engine_difference": "Podman requires --read-only-tmpfs=false; otherwise /tmp is writable despite --read-only.",
+  "image_identity_boundary": "The same archive loads under different engine IDs. Both exact IDs and identical RootFS layer digests are recorded. Image configuration defaults do not define execution: entrypoint, environment, user, resources and command are explicit.",
+  "cleanup": "Each experiment container uses --rm. Preserve output records and the image archive. Do not remove existing engines, contexts or unrelated images."
+}

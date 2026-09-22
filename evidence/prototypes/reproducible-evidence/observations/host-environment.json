@@ -1,0 +1,27 @@
+{
+  "python": "3.14.7 | packaged by Anaconda, Inc. | (main, Aug 14 2026, 10:13:42) [Clang 20.1.8 ]",
+  "host_system": "Darwin",
+  "host_machine": "arm64",
+  "commands": [
+    {
+      "argv": [
+        "colima",
+        "list",
+        "--json"
+      ],
+      "returncode": 0,
+      "stdout": "{\"name\":\"default\",\"status\":\"Running\",\"arch\":\"aarch64\",\"cpus\":2,\"memory\":4294967296,\"disk\":107374182400,\"runtime\":\"containerd\"}\n{\"name\":\"compound-loop-replay\",\"status\":\"Running\",\"arch\":\"aarch64\",\"cpus\":2,\"memory\":4294967296,\"disk\":10737418240,\"runtime\":\"docker\"}\n",
+      "stderr": ""
+    },
+    {
+      "argv": [
+        "docker",
+        "context",
+        "show"
+      ],
+      "returncode": 0,
+      "stdout": "default\n",
+      "stderr": ""
+    }
+  ]
+}
