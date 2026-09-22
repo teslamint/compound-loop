@@ -1,5 +1,5 @@
 {
-  "schema": "implementation-work-items/v1",
+  "schema": "implementation-work-items/v2",
   "plan": "docs/plans/2026-09-22-001-feat-reproducible-evidence-plan.md",
   "plan_status": "draft (unapproved)",
   "artifact_root": "docs/reviews/2026-09-22-reproducible-evidence/",
@@ -16,38 +16,58 @@
     "U1",
     "U3A",
     "U3B",
-    "U2",
-    "U4",
+    "U2.1",
+    "U2.2",
+    "U2.3",
+    "U4.1",
+    "U4.2",
+    "U4.3",
     "U5A",
-    "U5B",
+    "U5B.1",
+    "U5B.2",
+    "U5B.3",
+    "U5B.4",
+    "U5B.5",
     "U6A",
     "U6B",
-    "U7"
+    "U7.1",
+    "U7.2",
+    "U7.3"
   ],
   "unit_to_items": {
     "U1": [
       "U1"
     ],
-    "U2": [
-      "U2"
-    ],
     "U3": [
       "U3A",
       "U3B"
     ],
+    "U2": [
+      "U2.1",
+      "U2.2",
+      "U2.3"
+    ],
     "U4": [
-      "U4"
+      "U4.1",
+      "U4.2",
+      "U4.3"
     ],
     "U5": [
       "U5A",
-      "U5B"
+      "U5B.1",
+      "U5B.2",
+      "U5B.3",
+      "U5B.4",
+      "U5B.5"
     ],
     "U6": [
       "U6A",
       "U6B"
     ],
     "U7": [
-      "U7"
+      "U7.1",
+      "U7.2",
+      "U7.3"
     ]
   },
   "ready_unit_waves": [
@@ -56,7 +76,8 @@
       "items": [
         "U1"
       ],
-      "after": []
+      "after": [],
+      "scheduling": "Honor each item depends_on and retain one active item per owner_group; this is not an all-at-once batch."
     },
     {
       "unit": "U3",
@@ -67,38 +88,50 @@
       "after": [
         "U1"
       ],
-      "concurrent_within_unit": true
+      "concurrent_within_unit": true,
+      "scheduling": "Honor each item depends_on and retain one active item per owner_group; this is not an all-at-once batch."
     },
     {
       "unit": "U2",
       "items": [
-        "U2"
+        "U2.1",
+        "U2.2",
+        "U2.3"
       ],
       "after": [
         "U1",
         "U3"
-      ]
+      ],
+      "scheduling": "Honor each item depends_on and retain one active item per owner_group; this is not an all-at-once batch."
     },
     {
       "unit": "U4",
       "items": [
-        "U4"
+        "U4.1",
+        "U4.2",
+        "U4.3"
       ],
       "after": [
         "U2"
-      ]
+      ],
+      "scheduling": "Honor each item depends_on and retain one active item per owner_group; this is not an all-at-once batch."
     },
     {
       "unit": "U5",
       "items": [
         "U5A",
-        "U5B"
+        "U5B.1",
+        "U5B.2",
+        "U5B.3",
+        "U5B.4",
+        "U5B.5"
       ],
       "after": [
         "U3",
         "U4"
       ],
-      "concurrent_within_unit": true
+      "concurrent_within_unit": true,
+      "scheduling": "Honor each item depends_on and retain one active item per owner_group; this is not an all-at-once batch."
     },
     {
       "unit": "U6",
@@ -112,12 +145,15 @@
         "U4",
         "U5"
       ],
-      "concurrent_within_unit": true
+      "concurrent_within_unit": true,
+      "scheduling": "Honor each item depends_on and retain one active item per owner_group; this is not an all-at-once batch."
     },
     {
       "unit": "U7",
       "items": [
-        "U7"
+        "U7.1",
+        "U7.2",
+        "U7.3"
       ],
       "after": [
         "U2",
@@ -125,33 +161,514 @@
         "U4",
         "U5",
         "U6"
-      ]
+      ],
+      "scheduling": "Honor each item depends_on and retain one active item per owner_group; this is not an all-at-once batch."
     }
   ],
   "transition_ownership": {
-    "T0": "U2",
     "T1": "U3A",
-    "T2": "U2",
+    "T0": "U2.1",
+    "T2": "U2.1",
+    "T14": "U2.1",
+    "T18": "U2.1",
+    "T5": "U2.2",
+    "T6": "U2.2",
+    "T7": "U2.2",
+    "T8": "U2.3",
+    "T15": "U2.3",
+    "T16": "U2.3",
+    "T17": "U2.3",
+    "T4": "U4.1",
+    "T9": "U4.1",
+    "T20": "U4.2",
+    "T10": "U4.3",
+    "T11": "U4.3",
     "T3": "U5A",
-    "T4": "U4",
-    "T5": "U2",
-    "T6": "U2",
-    "T7": "U2",
-    "T8": "U2",
-    "T9": "U4",
-    "T10": "U4",
-    "T11": "U4",
-    "T12": "U6B",
+    "T19": "U5B.5",
     "T13": "U6A",
-    "T14": "U2",
-    "T15": "U2",
-    "T16": "U2",
-    "T17": "U2",
-    "T18": "U2",
-    "T19": "U5B",
-    "T20": "U4"
+    "T12": "U6B"
   },
   "items": [
+    {
+      "id": "U1",
+      "owner_group": "U1",
+      "unit": "U1",
+      "title": "Freeze proof contracts",
+      "depends_on": [],
+      "inputs": [
+        "All contracts, inputs, and constraints in ownership_groups.U1",
+        "Completed outputs of: approved plan"
+      ],
+      "write_scope": "Only ownership_groups.U1.owned_files; retain the same owner across this group.",
+      "acceptance": "Freeze labels, thresholds, grader, baseline, and all step selectors before production changes.",
+      "verification_command": "bash scripts/test-reproducible-evidence.sh unit --case corpus && bash scripts/test-reproducible-evidence.sh unit --case grader",
+      "verification_status": "Planned command; U1 must provide selectors. This is not recorded execution evidence.",
+      "transitions": [],
+      "provider_gate": "Separate explicit interactive approval required before any new provider client or provider safety check.",
+      "validation_owner": "Main; workers skip builds, linters, formatters, and tests during concurrent batches."
+    },
+    {
+      "id": "U3A",
+      "owner_group": "U3A",
+      "unit": "U3",
+      "title": "Validate canonical replay manifests",
+      "depends_on": [
+        "U1"
+      ],
+      "inputs": [
+        "All contracts, inputs, and constraints in ownership_groups.U3A",
+        "Completed outputs of: U1"
+      ],
+      "write_scope": "Only ownership_groups.U3A.owned_files; retain the same owner across this group.",
+      "acceptance": "Each new acceptance binds every material path, digest, size, and declared environment dimension to a reviewed head; a manifest-selected requirement downgrade is impossible because classes derive from sealed source or a publisher-owned pre-dispatch caller-requirements/v1 record.",
+      "verification_command": "bash scripts/test-reproducible-evidence.sh unit --case source-contract",
+      "verification_status": "Planned command; U1 must provide selectors. This is not recorded execution evidence.",
+      "transitions": [
+        "T1"
+      ],
+      "provider_gate": "Separate explicit interactive approval required before any new provider client or provider safety check.",
+      "validation_owner": "Main; workers skip builds, linters, formatters, and tests during concurrent batches."
+    },
+    {
+      "id": "U3B",
+      "owner_group": "U3B",
+      "unit": "U3",
+      "title": "Validate reusable plan matrices",
+      "depends_on": [
+        "U1"
+      ],
+      "inputs": [
+        "All contracts, inputs, and constraints in ownership_groups.U3B",
+        "Completed outputs of: U1"
+      ],
+      "write_scope": "Only ownership_groups.U3B.owned_files; retain the same owner across this group.",
+      "acceptance": "A future plan that omits any required matrix field is rejected by name; historically approved plan bodies stay readable and unedited.",
+      "verification_command": "bash scripts/test-reproducible-evidence.sh unit --case plan-matrix-contract",
+      "verification_status": "Planned command; U1 must provide selectors. This is not recorded execution evidence.",
+      "transitions": [],
+      "provider_gate": "Separate explicit interactive approval required before any new provider client or provider safety check.",
+      "validation_owner": "Main; workers skip builds, linters, formatters, and tests during concurrent batches."
+    },
+    {
+      "id": "U2.1",
+      "owner_group": "U2",
+      "unit": "U2",
+      "title": "Allocate and bind review events",
+      "depends_on": [
+        "U3A",
+        "U3B"
+      ],
+      "inputs": [
+        "All contracts, inputs, and constraints in ownership_groups.U2",
+        "Completed outputs of: U3A, U3B"
+      ],
+      "write_scope": "Only ownership_groups.U2.owned_files; retain the same owner across this group.",
+      "acceptance": "Create owned events and bind manifest/native dispatch atomically; no task runs before binding.",
+      "verification_command": "bash scripts/test-reproducible-evidence.sh unit --case event-binding",
+      "verification_status": "Planned command; U1 must provide selectors. This is not recorded execution evidence.",
+      "transitions": [
+        "T0",
+        "T2",
+        "T14",
+        "T18"
+      ],
+      "provider_gate": "Separate explicit interactive approval required before any new provider client or provider safety check.",
+      "validation_owner": "Main; workers skip builds, linters, formatters, and tests during concurrent batches."
+    },
+    {
+      "id": "U2.2",
+      "owner_group": "U2",
+      "unit": "U2",
+      "title": "Issue and consume genuine USER approval",
+      "depends_on": [
+        "U2.1"
+      ],
+      "inputs": [
+        "All contracts, inputs, and constraints in ownership_groups.U2",
+        "Completed outputs of: U2.1"
+      ],
+      "write_scope": "Only ownership_groups.U2.owned_files; retain the same owner across this group.",
+      "acceptance": "Issue, present, reserve, consume, and cancel approval; substituted, expired, and repeated answers cannot approve.",
+      "verification_command": "bash scripts/test-reproducible-evidence.sh unit --case event-approval",
+      "verification_status": "Planned command; U1 must provide selectors. This is not recorded execution evidence.",
+      "transitions": [
+        "T5",
+        "T6",
+        "T7"
+      ],
+      "provider_gate": "Separate explicit interactive approval required before any new provider client or provider safety check.",
+      "validation_owner": "Main; workers skip builds, linters, formatters, and tests during concurrent batches."
+    },
+    {
+      "id": "U2.3",
+      "owner_group": "U2",
+      "unit": "U2",
+      "title": "Complete events and enforce review gates",
+      "depends_on": [
+        "U2.2"
+      ],
+      "inputs": [
+        "All contracts, inputs, and constraints in ownership_groups.U2",
+        "Completed outputs of: U2.2"
+      ],
+      "write_scope": "Only ownership_groups.U2.owned_files; retain the same owner across this group.",
+      "acceptance": "Seal genuine outcomes; enforce re-review, deferral, fixed findings, and gate decisions without fabricated completion.",
+      "verification_command": "bash scripts/test-reproducible-evidence.sh unit --case event-authority && bash scripts/test-run-artifact-integrity.sh scope",
+      "verification_status": "Planned command; U1 must provide selectors. This is not recorded execution evidence.",
+      "transitions": [
+        "T8",
+        "T15",
+        "T16",
+        "T17"
+      ],
+      "provider_gate": "Separate explicit interactive approval required before any new provider client or provider safety check.",
+      "validation_owner": "Main; workers skip builds, linters, formatters, and tests during concurrent batches."
+    },
+    {
+      "id": "U4.1",
+      "owner_group": "U4",
+      "unit": "U4",
+      "title": "Publish and archive immutable generations",
+      "depends_on": [
+        "U2.3"
+      ],
+      "inputs": [
+        "All contracts, inputs, and constraints in ownership_groups.U4",
+        "Completed outputs of: U2.3"
+      ],
+      "write_scope": "Only ownership_groups.U4.owned_files; retain the same owner across this group.",
+      "acceptance": "Publish with journal ownership and append generations using compare-and-swap; preserve competing writes.",
+      "verification_command": "bash scripts/test-reproducible-evidence.sh unit --case custody-archive",
+      "verification_status": "Planned command; U1 must provide selectors. This is not recorded execution evidence.",
+      "transitions": [
+        "T4",
+        "T9"
+      ],
+      "provider_gate": "Separate explicit interactive approval required before any new provider client or provider safety check.",
+      "validation_owner": "Main; workers skip builds, linters, formatters, and tests during concurrent batches."
+    },
+    {
+      "id": "U4.2",
+      "owner_group": "U4",
+      "unit": "U4",
+      "title": "Anchor native authority independently",
+      "depends_on": [
+        "U4.1"
+      ],
+      "inputs": [
+        "All contracts, inputs, and constraints in ownership_groups.U4",
+        "Completed outputs of: U4.1"
+      ],
+      "write_scope": "Only ownership_groups.U4.owned_files; retain the same owner across this group.",
+      "acceptance": "Append an independent authority anchor only through the live minting observer; copied anchors cannot certify a generation.",
+      "verification_command": "bash scripts/test-reproducible-evidence.sh unit --case custody-anchor",
+      "verification_status": "Planned command; U1 must provide selectors. This is not recorded execution evidence.",
+      "transitions": [
+        "T20"
+      ],
+      "provider_gate": "Separate explicit interactive approval required before any new provider client or provider safety check.",
+      "validation_owner": "Main; workers skip builds, linters, formatters, and tests during concurrent batches."
+    },
+    {
+      "id": "U4.3",
+      "owner_group": "U4",
+      "unit": "U4",
+      "title": "Export and restore complete generations",
+      "depends_on": [
+        "U4.2"
+      ],
+      "inputs": [
+        "All contracts, inputs, and constraints in ownership_groups.U4",
+        "Completed outputs of: U4.2"
+      ],
+      "write_scope": "Only ownership_groups.U4.owned_files; retain the same owner across this group.",
+      "acceptance": "Export bundles or authorized refs and restore fresh destinations; verify completeness and clean only owned partial output.",
+      "verification_command": "bash scripts/test-reproducible-evidence.sh unit --case custody && bash scripts/test-reproducible-evidence.sh unit --case publisher",
+      "verification_status": "Planned command; U1 must provide selectors. This is not recorded execution evidence.",
+      "transitions": [
+        "T10",
+        "T11"
+      ],
+      "provider_gate": "Separate explicit interactive approval required before any new provider client or provider safety check.",
+      "validation_owner": "Main; workers skip builds, linters, formatters, and tests during concurrent batches."
+    },
+    {
+      "id": "U5A",
+      "owner_group": "U5A",
+      "unit": "U5",
+      "title": "Run bounded replay in both engines",
+      "depends_on": [
+        "U4.3"
+      ],
+      "inputs": [
+        "All contracts, inputs, and constraints in ownership_groups.U5A",
+        "Completed outputs of: U4.3"
+      ],
+      "write_scope": "Only ownership_groups.U5A.owned_files; retain the same owner across this group.",
+      "acceptance": "Both actual engines run the same retained archive with declared limits; unavailable engines stay failing rather than mocked, and no stage can claim accepted.",
+      "verification_command": "bash scripts/test-reproducible-evidence.sh unit --case engine-boundary",
+      "verification_status": "Planned command; U1 must provide selectors. This is not recorded execution evidence.",
+      "transitions": [
+        "T3"
+      ],
+      "provider_gate": "Separate explicit interactive approval required before any new provider client or provider safety check.",
+      "validation_owner": "Main; workers skip builds, linters, formatters, and tests during concurrent batches."
+    },
+    {
+      "id": "U5B.1",
+      "owner_group": "U5B",
+      "unit": "U5",
+      "title": "Implement common observer session states",
+      "depends_on": [
+        "U4.3"
+      ],
+      "inputs": [
+        "All contracts, inputs, and constraints in ownership_groups.U5B",
+        "Completed outputs of: U4.3"
+      ],
+      "write_scope": "Only ownership_groups.U5B.owned_files; retain the same owner across this group.",
+      "acceptance": "Implement receipt binding, capability arming, single-use replay, authority sealing, and revocation in the common session.",
+      "verification_command": "bash scripts/test-reproducible-evidence.sh integration --case native-session",
+      "verification_status": "Planned command; U1 must provide selectors. This is not recorded execution evidence.",
+      "transitions": [],
+      "provider_gate": "Separate explicit interactive approval required before any new provider client or provider safety check.",
+      "validation_owner": "Main; workers skip builds, linters, formatters, and tests during concurrent batches."
+    },
+    {
+      "id": "U5B.2",
+      "owner_group": "U5B",
+      "unit": "U5",
+      "title": "Connect native OMP observations",
+      "depends_on": [
+        "U5B.1"
+      ],
+      "inputs": [
+        "All contracts, inputs, and constraints in ownership_groups.U5B",
+        "Completed outputs of: U5B.1"
+      ],
+      "write_scope": "Only ownership_groups.U5B.owned_files; retain the same owner across this group.",
+      "acceptance": "Resolve the pinned runner bridge and preserve actual worker/UI observations across pending steps; reject absent or mismatched bindings.",
+      "verification_command": "bash scripts/test-reproducible-evidence.sh integration --case native-omp",
+      "verification_status": "Planned command; U1 must provide selectors. This is not recorded execution evidence.",
+      "transitions": [],
+      "provider_gate": "Separate explicit interactive approval required before any new provider client or provider safety check.",
+      "validation_owner": "Main; workers skip builds, linters, formatters, and tests during concurrent batches."
+    },
+    {
+      "id": "U5B.3",
+      "owner_group": "U5B",
+      "unit": "U5",
+      "title": "Connect native Claude observations",
+      "depends_on": [
+        "U5B.2"
+      ],
+      "inputs": [
+        "All contracts, inputs, and constraints in ownership_groups.U5B",
+        "Completed outputs of: U5B.2"
+      ],
+      "write_scope": "Only ownership_groups.U5B.owned_files; retain the same owner across this group.",
+      "acceptance": "Connect the closed Claude profile to real worker returns and USER responses; never infer consent from text or client startup.",
+      "verification_command": "bash scripts/test-reproducible-evidence.sh integration --case native-claude",
+      "verification_status": "Planned command; U1 must provide selectors. This is not recorded execution evidence.",
+      "transitions": [],
+      "provider_gate": "Separate explicit interactive approval required before any new provider client or provider safety check.",
+      "validation_owner": "Main; workers skip builds, linters, formatters, and tests during concurrent batches."
+    },
+    {
+      "id": "U5B.4",
+      "owner_group": "U5B",
+      "unit": "U5",
+      "title": "Connect native Codex observations",
+      "depends_on": [
+        "U5B.3"
+      ],
+      "inputs": [
+        "All contracts, inputs, and constraints in ownership_groups.U5B",
+        "Completed outputs of: U5B.3"
+      ],
+      "write_scope": "Only ownership_groups.U5B.owned_files; retain the same owner across this group.",
+      "acceptance": "Connect the closed Codex profile to real worker returns and USER responses; retain actual connection and request identity.",
+      "verification_command": "bash scripts/test-reproducible-evidence.sh integration --case native-codex",
+      "verification_status": "Planned command; U1 must provide selectors. This is not recorded execution evidence.",
+      "transitions": [],
+      "provider_gate": "Separate explicit interactive approval required before any new provider client or provider safety check.",
+      "validation_owner": "Main; workers skip builds, linters, formatters, and tests during concurrent batches."
+    },
+    {
+      "id": "U5B.5",
+      "owner_group": "U5B",
+      "unit": "U5",
+      "title": "Integrate ordered lifecycle and cancellation",
+      "depends_on": [
+        "U5A",
+        "U5B.4"
+      ],
+      "inputs": [
+        "All contracts, inputs, and constraints in ownership_groups.U5B",
+        "Completed outputs of: U5A, U5B.4"
+      ],
+      "write_scope": "Only ownership_groups.U5B.owned_files; retain the same owner across this group.",
+      "acceptance": "Run the complete ordered chain, submit tasks once after binding, enforce watchdog cancellation, and verify a fresh restored generation.",
+      "verification_command": "bash scripts/test-reproducible-evidence.sh integration --case native-chain",
+      "verification_status": "Planned command; U1 must provide selectors. This is not recorded execution evidence.",
+      "transitions": [
+        "T19"
+      ],
+      "provider_gate": "Separate explicit interactive approval required before any new provider client or provider safety check.",
+      "validation_owner": "Main; workers skip builds, linters, formatters, and tests during concurrent batches."
+    },
+    {
+      "id": "U6A",
+      "owner_group": "U6A",
+      "unit": "U6",
+      "title": "Connect skill acceptance gates",
+      "depends_on": [
+        "U5B.5"
+      ],
+      "inputs": [
+        "All contracts, inputs, and constraints in ownership_groups.U6A",
+        "Completed outputs of: U5B.5"
+      ],
+      "write_scope": "Only ownership_groups.U6A.owned_files; retain the same owner across this group.",
+      "acceptance": "Author self-attestation, copied receipts, new events, changed body/materials/requirements/class, expired or unavailable inputs, and unresolved disagreement all block at the consumer gate that would otherwise pass.",
+      "verification_command": "bash scripts/test-reproducible-evidence.sh integration --case consumer-gates",
+      "verification_status": "Planned command; U1 must provide selectors. This is not recorded execution evidence.",
+      "transitions": [
+        "T13"
+      ],
+      "provider_gate": "Separate explicit interactive approval required before any new provider client or provider safety check.",
+      "validation_owner": "Main; workers skip builds, linters, formatters, and tests during concurrent batches."
+    },
+    {
+      "id": "U6B",
+      "owner_group": "U6B",
+      "unit": "U6",
+      "title": "Connect envelope and existing consumers",
+      "depends_on": [
+        "U5B.5"
+      ],
+      "inputs": [
+        "All contracts, inputs, and constraints in ownership_groups.U6B",
+        "Completed outputs of: U5B.5"
+      ],
+      "write_scope": "Only ownership_groups.U6B.owned_files; retain the same owner across this group.",
+      "acceptance": "Every attempted bypass through the real acceptance entrypoint fails by name; the envelope references evidence identity but never becomes a second issuer.",
+      "verification_command": "bash scripts/test-reproducible-evidence.sh integration --case envelope-consumers",
+      "verification_status": "Planned command; U1 must provide selectors. This is not recorded execution evidence.",
+      "transitions": [
+        "T12"
+      ],
+      "provider_gate": "Separate explicit interactive approval required before any new provider client or provider safety check.",
+      "validation_owner": "Main; workers skip builds, linters, formatters, and tests during concurrent batches."
+    },
+    {
+      "id": "U7.1",
+      "owner_group": "U7",
+      "unit": "U7",
+      "title": "Refresh digests and integration documentation",
+      "depends_on": [
+        "U6A",
+        "U6B"
+      ],
+      "inputs": [
+        "All contracts, inputs, and constraints in ownership_groups.U7",
+        "Completed outputs of: U6A, U6B"
+      ],
+      "write_scope": "Only ownership_groups.U7.owned_files; retain the same owner across this group.",
+      "acceptance": "Recompute all three digest levels, wire validation, and reconcile README, CONCEPTS, and ROADMAP against implemented behavior.",
+      "verification_command": "bash scripts/test-reproducible-evidence.sh integration --case integration-materials",
+      "verification_status": "Planned command; U1 must provide selectors. This is not recorded execution evidence.",
+      "transitions": [],
+      "provider_gate": "Separate explicit interactive approval required before any new provider client or provider safety check.",
+      "validation_owner": "Main; workers skip builds, linters, formatters, and tests during concurrent batches."
+    },
+    {
+      "id": "U7.2",
+      "owner_group": "U7",
+      "unit": "U7",
+      "title": "Run frozen semantic evaluation",
+      "depends_on": [
+        "U7.1"
+      ],
+      "inputs": [
+        "All contracts, inputs, and constraints in ownership_groups.U7",
+        "Completed outputs of: U7.1"
+      ],
+      "write_scope": "Only ownership_groups.U7.owned_files; retain the same owner across this group.",
+      "acceptance": "Freeze the candidate policy and preserve real dev/holdout outputs, counts, and Wilson intervals; missing consent or observations blocks.",
+      "verification_command": "bash scripts/test-reproducible-evidence.sh integration --case semantic-evaluation",
+      "verification_status": "Planned command; U1 must provide selectors. This is not recorded execution evidence.",
+      "transitions": [],
+      "provider_gate": "Separate explicit interactive approval required before any new provider client or provider safety check.",
+      "validation_owner": "Main; workers skip builds, linters, formatters, and tests during concurrent batches."
+    },
+    {
+      "id": "U7.3",
+      "owner_group": "U7",
+      "unit": "U7",
+      "title": "Close compatibility and integration gates",
+      "depends_on": [
+        "U7.2"
+      ],
+      "inputs": [
+        "All contracts, inputs, and constraints in ownership_groups.U7",
+        "Completed outputs of: U7.2"
+      ],
+      "write_scope": "Only ownership_groups.U7.owned_files; retain the same owner across this group.",
+      "acceptance": "Complete matrix, compatibility, independent reviews, and the single final full validation gate; no unresolved P0/P1/P2 remains.",
+      "verification_command": "bash scripts/test-reproducible-evidence.sh integration && bash scripts/test-release-loop-conformance.sh static && bash scripts/test-python-compatibility.sh all",
+      "verification_status": "Planned command; U1 must provide selectors. This is not recorded execution evidence.",
+      "transitions": [],
+      "provider_gate": "Separate explicit interactive approval required before any new provider client or provider safety check.",
+      "validation_owner": "Main; workers skip builds, linters, formatters, and tests during concurrent batches."
+    }
+  ],
+  "final_integration_gate": {
+    "owner": "Main",
+    "command": "bash scripts/validate.sh",
+    "requires": [
+      "All 20 item_order entries completed with their acceptance evidence; all ten ownership-group contracts remain mandatory.",
+      "all 21 transitions T0-T20 owned and exercised with their fault controls",
+      "release-loop conformance static digests repinned from current bytes",
+      "no unresolved P0/P1/P2 finding remains at the applicable acceptance gate"
+    ],
+    "run_once": true,
+    "note": "Main is the only validation runner; workers never run project-wide suites.",
+    "execution_item": "U7.3"
+  },
+  "shared_surface_single_owner": {
+    "skills/implementing/scripts/review-event-integrity.py": "U2",
+    "skills/implementing/scripts/phase-artifact-integrity.py": "U2",
+    "skills/release-loop/references/progress-schema.md": "U2",
+    "scripts/test-run-artifact-integrity.sh": "U2",
+    "skills/implementing/scripts/evidence_observer.py": "U5B",
+    "skills/implementing/scripts/native-evidence-session.py": "U5B",
+    "skills/implementing/scripts/phase_artifact_core.py": "U4",
+    "skills/release-loop/scripts/phase_artifact_core.py": "U4",
+    "schemas/review-envelope.schema.json": "U6B",
+    "scripts/validate.sh": "U7"
+  },
+  "creation_notes": [
+    "docs/adr/ does not exist; U3A creates it.",
+    "skills/reviewing/schemas/ does not exist; U3A creates it (skills/reviewing currently holds SKILL.md, references/, scripts/).",
+    "tests/conformance/reproducible-evidence/ does not exist; U1 creates it.",
+    "scripts/test-reproducible-evidence.sh does not exist; U1 creates it.",
+    "All U1-U5 create modules named in the plan are absent today."
+  ],
+  "conflict_resolutions": [
+    "evidence_observer.py and native-evidence-session.py appear under both U2 and U5 in the plan's file maps. Assigned to U5B per U2's prose ('U2 owns the event operations and observer protocol. U5 implements the native transports after the real runner exists.'). U2 defines the protocol; U5B implements it.",
+    "T19 (post-binding start_worker) is owned by U5B, not U2, because U2's T18 arms the capability and never submits the task.",
+    "T12 is owned by U6B (restoration consumer gate); T13 by U6A (plan approval transition), both within unit U6."
+  ],
+  "open_plan_risks_for_planowner": [
+    {
+      "id": "plan-still-draft",
+      "detail": "The plan remains draft. This packet defines assignments but does not authorize implementation.",
+      "blocking": true,
+      "handling": "Main verifies the final plan and obtains actual USER approval before dispatching implementation workers."
+    }
+  ],
+  "ownership_groups": [
     {
       "id": "U1",
       "unit": "U1",
@@ -728,48 +1245,79 @@
       ]
     }
   ],
-  "final_integration_gate": {
-    "owner": "Main",
-    "command": "bash scripts/validate.sh",
-    "requires": [
-      "items U1,U3A,U3B,U2,U4,U5A,U5B,U6A,U6B,U7 all landed",
-      "all 21 transitions T0-T20 owned and exercised with their fault controls",
-      "release-loop conformance static digests repinned from current bytes",
-      "no unresolved P0/P1/P2 finding remains at the applicable acceptance gate"
+  "scheduling_contract": {
+    "authorization": "Draft only. USER selected finer assignment granularity, not implementation approval.",
+    "ownership": "Existing ten groups keep exclusive path ownership. Item IDs identify sequential checkpoints, not new agents.",
+    "same_file_rule": "Never run two items from the same ownership group concurrently. Keep one persistent owner, or hand off only after completion.",
+    "parallel_lanes": [
+      [
+        "U3A",
+        "U3B"
+      ],
+      [
+        "U5A",
+        "U5B.1 -> U5B.2 -> U5B.3 -> U5B.4"
+      ],
+      [
+        "U6A",
+        "U6B"
+      ]
     ],
-    "run_once": true,
-    "note": "Main is the only validation runner; workers never run project-wide suites."
+    "integration_join": "U5B.5 waits for both the real runner and all native adapter steps.",
+    "scope": "No new modules or abstractions solely to enable this split; U1-U7 acceptance boundaries remain unchanged.",
+    "test_driver_owner": "U1 defines all new per-step case selectors in the existing planned regression driver. Each selector must exercise its acceptance contract, not return placeholder success.",
+    "evaluation_gate": "U1 baseline observations remain a prerequisite for production. Existing exhausted grants are not renewed."
   },
-  "shared_surface_single_owner": {
-    "skills/implementing/scripts/review-event-integrity.py": "U2",
-    "skills/implementing/scripts/phase-artifact-integrity.py": "U2",
-    "skills/release-loop/references/progress-schema.md": "U2",
-    "scripts/test-run-artifact-integrity.sh": "U2",
-    "skills/implementing/scripts/evidence_observer.py": "U5B",
-    "skills/implementing/scripts/native-evidence-session.py": "U5B",
-    "skills/implementing/scripts/phase_artifact_core.py": "U4",
-    "skills/release-loop/scripts/phase_artifact_core.py": "U4",
-    "schemas/review-envelope.schema.json": "U6B",
-    "scripts/validate.sh": "U7"
-  },
-  "creation_notes": [
-    "docs/adr/ does not exist; U3A creates it.",
-    "skills/reviewing/schemas/ does not exist; U3A creates it (skills/reviewing currently holds SKILL.md, references/, scripts/).",
-    "tests/conformance/reproducible-evidence/ does not exist; U1 creates it.",
-    "scripts/test-reproducible-evidence.sh does not exist; U1 creates it.",
-    "All U1-U5 create modules named in the plan are absent today."
-  ],
-  "conflict_resolutions": [
-    "evidence_observer.py and native-evidence-session.py appear under both U2 and U5 in the plan's file maps. Assigned to U5B per U2's prose ('U2 owns the event operations and observer protocol. U5 implements the native transports after the real runner exists.'). U2 defines the protocol; U5B implements it.",
-    "T19 (post-binding start_worker) is owned by U5B, not U2, because U2's T18 arms the capability and never submits the task.",
-    "T12 is owned by U6B (restoration consumer gate); T13 by U6A (plan approval transition), both within unit U6."
-  ],
-  "open_plan_risks_for_planowner": [
+  "new_step_case_selectors": [
     {
-      "id": "plan-still-draft",
-      "detail": "The plan remains draft. This packet defines assignments but does not authorize implementation.",
-      "blocking": true,
-      "handling": "Main verifies the final plan and obtains actual USER approval before dispatching implementation workers."
+      "id": "U2.1",
+      "command": "bash scripts/test-reproducible-evidence.sh unit --case event-binding",
+      "contract": "Create owned events and bind manifest/native dispatch atomically; no task runs before binding."
+    },
+    {
+      "id": "U2.2",
+      "command": "bash scripts/test-reproducible-evidence.sh unit --case event-approval",
+      "contract": "Issue, present, reserve, consume, and cancel approval; substituted, expired, and repeated answers cannot approve."
+    },
+    {
+      "id": "U4.1",
+      "command": "bash scripts/test-reproducible-evidence.sh unit --case custody-archive",
+      "contract": "Publish with journal ownership and append generations using compare-and-swap; preserve competing writes."
+    },
+    {
+      "id": "U4.2",
+      "command": "bash scripts/test-reproducible-evidence.sh unit --case custody-anchor",
+      "contract": "Append an independent authority anchor only through the live minting observer; copied anchors cannot certify a generation."
+    },
+    {
+      "id": "U5B.1",
+      "command": "bash scripts/test-reproducible-evidence.sh integration --case native-session",
+      "contract": "Implement receipt binding, capability arming, single-use replay, authority sealing, and revocation in the common session."
+    },
+    {
+      "id": "U5B.2",
+      "command": "bash scripts/test-reproducible-evidence.sh integration --case native-omp",
+      "contract": "Resolve the pinned runner bridge and preserve actual worker/UI observations across pending steps; reject absent or mismatched bindings."
+    },
+    {
+      "id": "U5B.3",
+      "command": "bash scripts/test-reproducible-evidence.sh integration --case native-claude",
+      "contract": "Connect the closed Claude profile to real worker returns and USER responses; never infer consent from text or client startup."
+    },
+    {
+      "id": "U5B.4",
+      "command": "bash scripts/test-reproducible-evidence.sh integration --case native-codex",
+      "contract": "Connect the closed Codex profile to real worker returns and USER responses; retain actual connection and request identity."
+    },
+    {
+      "id": "U7.1",
+      "command": "bash scripts/test-reproducible-evidence.sh integration --case integration-materials",
+      "contract": "Recompute all three digest levels, wire validation, and reconcile README, CONCEPTS, and ROADMAP against implemented behavior."
+    },
+    {
+      "id": "U7.2",
+      "command": "bash scripts/test-reproducible-evidence.sh integration --case semantic-evaluation",
+      "contract": "Freeze the candidate policy and preserve real dev/holdout outputs, counts, and Wilson intervals; missing consent or observations blocks."
     }
   ]
 }
