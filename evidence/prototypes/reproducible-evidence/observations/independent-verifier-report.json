@@ -1,0 +1,244 @@
+{
+  "schema": "prototype-verifier-report/v1",
+  "verifier": "PrototypeFreshReplay",
+  "bundles": {
+    "source_bundle": {
+      "path": "../source-1da7a0e.bundle",
+      "sha256_claimed": "53cc9e61e597cc9b5408f4eb9d846f03bf330e6f4105cccf6197234e899fa1f0",
+      "sha256_actual": "53cc9e61e597cc9b5408f4eb9d846f03bf330e6f4105cccf6197234e899fa1f0"
+    },
+    "evidence_bundle": {
+      "path": "../transport-author-final/evidence.bundle",
+      "sha256_claimed": "f7059adf0b7c63e410dc3b0e5c14b62e8efb803222967471ec591c7ac1c95927",
+      "sha256_actual": "f7059adf0b7c63e410dc3b0e5c14b62e8efb803222967471ec591c7ac1c95927"
+    },
+    "image_archive_restored": {
+      "path": "restored/payload_python-image.tar",
+      "sha256": "7439b02a02008c453e53e5d0a453dd4a1db3a95e2e099ddaff9d01815e64ebb7",
+      "blob_sha1_binding": "bee809a695f5c240aba5f591961a5d384693bf09",
+      "from": "evidence.bundle refs/notes/compound-loop-evidence:members/payload_python-image.tar"
+    },
+    "second_source_bundle": {
+      "path": "../source-kernel-bound.bundle",
+      "head": "46ff93ff806e8c640c6ddf07c4276458c1fa69c1",
+      "sha256": "1ad96e894fe6c8c1d7fd7512f2b3b58734a1712e3d3f6e11f2eca070c8b9a9a0",
+      "verified_by": "shasum + fresh clone rev-parse"
+    }
+  },
+  "generated_at": "2026-09-22T05:50:43Z",
+  "workspace": "/Users/teslamint/workspace/compound-loop/.release-loop/custody/reproducible-evidence/fresh-verifier",
+  "constraints_honored": {
+    "no_source_edits": true,
+    "no_commits_pushes_remote": true,
+    "no_installs_env_changes": true,
+    "no_repository_validation_suites": true,
+    "no_polling": "cancelled bg_1 after Main instruction",
+    "trusted_digest_source": "prototype_human_observation tool only; approval file never used as digest source",
+    "preserve_failures_and_attempts": true
+  },
+  "environment": {
+    "snapshot": "environment-snapshot.txt (root)"
+  },
+  "experiments": [
+    {
+      "experiment": 1,
+      "name": "transport",
+      "exit_code": 0,
+      "output": "exp1-transport/out/",
+      "stdout": {
+        "evidence_ref_head": "940dd9e609ea292ee3779bd3fbfe8760263321eb",
+        "fixture_head": "793e5d8171c2182a3a3df3057a7471502d2151dc",
+        "manifest_sha256": "6e1a4beb7f5a4e6991ddcd0fbf73a946f12cb438aeb42a575e51e4e12e2df1ef",
+        "outcome": "transport-complete"
+      },
+      "stderr": "",
+      "invocation": [
+        "--output",
+        "/Users/teslamint/workspace/compound-loop/.release-loop/custody/reproducible-evidence/fresh-verifier/exp1-transport/out",
+        "--source-repo",
+        "/Users/teslamint/workspace/compound-loop/.release-loop/custody/reproducible-evidence/fresh-verifier/source",
+        "--extra-payload",
+        "/Users/teslamint/workspace/compound-loop/.release-loop/custody/reproducible-evidence/fresh-verifier/restored/payload_python-image.tar"
+      ],
+      "script": "evidence/prototypes/reproducible-evidence/transport.py @1da7a0e (byte-unchanged in 46ff93f)",
+      "fresh_output_bundle_sha256": "298092803c2e1e61b4bea3c2e431c118d68cd85e269f46f1f581097a3757afeb",
+      "reviewed_head": "793e5d8171c2182a3a3df3057a7471502d2151dc",
+      "fixture_head": "793e5d8171c2182a3a3df3057a7471502d2151dc",
+      "independent_verification": {
+        "method": "restore fresh output evidence.bundle in unrelated empty dir; recompute member digests/sizes, wrapper math, progress seal, journal custody, payload SHA-256 + git blob SHA-1, refs",
+        "result": "ALL-OK \u2014 member-digest x6, member-size x6, wrapper-schema, wrapper-event-id, wrapper-reviewed-head, wrapper-body-math, manifest-binds-published-result, progress-seal x3, journal-custody, journal-no-pending, payload-sha256, payload-blob-sha1-binding, payload-receipt, branch-head-binding"
+      },
+      "deltas_vs_author": {
+        "member_paths": "identical except payload member path: fresh payload_payload_python-image.tar vs author payload_python-image.tar",
+        "root_cause": "transport.py collect_payloads uses basename of staged file; verifier staged restored copy (basename payload_python-image.tar); author staged python-image.tar",
+        "assessment": "benign naming consequence; payload sha256 7439b02a... identical in both manifests; no source edit",
+        "fixture_time_pinning": "3 .release-loop members differ from author: time-pinned fixture commits and ledger-owned journal digests legitimately differ; diff verified confined to ledger-owned content",
+        "payload_receipt_note": "notes tree carries payload_payload_python-image.tar.sha256 binding the same payload digest"
+      },
+      "negative_evidence": "transport-internal rejected mutations (missing-member, altered-member) recorded in receipt.validation"
+    },
+    {
+      "experiment": 2,
+      "name": "isolation-v1-arithmetic",
+      "status": "SUPERSEDED-LIMITED (repo superseded-experiments.json)",
+      "script_commit": "1da7a0e",
+      "output": "exp2-isolation/output/",
+      "exit_code": 0,
+      "stdout": {
+        "result": "pass",
+        "runs": 6,
+        "rejected_mutations": [
+          "constant-effect",
+          "capability-escape"
+        ]
+      },
+      "delta": "fresh v1 run predates kernel-bound commit; arithmetic effect did not exercise kernel isolation boundary",
+      "comparison": {
+        "rows_byte_identical_to_author": true,
+        "checks_identical": true,
+        "images_identical": true,
+        "commands_captured_author_fresh": [
+          10,
+          10
+        ],
+        "argv_sequences_identical": true
+      }
+    },
+    {
+      "experiment": 2,
+      "name": "isolation-v2-kernel-bound",
+      "script_commit": "46ff93ff806e8c640c6ddf07c4276458c1fa69c1",
+      "output": "exp2b-isolation-kernel/output/",
+      "exit_code": 0,
+      "stdout": "{\"result\": \"pass\", \"output\": \"/Users/teslamint/workspace/compound-loop/.release-loop/custody/reproducible-evidence/fresh-verifier/exp2b-isolation-kernel/output\", \"runs\": 6, \"effect\": \"kernel root-write denial/denial/success\"}",
+      "stderr": "",
+      "result_schema": "prototype-isolation/v2",
+      "source_sha256_matches_script": true,
+      "archive_sha256": "7439b02a02008c453e53e5d0a453dd4a1db3a95e2e099ddaff9d01815e64ebb7",
+      "comparison": {
+        "rows_byte_identical_to_author": true,
+        "root_write_effect": {
+          "podman": [
+            false,
+            false,
+            true
+          ],
+          "docker": [
+            false,
+            false,
+            true
+          ]
+        },
+        "protected_sequence_first_engine": [
+          true,
+          true,
+          false
+        ],
+        "invariant_checks_per_run": 21,
+        "all_checks_true_all_runs": true,
+        "identical_layers": true,
+        "images_identical": true,
+        "commands_captured_author_fresh": [
+          18,
+          18
+        ],
+        "argv_equal_count": 6,
+        "argv_difference_reason": "volume name embeds a fresh uuid per run by design; other argv segments equal"
+      },
+      "scope": "Actual read-only on/on/off kernel controls. Bounded capabilities only; not universal semantic or security certification."
+    },
+    {
+      "experiment": 3,
+      "name": "authority",
+      "script_commit": "46ff93ff806e8c640c6ddf07c4276458c1fa69c1",
+      "outputs": {
+        "prepare": "exp3-authority/new-source/out/prepare.json",
+        "challenge": "exp3-authority/new-source/out/challenge.json",
+        "approval_record": "exp3-authority/new-source/out/approval-record.json",
+        "verify": "exp3-authority/new-source/out/verify.json"
+      },
+      "prepare_exit_code": 0,
+      "verify_exit_code": 0,
+      "publisher_state": "published",
+      "challenge": {
+        "manifest_sha256": "eab3729bb116a694e452c48691da14ad38caa7693cfcd83289a6ef28032420d9",
+        "recomputed_independently_matches_prepare": true,
+        "gate_id": "prototype-review-authority",
+        "nonce": "79bd2b3095abed38df35d555192c639b",
+        "gate_issued_at": "2026-09-22T05:28:25Z",
+        "baseline": "10fb73ab4f3936fe271778e6c642dfdc9bc4eca1",
+        "head": "9a940834341c4275ff8748c109c7bb0fdd008237",
+        "required_reviewer_class": "human",
+        "requirement_references": [
+          "issue:37/AC5",
+          "issue:37/AC6"
+        ]
+      },
+      "candidate_publisher_binding": "verify_evidence requires canonical_digest(manifest) == canonical digest of publisher-owned challenge bytes (journal-owned); exercised by unpublished-challenge negative probe",
+      "human_observation": {
+        "tool": "prototype_human_observation (read-only trusted channel)",
+        "state": "observed",
+        "record_written_from": "tool-returned record verbatim",
+        "trusted_receipt_sha256": "de0de9361d7dc18cedb65907e6b9c183da81406ad09d10962c4873a465041146",
+        "canonical_digest_of_written_record": "de0de9361d7dc18cedb65907e6b9c183da81406ad09d10962c4873a465041146",
+        "identity_check": "canonical(record) == tool receipt_sha256; verify compares approval canonical digest against independently supplied trusted value",
+        "user_selection": "\uc774 \ud504\ub85c\ud1a0\ud0c0\uc785 \uc99d\uac70 \uc2b9\uc778",
+        "observed_at": "2026-09-22T05:45:03Z",
+        "reviewer_class": "human",
+        "fixture": false
+      },
+      "verify": {
+        "kind": "verify",
+        "probes": 14,
+        "failed_len": 0,
+        "failed_ids": [],
+        "all_probes_pass": true,
+        "positive_probe": [
+          "trusted-observation-binding"
+        ],
+        "negative_probes": [
+          "evidence-missing",
+          "evidence-digest-mismatch",
+          "review-event-conflict",
+          "review-event-integrity",
+          "wrong-baseline",
+          "reviewer-class-downgrade",
+          "approval-forged",
+          "approval-replay-changed-manifest",
+          "approval-forged-role-strings",
+          "manifest-class-downgrade",
+          "changed-requirement-references",
+          "unpublished-challenge",
+          "unowned-result"
+        ],
+        "approval_kind": "externally-observed-binding",
+        "manifest_sha256": "eab3729bb116a694e452c48691da14ad38caa7693cfcd83289a6ef28032420d9"
+      },
+      "scope": "Prototype protocol binding; synthetic receipts never evidence human approval."
+    }
+  ],
+  "superseded_attempts": {
+    "authority_prepare_old_manifest": {
+      "path": "exp3-authority/superseded-old-manifest/",
+      "exit_code": 0,
+      "manifest_sha256": "28c69a10a3c61de22b790294343f53c0bb621cf9998cd3d9930ecd8c5a95b1bb",
+      "status": "VOID \u2014 superseded pre-fix authority.py; never submitted for observation; STATUS.md present"
+    },
+    "isolation_v1": {
+      "path": "exp2-isolation/output/",
+      "status": "superseded-limited arithmetic design; preserved"
+    },
+    "author_failed_attempts": "AUTHOR_FAILED_ATTEMPTS: 2 blocked runs recorded by author under transport-author-final (preserved; not verifier attempts)"
+  },
+  "failure_ledger": {
+    "verifier_snippet_keyerror": "fv-indep-verify KeyError after 12 member checks in one interim snippet; corrected rerun printed ALL-OK; transcript preserved",
+    "git_bundle_verify_initial": "'need a repository to verify a bundle' \u2014 fixed by git init in empty dir; not an experiment failure",
+    "old_manifest_prepare": "completed under superseded authority.py; voided rather than redone or approved",
+    "report_script": "three interim script builds failed (walrus syntax; receipt-vs-stdout key mismatch; verify['result'] absent \u2014 field names differ from assumptions) before this build; no experiment data affected"
+  },
+  "non_claims": [
+    "no Plan approval inferred \u2014 USER approved this prototype evidence gate only",
+    "no production acceptance or security certification implied",
+    "prototype scope only: bounded two-engine kernel controls; authority checks binding, not human identity"
+  ]
+}
