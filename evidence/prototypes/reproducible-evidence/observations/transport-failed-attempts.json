@@ -1,0 +1,17 @@
+{
+  "classification": "AUTHOR_FAILED_ATTEMPTS",
+  "attempts": [
+    {
+      "output_directory": "transport-author-1",
+      "exit_code": 1,
+      "observed": "BLOCKED cli-output:publish: stdout='' (Expecting value: line 1 column 1 (char 0))",
+      "cause": "Prototype invoked phase_artifact_core.py instead of packaged run-artifact-integrity.py."
+    },
+    {
+      "output_directory": "transport-author-2",
+      "exit_code": 1,
+      "observed": "BLOCKED git-failed:cloned-branch-head: git rev-parse refs/heads/fixture returned 128",
+      "cause": "Bare remote HEAD did not select the fixture branch. Fixed by explicit git init --bare -b fixture."
+    }
+  ]
+}

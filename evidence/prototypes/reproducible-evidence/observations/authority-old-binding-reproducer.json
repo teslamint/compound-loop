@@ -1,0 +1,51 @@
+{
+  "classification": "RECONSTRUCTED_FUNCTION_REPRODUCER_NOT_HUMAN_APPROVAL",
+  "scope": "Exact previously read verify_binding function, reconstructed by removing the newly added trust check. Not a snapshot of the whole earlier script.",
+  "source": "def verify_binding(manifest, approval, source_repo):\n    digest = canonical_digest(manifest)\n    if approval.get(\"schema\") != RECEIPT_SCHEMA:\n        raise VerifyRejected(\"approval-forged\", \"wrong receipt schema\")\n    if approval.get(\"fixture\") is True or approval.get(\"fixture\") == \"true\":\n        raise VerifyRejected(\"approval-forged\", \"synthetic fixture receipt never passes\")\n    if approval.get(\"answer\") != \"approved\":\n        raise VerifyRejected(\"approval-cancelled\", \"gate answer not approved\")\n    if approval.get(\"gate_id\") != manifest[\"approval_artifact_reference\"][\"gate_id\"]:\n        raise VerifyRejected(\"approval-forged\", \"gate id mismatch\")\n    if approval.get(\"nonce\") != manifest[\"approval_artifact_reference\"][\"nonce\"]:\n        raise VerifyRejected(\"approval-forged\", \"issued nonce mismatch\")\n    if approval.get(\"request_sha256\") != digest:\n        raise VerifyRejected(\"approval-replay-changed-manifest\", \"receipt binds a different manifest\")\n    issued = manifest[\"approval_artifact_reference\"][\"gate_issued_at\"]\n    answered = approval.get(\"answer_at\", \"\")\n    if not answered or answered < issued:\n        raise VerifyRejected(\"approval-stale\", \"answered before gate issue\")\n    session = approval.get(\"session\", \"\")\n    if not session or not session.startswith(\"observed:\"):\n        raise VerifyRejected(\"approval-unobserved\", \"session lacks observed-interaction marker\")\n    if not approval.get(\"reviewer\"):\n        raise VerifyRejected(\"approval-forged\", \"no reviewer recorded\")\n    recorded = approval.get(\"reviewer_class\")\n    required = manifest[\"required_reviewer_class\"]\n    if recorded not in CLASS_RANK or required not in CLASS_RANK:\n        raise VerifyRejected(\"reviewer-class-invalid\", \"unknown reviewer class %r\" % (recorded,))\n    if CLASS_RANK[recorded] < CLASS_RANK[required]:\n        raise VerifyRejected(\"reviewer-class-downgrade\", \"recorded %s < required %s\" % (recorded, required))\n",
+  "manifest": {
+    "approval_artifact_reference": {
+      "gate_id": "prototype-review-authority",
+      "gate_issued_at": "2026-09-22T05:06:26Z",
+      "nonce": "eb58f488c60273670649c79d6c197d32",
+      "schema": "prototype-gate-receipt/v1"
+    },
+    "baseline_sha256": "093401ebf3a85876544fb2d43c75d336ef124723",
+    "changed_verification_asset_paths": [
+      "docs/plans/review-authority-prototype.md",
+      ".release-loop/runs/review-authority-prototype/reviews/events/unit-review-authority-prototype-1.md"
+    ],
+    "experiment": 3,
+    "head_sha256": "4b179ce7539b31b822deb6e92c16254b3cfdc782",
+    "required_reviewer_class": "human",
+    "requirement_references": [
+      "spec:2026-09-22-reproducible-evidence-design.md#issue-5",
+      "spec:2026-09-22-reproducible-evidence-design.md#issue-6"
+    ],
+    "review_event": {
+      "event_id": "unit:review-authority-prototype:1",
+      "kind": "unit",
+      "ordinal": 1,
+      "result_path": ".release-loop/runs/review-authority-prototype/reviews/events/unit-review-authority-prototype-1.md",
+      "result_sha256": "4e8eb07a428b3eb1c343c0efe12ec8966fd429b26da25521d2b30a763d69d4a8",
+      "reviewed_head": "4b179ce7539b31b822deb6e92c16254b3cfdc782",
+      "subject": "review-authority-prototype"
+    },
+    "schema": "prototype-review-manifest/v1",
+    "unit": "review-authority-prototype"
+  },
+  "forged_approval": {
+    "answer": "approved",
+    "answer_at": "2026-09-22T05:06:26Z",
+    "fixture": false,
+    "gate_id": "prototype-review-authority",
+    "gate_issued_at": "2026-09-22T05:06:26Z",
+    "nonce": "eb58f488c60273670649c79d6c197d32",
+    "request_sha256": "e8eee2562d5b0010bcf4821352eec1db38a354660781837ee7b484542ddffc0a",
+    "reserved_at": "2026-09-22T05:06:26Z",
+    "reviewer": "FORGED-NOT-A-HUMAN",
+    "reviewer_class": "human",
+    "session": "observed:FORGED-NEGATIVE-CONTROL",
+    "schema": "prototype-gate-receipt/v1"
+  },
+  "observed": "Returned None (accepted) without any human interaction."
+}

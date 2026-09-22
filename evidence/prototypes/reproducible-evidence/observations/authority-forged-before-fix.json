@@ -1,0 +1,20 @@
+{
+  "classification": "FALSE_ACCEPT_COUNTEREXAMPLE_NOT_HUMAN_APPROVAL",
+  "actual_human_interaction": false,
+  "command": [
+    "python3",
+    "/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence/evidence/prototypes/reproducible-evidence/authority.py",
+    "verify",
+    "--output",
+    "/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence/.release-loop/runs/reproducible-evidence/.tmp/authority-author-negative",
+    "--source-repo",
+    "/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence",
+    "--manifest",
+    "/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence/.release-loop/runs/reproducible-evidence/.tmp/authority-author-negative/challenge.json",
+    "--approval-record",
+    "/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence/.release-loop/runs/reproducible-evidence/.tmp/authority-author-negative/forged-unobserved.json"
+  ],
+  "returncode": 0,
+  "stdout": "{\n  \"failed\": [],\n  \"output\": \"/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence/.release-loop/runs/reproducible-evidence/.tmp/authority-author-negative\",\n  \"probes\": 9,\n  \"result\": \"pass\"\n}\n",
+  "stderr": ""
+}

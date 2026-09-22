@@ -1,0 +1,19 @@
+{
+  "classification": "FORGED_ROLE_STRINGS_REJECTED_NOT_HUMAN_APPROVAL",
+  "argv": [
+    "python3",
+    "/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence/evidence/prototypes/reproducible-evidence/authority.py",
+    "verify",
+    "--output",
+    "/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence/.release-loop/runs/reproducible-evidence/.tmp/authority-author-2",
+    "--source-repo",
+    "/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence",
+    "--manifest",
+    "/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence/.release-loop/runs/reproducible-evidence/.tmp/authority-author-2/challenge.json",
+    "--approval-record",
+    "/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence/.release-loop/runs/reproducible-evidence/.tmp/authority-author-2/forged-unobserved.json"
+  ],
+  "returncode": 1,
+  "stdout": "",
+  "stderr": "Traceback (most recent call last):\n  File \"/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence/evidence/prototypes/reproducible-evidence/authority.py\", line 587, in <module>\n    raise SystemExit(main())\n                     ~~~~^^\n  File \"/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence/evidence/prototypes/reproducible-evidence/authority.py\", line 583, in main\n    return verify(args)\n  File \"/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence/evidence/prototypes/reproducible-evidence/authority.py\", line 480, in verify\n    verify_binding(manifest, approval, trusted_digest)\n    ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence/evidence/prototypes/reproducible-evidence/authority.py\", line 285, in verify_binding\n    raise VerifyRejected(\"approval-unobserved\", \"no matching independently observed response\")\nVerifyRejected: approval-unobserved: no matching independently observed response\n"
+}
