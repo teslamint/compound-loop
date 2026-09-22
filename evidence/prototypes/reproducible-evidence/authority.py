@@ -122,6 +122,7 @@ def build_fixture_repo(output, source_repo):
         "type: feat\n"
         "status: approved\n"
         "required_reviewer_class: human\n"
+        'requirement_references: ["issue:37/AC5","issue:37/AC6"]\n'
         "---\n"
         "\n"
         "# Review authority prototype\n"
@@ -214,7 +215,7 @@ def read_event_row(fixture):
 
 # --- challenge manifest (spec lines 205-223 canonical fields) ---------------
 
-def build_manifest(baseline, head, event, result_digest, requirements, gate):
+def build_manifest(baseline, head, event, result_digest, requirements, gate, references):
     return {
         "schema": "prototype-review-manifest/v1",
         "experiment": 3,
@@ -231,10 +232,7 @@ def build_manifest(baseline, head, event, result_digest, requirements, gate):
         "baseline_sha256": baseline,
         "head_sha256": head,
         "changed_verification_asset_paths": [PLAN_REL, RESULT_REL],
-        "requirement_references": [
-            "spec:2026-09-22-reproducible-evidence-design.md#issue-5",
-            "spec:2026-09-22-reproducible-evidence-design.md#issue-6",
-        ],
+        "requirement_references": references,
         "required_reviewer_class": requirements,
         "approval_artifact_reference": {
             "schema": RECEIPT_SCHEMA,
@@ -289,17 +287,41 @@ def verify_binding(manifest, approval, trusted_observation_sha256):
         raise VerifyRejected("approval-unobserved", "no matching independently observed response")
 
 
+def committed_contract(fixture, head):
+    plan = run(git_args(fixture, "show", "%s:%s" % (head, PLAN_REL))).stdout
+    classes = re.findall(r"^required_reviewer_class: (human|agent)$", plan, re.MULTILINE)
+    references = re.findall(r"^requirement_references: (.+)$", plan, re.MULTILINE)
+    if len(classes) != 1 or len(references) != 1:
+        raise VerifyRejected("contract-invalid", "missing committed review contract")
+    return classes[0], json.loads(references[0])
+
+
 def verify_evidence(manifest, fixture, approval):
     event = read_event_row(fixture)
-    plan = run(git_args(fixture, "show", "%s:%s" % (event["reviewed_head"], PLAN_REL))).stdout
-    required = re.findall(r"^required_reviewer_class: (human|agent)$", plan, re.MULTILINE)
-    if len(required) != 1 or manifest["required_reviewer_class"] != required[0]:
+    required_class, required_references = committed_contract(fixture, event["reviewed_head"])
+    if manifest["required_reviewer_class"] != required_class:
         raise VerifyRejected("reviewer-class-downgrade", "manifest differs from committed contract")
+    if manifest["requirement_references"] != required_references:
+        raise VerifyRejected("requirement-set-mismatch", "manifest differs from committed requirements")
     baseline = run(git_args(fixture, "rev-parse", event["reviewed_head"] + "^")).stdout.strip()
     if manifest["baseline_sha256"] != baseline:
         raise VerifyRejected("wrong-baseline", "manifest differs from reviewed source baseline")
     if event["id"] != manifest["review_event"]["event_id"]:
         raise VerifyRejected("review-event-conflict", "event id %r" % event["id"])
+    if manifest["head_sha256"] != event["reviewed_head"]:
+        raise VerifyRejected("wrong-baseline", "manifest head differs from reviewed source")
+    if manifest["review_event"]["result_path"] != RESULT_REL or event["result_path"] != RESULT_REL:
+        raise VerifyRejected("review-event-conflict", "result path substitution")
+    journal = json.loads((fixture / Path(LEDGER_REL).parent / ".phase-artifact-ownership.json").read_text(encoding="utf-8"))
+    challenge_path = fixture / MANIFEST_EVIDENCE_REL
+    challenge_key = challenge_path.relative_to(fixture / Path(LEDGER_REL).parent).as_posix()
+    if not challenge_path.is_file():
+        raise VerifyRejected("challenge-integrity", "published challenge missing")
+    challenge_digest = sha256_path(challenge_path)
+    if journal.get("pending") is not None or journal.get("owned", {}).get(challenge_key) != challenge_digest:
+        raise VerifyRejected("challenge-integrity", "published challenge unowned or altered")
+    if canonical_digest(manifest) != challenge_digest:
+        raise VerifyRejected("challenge-integrity", "candidate differs from published challenge")
     result_path = fixture / manifest["review_event"]["result_path"]
     if not result_path.is_file():
         raise VerifyRejected("evidence-missing", manifest["review_event"]["result_path"])
@@ -309,7 +331,6 @@ def verify_evidence(manifest, fixture, approval):
         raise VerifyRejected("evidence-digest-mismatch", "manifest digest %s" % manifest["review_event"]["result_sha256"][:12])
     if digest != event["result_sha256"]:
         raise VerifyRejected("review-event-integrity", "published digest %s" % digest[:12])
-    journal = json.loads((fixture / Path(LEDGER_REL).parent / ".phase-artifact-ownership.json").read_text(encoding="utf-8"))
     owned_key = result_path.relative_to(fixture / Path(LEDGER_REL).parent).as_posix()
     if journal.get("pending") is not None or journal.get("owned", {}).get(owned_key) != digest:
         raise VerifyRejected("evidence-unowned", "publisher journal does not own these bytes")
@@ -374,7 +395,8 @@ def prepare(args):
         "answer_at": None,
         "fixture": False,
     }
-    manifest = build_manifest(baseline, head, event, published["sha256"], requirements, gate)
+    requirements, references = committed_contract(fixture, head)
+    manifest = build_manifest(baseline, head, event, published["sha256"], requirements, gate, references)
     manifest_digest = canonical_digest(manifest)
     gate["request_sha256"] = manifest_digest
     challenge = {"manifest": manifest, "gate": gate}
@@ -546,10 +568,14 @@ def verify(args):
     results.append(probe("approval-forged-role-strings", "approval-unobserved", lambda: verify_binding(manifest, forged_shape, trusted_digest)))
     downgraded_manifest = dict(manifest, required_reviewer_class="agent")
     results.append(probe("manifest-class-downgrade", "reviewer-class-downgrade", lambda: verify_evidence(downgraded_manifest, fixture, approval)))
+    changed_requirements = dict(manifest, requirement_references=["unapproved-requirement"])
+    results.append(probe("changed-requirement-references", "requirement-set-mismatch", lambda: verify_evidence(changed_requirements, fixture, approval)))
+    changed_challenge = dict(manifest, unit="unpublished-unit")
+    results.append(probe("unpublished-challenge", "challenge-integrity", lambda: verify_evidence(changed_challenge, fixture, approval)))
     journal_path = fixture / Path(LEDGER_REL).parent / ".phase-artifact-ownership.json"
     journal_bytes = journal_path.read_bytes()
     journal = json.loads(journal_bytes)
-    journal["owned"] = {}
+    journal["owned"].pop(RESULT_REL.split("/" + FEATURE + "/", 1)[1])
     journal_path.write_text(json.dumps(journal), encoding="utf-8")
     try:
         results.append(probe("unowned-result", "evidence-unowned", lambda: verify_evidence(manifest, fixture, approval)))
