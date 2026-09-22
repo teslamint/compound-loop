@@ -1,0 +1,102 @@
+{
+  "schema": "omp-bootstrap-feasibility/v1",
+  "subject": "Bounded feasibility of the OMP native-Eval observer bootstrap required by docs/plans/2026-09-22-001-feat-reproducible-evidence-plan.md",
+  "not_a_certificate": "This is a bounded source-inspection + live-kernel probe result. It is not plan approval, clean-review certificate, production acceptance, or implementation proof.",
+  "questions": [
+    "Q1: Can `evidence_observer.run_omp_event(repo, progress_path, event_id)` obtain genuine host-provided agent/tool/question functions from the trusted native context, without caller callback injection (plan line 436)?",
+    "Q2: Can a fresh OMP worker wait on an owned assignment callback until the parent commits the dispatch binding, then receive its task and run replay (plan lines 445, 457, 459, T19)?"
+  ],
+  "verified_facts": {
+    "environment": {
+      "harness": "OMP native Eval (persistent Python kernel)",
+      "omp_version": "18.2.8",
+      "python": "3.14.7",
+      "runner_file": "/var/folders/s0/mpcvp_k93cs869xprv9pvc240000gn/T/omp-python-runner/runner-35agnh7fmes4v.py",
+      "method": "Live introspection of the running kernel this session plus source read of the runner file; no provider client, agent launch, install, or repository mutation was performed."
+    },
+    "bridge_location": {
+      "observed": "The prelude bridge names (`agent`, `tool`, `read`, `budget`, `browser`, `computer`, `completion`, `judge`, `workpool`, `phase`, `log`, `display`, `write`, `output`, `env`) exist only in the Eval cell execution namespace. `sys.modules['__main__']._STATE.user_ns` IS that namespace (identity-verified: `_STATE.user_ns is agent.__globals__` and `agent.__globals__ is <cell globals>`). The names are absent from the plain `__main__` module dict.",
+      "why_it_matters": "A module imported the ordinary way (`import evidence_observer`) gets its own globals and cannot see `agent`/`tool` there. Proven by executing the same function body in a fresh module namespace: `{'agent_present': False, 'tool_present': False}`."
+    },
+    "runner_owned_resolution_path": {
+      "observed": "`sys.modules['__main__']` exposes a runner-owned `_RunnerState` instance as `_STATE` with attribute `user_ns`, plus a runner-owned identity anchor `_TRUSTED_TOOL_BRIDGE` (dict with key `bridge`) and `_TRUSTED_CALL_SITE_HELPERS`. Both `_TRUSTED_*` anchors are populated lazily by the runner's own planner.",
+      "proof": "A module exec'd in a throwaway namespace, with no caller-supplied arguments, resolved `_STATE.user_ns` and returned `{\"state\": \"bound\", \"identity_verified_by_runner_anchor\": true, \"ask_callable\": true}`.",
+      "identity_gate_proof": "After `_TRUSTED_TOOL_BRIDGE['bridge']` was populated by the runner helper, rebinding the cell-namespace `tool` to a fresh object made the same resolver return `{\"state\": \"blocked\", \"diagnostic\": \"native-runtime-unavailable\"}`; restoring the genuine `tool` returned `bound` again.",
+      "anchor_capture_rule_read_from_runner": "Runner comment at runner file lines ~217-228: the marker `__omp_tool_bridge__` is a class attribute on the prelude `_ToolProxy`; identity (`is`) plus the marker defeats retained shadows and spoofed markers, and the runner itself records the residual risk as 'a hostile `%run` script that both runs before any plan and reproduces the marker'."
+    },
+    "bridge_identity_markers": {
+      "tool_proxy": "`type(tool).__name__ == '_ToolProxy'`, `type(tool).__module__ == '__main__'`, `tool.__omp_tool_bridge__ is True`",
+      "tool_ask": "`tool.ask` is a `_ToolCallable` (module `__main__`, `_name == 'ask'`) - the native USER/question channel; the prototype approval record confirms the observed question tool name is `functions.ask`",
+      "http_bridge": "`_bridge_call(name: str, args: dict)` calls through `_BRIDGE_OPENER` (a `urllib.request.OpenerDirector`) to the loopback tool bridge; `__omp_env` carries `PI_TOOL_BRIDGE_URL`, `PI_TOOL_BRIDGE_TOKEN`, `PI_TOOL_BRIDGE_SESSION`. Per plan line 425 these are explicitly not authority: 'not a file, environment value, plugin path, or candidate-supplied digest'.",
+      "call_identity": "`_OMP_CALL_IDENTITY` and `_OMP_CALL_OCCURRENCES` ContextVars exist; identity/marker checks live in the runner, not exposed to imported modules."
+    },
+    "worker_api": {
+      "observed": "`agent(prompt, *, agent=None, label=None, schema=None, schema_mode=None, isolated=None, apply=None, merge=None, tools=None)` returns an `AgentHandle` defined in the cell namespace; members `agent, handle, kind, output, send, wait, done, cancel, status, id`; `send(self, message)` and `wait(self, timeout=None)`.",
+      "prior_first_hand_evidence": "evidence/prototypes/reproducible-evidence/observations/native-observer-api.json: granted child called its scoped eval-defined tool once; ungranted child raised `RuntimeError: Unknown tool from js runtime: native_scope_probe`; `handle.wait()` returned the actual worker output; real two-engine replay ran with returncode 0, 6 runs.",
+      "absence_signal": "Observation native-ui-diagnosis.json: no mechanism in these artifacts establishes a child-side assignment wait; it is a UI/tool-visibility diagnosis, not a channel-semantics measurement."
+    }
+  },
+  "answers": {
+    "Q1": {
+      "verdict": "supported-with-limitation",
+      "supported": "A genuine, non-caller-argument resolution path exists for an imported module: resolve `sys.modules['__main__']._STATE.user_ns` for the live `agent`/`tool`/`tool.ask` bindings and verify the `tool` binding by identity against the runner-owned `_TRUSTED_TOOL_BRIDGE['bridge']` anchor. This satisfies plan line 436's 'never from caller callbacks' at the Python-argument level: nothing needs to be passed into `run_omp_event`. The negative path (line 437) is also reachable: an absent `_STATE`/`user_ns`, an unloaded prelude flag, or an identity mismatch yields `blocked: native-runtime-unavailable` - both states were reproduced this session.",
+      "exact_limitation": "There is NO public SDK accessor and NO authenticated context getter. The path depends on runner-private names (`_STATE`, `_TRUSTED_TOOL_BRIDGE`) that are not an API contract and can change between OMP versions. The identity check is an accident detector, not an authentication boundary: a hostile co-resident in the same kernel can rewrite `_TRUSTED_TOOL_BRIDGE` or rebind `_STATE.user_ns` before the call. The runner itself records that residual. Therefore the bootstrap is same-process trusted, not authenticated.",
+      "implementation_time_assumption": true
+    },
+    "Q2": {
+      "verdict": "unproven",
+      "supported": "The observer-side gating that the plan needs after dispatch is proven: prototype `native_observer.py` `bind(native_handle)` then `execute()` transitions `dispatch-not-bound` -> `ran`, and a second `execute()` returns `blocked: capability-already-used`; `verify(candidate, native_handle=None)` returns `observer-unavailable`; a substituted body returns `observed-result-mismatch` (observation native-observer-result.json). Worker identity, scoped-callback restriction, and actual returned bytes through `handle.wait()` are independently observed.",
+      "unproven": "No existing evidence exercises a SEPARATE fresh worker that waits/polls on an owned assignment callback and receives its task only AFTER the parent commits the dispatch binding. The harness API surface exposes only `send(message)` (parent -> child) and `wait()` (parent awaiting child completion). Plan line 457 requires backends to 'expose only bounded assignment waiting' and line 459 `start_worker` to 'release the event-derived task once through the actual native channel'; T19 (plan line 745) requires interception of the native task submit with submission count zero. None of these were measured.",
+      "open_risk": "Eval-defined tool callbacks run in the parent kernel. Whether a child blocked inside such a callback can coexist with the parent committing the dispatch binding in the same kernel is untested; a single-threaded callback path would serialize the two and break the T19 ordering. This was NOT tested, because no provider/agent launch is authorized in this task.",
+      "implementation_time_assumption": true
+    }
+  },
+  "smallest_trusted_bootstrap_boundary": {
+    "recommendation": "Define U5's OMP entrypoint as a callable that (1) takes no bridge parameter, (2) resolves the live bindings from `sys.modules['__main__']._STATE.user_ns`, (3) verifies the `tool` binding by identity against `_TRUSTED_TOOL_BRIDGE['bridge']` and requires `__omp_prelude_loaded__ is True`, (4) returns the same generation-bound decision dictionary as the CLI controller, and (5) returns `blocked: native-runtime-unavailable` on any absent or mismatched condition. Additionally require that the *caller* pass no ready-made observation, consistent with plan line 440.",
+    "boundary_statement": "Trust is 'same process, runner-owned state, version-pinned', not 'authenticated'. The plan's evidence contract must state the OMP bootstrap trusts the runner-owned kernel state and the OMP version/profile pin, and must NOT claim an authenticated harness capability for the OMP backend, because no such accessor exists.",
+    "why_this_is_minimal": "It reuses only already-observed runner state and the runner's own identity anchor. It needs no new extension, daemon, global registration, SDK dependency, or plan-redesign, keeping the existing architecture and U1->U7 unit order intact.",
+    "implementation_time_assumption": true
+  },
+  "source_references": {
+    "plan": "docs/plans/2026-09-22-001-feat-reproducible-evidence-plan.md",
+    "plan_lines": {
+      "432": "`evidence_observer.py` owns `ObserverSession`; it never imports prototype code.",
+      "434": "OMP consumer calls `await evidence_observer.run_omp_event(repo, progress_path, event_id)` inside native Eval.",
+      "436": "It resolves the actual host-provided agent/tool/question bridge from the trusted native context, never from caller callbacks or a serialized runtime.",
+      "437": "Non-native invocation or an unverifiable bridge returns blocked: native-runtime-unavailable.",
+      "445": "`dispatch` -> `bind` -> `activate_replay` -> `start_worker` exactly once -> `wait_worker`.",
+      "457": "`dispatch(event_binding)`: backends needing a bootstrap turn expose only bounded assignment waiting.",
+      "459": "`start_worker(worker, task)`: after activation, release the event-derived task once through the actual native channel.",
+      "594": "U5 implements the declared observer operations and the ordered `run_omp_event` callable.",
+      "745": "T19 `before-native-task-submit`: bound worker armed; native task submit intercepted, submission count zero."
+    },
+    "prototype": "evidence/prototypes/reproducible-evidence/native_observer.py (observer-side gating only; 'not production authority code')",
+    "observations": [
+      "evidence/prototypes/reproducible-evidence/observations/native-observer-api.json",
+      "evidence/prototypes/reproducible-evidence/observations/native-observer-result.json",
+      "evidence/prototypes/reproducible-evidence/observations/native-observer-manifest.json",
+      "evidence/prototypes/reproducible-evidence/observations/user-observed-approval.json",
+      "evidence/prototypes/reproducible-evidence/observations/native-harness-scope-user-observation.json",
+      "evidence/prototypes/reproducible-evidence/observations/native-ui-diagnosis.json"
+    ],
+    "custody": "/Users/teslamint/workspace/compound-loop/.release-loop/custody/reproducible-evidence/native-observer-probe/ (dispatch.json, execution.json, run-receipt.json, worker-return.json)"
+  },
+  "existence_checks": {
+    "skills/implementing/scripts/evidence_observer.py": "absent in this worktree",
+    "skills/implementing/scripts/native-evidence-session.py": "absent in this worktree",
+    "skills/implementing/scripts/evidence_runner.py": "absent in this worktree",
+    "skills/implementing/scripts/replay-evidence.py": "absent in this worktree",
+    "observed_dir_contents": [
+      "skills/implementing/scripts/__pycache__",
+      "skills/implementing/scripts/phase-artifact-integrity.py",
+      "skills/implementing/scripts/phase_artifact_core.py"
+    ],
+    "conclusion": "All four U5 files are uncreated, consistent with an unapproved draft plan. No `run_omp_event` implementation exists to inspect; Q1/Q2 were resolved against the harness API and the prototype only."
+  },
+  "scope_limits": [
+    "Only the current OMP native Eval API (OMP 18.2.8) was exercised; no Claude or Codex adapter was evaluated.",
+    "No provider client, agent launch, form response, install, or repository/plan edit was performed.",
+    "No tests, formatters, linters, or project validation were run.",
+    "Verified facts and implementation-time assumptions are separated in each answer via `implementation_time_assumption`."
+  ]
+}

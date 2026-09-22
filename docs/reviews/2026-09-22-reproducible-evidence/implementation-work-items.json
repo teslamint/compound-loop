@@ -1,0 +1,775 @@
+{
+  "schema": "implementation-work-items/v1",
+  "plan": "docs/plans/2026-09-22-001-feat-reproducible-evidence-plan.md",
+  "plan_status": "draft (unapproved)",
+  "artifact_root": "docs/reviews/2026-09-22-reproducible-evidence/",
+  "dependency_order": [
+    "U1",
+    "U3",
+    "U2",
+    "U4",
+    "U5",
+    "U6",
+    "U7"
+  ],
+  "item_order": [
+    "U1",
+    "U3A",
+    "U3B",
+    "U2",
+    "U4",
+    "U5A",
+    "U5B",
+    "U6A",
+    "U6B",
+    "U7"
+  ],
+  "unit_to_items": {
+    "U1": [
+      "U1"
+    ],
+    "U2": [
+      "U2"
+    ],
+    "U3": [
+      "U3A",
+      "U3B"
+    ],
+    "U4": [
+      "U4"
+    ],
+    "U5": [
+      "U5A",
+      "U5B"
+    ],
+    "U6": [
+      "U6A",
+      "U6B"
+    ],
+    "U7": [
+      "U7"
+    ]
+  },
+  "ready_unit_waves": [
+    {
+      "unit": "U1",
+      "items": [
+        "U1"
+      ],
+      "after": []
+    },
+    {
+      "unit": "U3",
+      "items": [
+        "U3A",
+        "U3B"
+      ],
+      "after": [
+        "U1"
+      ],
+      "concurrent_within_unit": true
+    },
+    {
+      "unit": "U2",
+      "items": [
+        "U2"
+      ],
+      "after": [
+        "U1",
+        "U3"
+      ]
+    },
+    {
+      "unit": "U4",
+      "items": [
+        "U4"
+      ],
+      "after": [
+        "U2"
+      ]
+    },
+    {
+      "unit": "U5",
+      "items": [
+        "U5A",
+        "U5B"
+      ],
+      "after": [
+        "U3",
+        "U4"
+      ],
+      "concurrent_within_unit": true
+    },
+    {
+      "unit": "U6",
+      "items": [
+        "U6A",
+        "U6B"
+      ],
+      "after": [
+        "U2",
+        "U3",
+        "U4",
+        "U5"
+      ],
+      "concurrent_within_unit": true
+    },
+    {
+      "unit": "U7",
+      "items": [
+        "U7"
+      ],
+      "after": [
+        "U2",
+        "U3",
+        "U4",
+        "U5",
+        "U6"
+      ]
+    }
+  ],
+  "transition_ownership": {
+    "T0": "U2",
+    "T1": "U3A",
+    "T2": "U2",
+    "T3": "U5A",
+    "T4": "U4",
+    "T5": "U2",
+    "T6": "U2",
+    "T7": "U2",
+    "T8": "U2",
+    "T9": "U4",
+    "T10": "U4",
+    "T11": "U4",
+    "T12": "U6B",
+    "T13": "U6A",
+    "T14": "U2",
+    "T15": "U2",
+    "T16": "U2",
+    "T17": "U2",
+    "T18": "U2",
+    "T19": "U5B",
+    "T20": "U4"
+  },
+  "items": [
+    {
+      "id": "U1",
+      "unit": "U1",
+      "title": "Freeze executable proof contracts before production code",
+      "owned_files": [
+        "tests/conformance/reproducible-evidence/corpus.json",
+        "tests/conformance/reproducible-evidence/labels.json",
+        "tests/conformance/reproducible-evidence/policy-sources.json",
+        "tests/conformance/reproducible-evidence/decision-schema.json",
+        "tests/conformance/reproducible-evidence/semantic-eval.py",
+        "tests/conformance/reproducible-evidence/policies/baseline/**",
+        "scripts/test-reproducible-evidence.sh"
+      ],
+      "owned_symbols": [
+        "semantic-eval.py check",
+        "semantic-eval.py build-policy --repo R --revision OID --kind baseline|candidate --output D",
+        "semantic-eval.py run --split dev|holdout --policy D --output O",
+        "semantic-eval.py grade --responses O",
+        "test-reproducible-evidence.sh <unit|integration|matrix> [--case NAME] [--transition Tn] [--outcome all|forced-failure] [--fault NAME]"
+      ],
+      "upstream": {
+        "consumes": [
+          "approved spec",
+          "P1-P3 prototype observations",
+          "CPython support policy schemas/python-support.json",
+          "real packaged CLI exit/output/state contracts",
+          "existing run-artifact tests as behavioral references"
+        ],
+        "produces": [
+          "frozen 12 dev controls + 18 dev negatives",
+          "frozen 30 holdout controls + 60 holdout negatives across six strata",
+          "decision-schema.json",
+          "baseline policy artifacts under policies/baseline/",
+          "the single regression driver all later items invoke"
+        ]
+      },
+      "output": "A frozen, label-sealed corpus plus a deterministic grader and one driver that every later unit is exercised through; U1 acceptance leaves production work explicitly blocked if baseline observations are unavailable or unauthorized.",
+      "verification_command": "bash scripts/test-reproducible-evidence.sh unit --case corpus && bash scripts/test-reproducible-evidence.sh unit --case grader",
+      "transitions": [],
+      "concurrent": false,
+      "concurrent_with": [],
+      "blocked_interface": null,
+      "notes": [
+        "First unit; nothing else may start until its contracts are frozen (plan: 'U1 precedes every production change').",
+        "Live provider calls (openai-codex/gpt-6-astra, <=150 calls, 4 concurrent, 120s each) require separate explicit approval; absence blocks, never relaxes the frozen bounds.",
+        "Must not create or modify any production module; Create-only plus the new driver."
+      ]
+    },
+    {
+      "id": "U3A",
+      "unit": "U3",
+      "title": "Bind source inventory, materials, and requirements to a canonical replay manifest",
+      "owned_files": [
+        "skills/implementing/scripts/evidence_contract.py",
+        "skills/reviewing/schemas/replay-evidence.md",
+        "docs/adr/0001-preserve-replay-on-existing-review-events.md"
+      ],
+      "owned_symbols": [
+        "validate_contract(repo, progress_path, manifest_path) -> dict",
+        "replay-manifest/v1",
+        "claim-inventory/v1",
+        "reproduction-materials/v1",
+        "project verification receipt fields {schema,baseline,head,verification_assets,requirements,result_refs}"
+      ],
+      "upstream": {
+        "consumes": [
+          "committed source artifact",
+          "claim-inventory/v1",
+          "reproduction-materials/v1",
+          "actual baseline/head diff",
+          "project verification receipt"
+        ],
+        "produces": [
+          "validated canonical replay-manifest/v1 with exact source/material/requirement/reviewer bindings",
+          "named integrity-error diagnostics for each rejected mutation",
+          "replay-evidence schema bytes consumed by policy generation and U6"
+        ]
+      },
+      "output": "Each new acceptance binds every material path, digest, size, and declared environment dimension to a reviewed head; a manifest-selected requirement downgrade is impossible because classes derive from sealed source or a publisher-owned pre-dispatch caller-requirements/v1 record.",
+      "verification_command": "bash scripts/test-reproducible-evidence.sh unit --case source-contract",
+      "transitions": [
+        {
+          "id": "T1",
+          "fault": "before-material-commit",
+          "command": "bash scripts/test-reproducible-evidence.sh matrix --transition T1 --outcome all",
+          "forced_failure_command": "bash scripts/test-reproducible-evidence.sh matrix --transition T1 --outcome forced-failure --fault before-material-commit"
+        }
+      ],
+      "concurrent": true,
+      "concurrent_with": [
+        "U3B"
+      ],
+      "blocked_interface": null,
+      "notes": [
+        "PARENT DIRECTORIES DO NOT EXIST: skills/reviewing/schemas/ and docs/adr/ are new directories; create them.",
+        "Neither parent path exists anywhere in the current tree (verified: ls skills/reviewing -> SKILL.md + references/ + scripts/ only; no top-level docs/adr/).",
+        "Result JSON must never contain the string 'replay-evidence.py'; that token is U5A's entrypoint and collides with the replay-evidence schema name."
+      ]
+    },
+    {
+      "id": "U3B",
+      "unit": "U3",
+      "title": "Teach the plan schema and frontmatter validator the reusable stateful-matrix contract",
+      "owned_files": [
+        "skills/planning/schemas/plan-schema.md",
+        "skills/planning/scripts/validate-plan-frontmatter.py"
+      ],
+      "owned_symbols": [
+        "plan-schema stateful-matrix contract block",
+        "validate-plan-frontmatter.py matrix-contract checks"
+      ],
+      "upstream": {
+        "consumes": [
+          "U3A canonical replay-manifest/v1 field vocabulary",
+          "existing plan-schema.md and frontmatter validator"
+        ],
+        "produces": [
+          "schema requirement for transition IDs, six outcomes (.success/.failure/.rerun/.compensation/.headless/.abort), literal fault controls, mechanism checks, exact partial states, rerun rules, compensation owners",
+          "future-plan consumer fixtures that reject each omitted field"
+        ]
+      },
+      "output": "A future plan that omits any required matrix field is rejected by name; historically approved plan bodies stay readable and unedited.",
+      "verification_command": "bash scripts/test-reproducible-evidence.sh unit --case plan-matrix-contract",
+      "transitions": [],
+      "concurrent": true,
+      "concurrent_with": [
+        "U3A"
+      ],
+      "blocked_interface": null,
+      "notes": [
+        "File-disjoint from U3A: U3B edits only the planning schema and its validator; U3A creates the contract module, the replay-evidence schema, and the ADR.",
+        "Both slices must land before U2 starts; see the batch contract clause pinning the replay-manifest/v1 field vocabulary.",
+        "Reusable-contract clause: reject a plan that only validates this feature's own table; fixtures must omit each required field in a future-plan shape."
+      ]
+    },
+    {
+      "id": "U2",
+      "unit": "U2",
+      "title": "Package existing review events and genuine approval binding",
+      "owned_files": [
+        "skills/implementing/scripts/review-event-integrity.py",
+        "skills/implementing/scripts/phase-artifact-integrity.py",
+        "skills/release-loop/references/progress-schema.md",
+        "scripts/test-run-artifact-integrity.sh"
+      ],
+      "owned_symbols": [
+        "review-event-integrity.py subcommands: allocate, bind-manifest, dispatch, complete, verify-re-review, defer, set-gate, verify-gate, issue-approval, present-approval, reserve-answer, consume-answer, cancel-approval",
+        "async invoke(argv, observer=None)",
+        "review-event-operation/v1 response envelope {operation,state,progress_path,event_id,reused,result}",
+        "event states started|complete and sealed outcomes clean|actionable|blocked"
+      ],
+      "upstream": {
+        "consumes": [
+          "U3A validated canonical replay-manifest/v1",
+          "exact repo/progress path",
+          "review-body/v1",
+          "review-result/v1",
+          "ownership journal",
+          "full head, kind, subject, optional re_review_of",
+          "U5B live observer adapter (integration only)"
+        ],
+        "produces": [
+          "packaged event and approval operations on the existing ledger and publisher",
+          "atomic pre-dispatch manifest binding and native-only dispatch binding",
+          "one-use reservation/consumption of first-hand approval receipts",
+          "observer protocol implemented by U5B"
+        ]
+      },
+      "output": "No test or live operator hand-writes a completed event or a fixed disposition; a repeatable unchanged operation reports reused=true and a forbidden replay returns blocked, never success.",
+      "verification_command": "bash scripts/test-reproducible-evidence.sh unit --case event-authority && bash scripts/test-run-artifact-integrity.sh scope",
+      "transitions": [
+        {
+          "id": "T0",
+          "fault": "after-owned-directory",
+          "command": "bash scripts/test-reproducible-evidence.sh matrix --transition T0 --outcome all",
+          "forced_failure_command": "bash scripts/test-reproducible-evidence.sh matrix --transition T0 --outcome forced-failure --fault after-owned-directory"
+        },
+        {
+          "id": "T2",
+          "fault": "after-event-reservation",
+          "command": "bash scripts/test-reproducible-evidence.sh matrix --transition T2 --outcome all",
+          "forced_failure_command": "bash scripts/test-reproducible-evidence.sh matrix --transition T2 --outcome forced-failure --fault after-event-reservation"
+        },
+        {
+          "id": "T5",
+          "fault": "after-gate-issue",
+          "command": "bash scripts/test-reproducible-evidence.sh matrix --transition T5 --outcome all",
+          "forced_failure_command": "bash scripts/test-reproducible-evidence.sh matrix --transition T5 --outcome forced-failure --fault after-gate-issue"
+        },
+        {
+          "id": "T6",
+          "fault": "after-answer-reservation",
+          "command": "bash scripts/test-reproducible-evidence.sh matrix --transition T6 --outcome all",
+          "forced_failure_command": "bash scripts/test-reproducible-evidence.sh matrix --transition T6 --outcome forced-failure --fault after-answer-reservation"
+        },
+        {
+          "id": "T7",
+          "fault": "after-answer-consumption",
+          "command": "bash scripts/test-reproducible-evidence.sh matrix --transition T7 --outcome all",
+          "forced_failure_command": "bash scripts/test-reproducible-evidence.sh matrix --transition T7 --outcome forced-failure --fault after-answer-consumption"
+        },
+        {
+          "id": "T8",
+          "fault": "before-event-replace",
+          "command": "bash scripts/test-reproducible-evidence.sh matrix --transition T8 --outcome all",
+          "forced_failure_command": "bash scripts/test-reproducible-evidence.sh matrix --transition T8 --outcome forced-failure --fault before-event-replace"
+        },
+        {
+          "id": "T14",
+          "fault": "before-manifest-binding-replace",
+          "command": "bash scripts/test-reproducible-evidence.sh matrix --transition T14 --outcome all",
+          "forced_failure_command": "bash scripts/test-reproducible-evidence.sh matrix --transition T14 --outcome forced-failure --fault before-manifest-binding-replace"
+        },
+        {
+          "id": "T15",
+          "fault": "before-defer-replace",
+          "command": "bash scripts/test-reproducible-evidence.sh matrix --transition T15 --outcome all",
+          "forced_failure_command": "bash scripts/test-reproducible-evidence.sh matrix --transition T15 --outcome forced-failure --fault before-defer-replace"
+        },
+        {
+          "id": "T16",
+          "fault": "before-fixed-replace",
+          "command": "bash scripts/test-reproducible-evidence.sh matrix --transition T16 --outcome all",
+          "forced_failure_command": "bash scripts/test-reproducible-evidence.sh matrix --transition T16 --outcome forced-failure --fault before-fixed-replace"
+        },
+        {
+          "id": "T17",
+          "fault": "before-gate-replace",
+          "command": "bash scripts/test-reproducible-evidence.sh matrix --transition T17 --outcome all",
+          "forced_failure_command": "bash scripts/test-reproducible-evidence.sh matrix --transition T17 --outcome forced-failure --fault before-gate-replace"
+        },
+        {
+          "id": "T18",
+          "fault": "before-dispatch-binding-replace",
+          "command": "bash scripts/test-reproducible-evidence.sh matrix --transition T18 --outcome all",
+          "forced_failure_command": "bash scripts/test-reproducible-evidence.sh matrix --transition T18 --outcome forced-failure --fault before-dispatch-binding-replace"
+        }
+      ],
+      "concurrent": false,
+      "concurrent_with": [],
+      "blocked_interface": null,
+      "notes": [
+        "SOLE OWNER of the shared event core. Do not split: review-event-integrity.py, phase-artifact-integrity.py, progress-schema.md, and test-run-artifact-integrity.sh are one mutation surface.",
+        "CONFLICT RESOLVED: the plan's File-structure table lists evidence_observer.py and native-evidence-session.py under U2 Create, but U5's Files list also names them and U2 prose says 'U2 owns the event operations and observer protocol. U5 implements the native transports after the real runner exists.' They are assigned to U5B. U2 owns only the protocol definition that U5B implements; U2 must not create those two files.",
+        "T18 arms the scoped capability only; it never submits the task or executes replay (post-binding start_worker is T19/U5B)."
+      ]
+    },
+    {
+      "id": "U4",
+      "unit": "U4",
+      "title": "Preserve complete generations with race-safe custody",
+      "owned_files": [
+        "skills/implementing/scripts/evidence_store.py",
+        "skills/implementing/scripts/phase_artifact_core.py",
+        "skills/release-loop/scripts/phase_artifact_core.py"
+      ],
+      "owned_symbols": [
+        "archive_generation(repo, progress_path, manifest_path) -> dict",
+        "restore_generation(repo, generation, destination) -> dict",
+        "anchor_generation(repo, progress_path, generation, observer) -> dict (native-only)",
+        "custody kinds archived-local|anchored"
+      ],
+      "upstream": {
+        "consumes": [
+          "U2 validated manifest and event operations",
+          "owned finals/journal",
+          "source commits",
+          "closed orchestrator-owned custody profile; caller-selected --bundle-out accepted only as archived-local export"
+        ],
+        "produces": [
+          "complete immutable generations on the notes ref with compare-and-swap",
+          "durable bundle export plus independent restoration into fresh owned custody",
+          "native-only CAS authority anchor {generation_sha256, authority_record_sha256, evidence_ref_oid, event_id}"
+        ]
+      },
+      "output": "Anchored state survives observer exit for same-event read-only verify; no anchor means no acceptance, and a caller-selected bundle destination can never carry acceptance authority.",
+      "verification_command": "bash scripts/test-reproducible-evidence.sh unit --case custody && bash scripts/test-reproducible-evidence.sh unit --case publisher",
+      "transitions": [
+        {
+          "id": "T4",
+          "fault": "publish-after-final",
+          "command": "bash scripts/test-reproducible-evidence.sh matrix --transition T4 --outcome all",
+          "forced_failure_command": "bash scripts/test-reproducible-evidence.sh matrix --transition T4 --outcome forced-failure --fault publish-after-final"
+        },
+        {
+          "id": "T9",
+          "fault": "competing-ref-before-cas",
+          "command": "bash scripts/test-reproducible-evidence.sh matrix --transition T9 --outcome all",
+          "forced_failure_command": "bash scripts/test-reproducible-evidence.sh matrix --transition T9 --outcome forced-failure --fault competing-ref-before-cas"
+        },
+        {
+          "id": "T10",
+          "fault": "before-bundle-publish",
+          "command": "bash scripts/test-reproducible-evidence.sh matrix --transition T10 --outcome all",
+          "forced_failure_command": "bash scripts/test-reproducible-evidence.sh matrix --transition T10 --outcome forced-failure --fault before-bundle-publish"
+        },
+        {
+          "id": "T11",
+          "fault": "after-remote-push-before-ack",
+          "command": "bash scripts/test-reproducible-evidence.sh matrix --transition T11 --outcome all",
+          "forced_failure_command": "bash scripts/test-reproducible-evidence.sh matrix --transition T11 --outcome forced-failure --fault after-remote-push-before-ack"
+        },
+        {
+          "id": "T20",
+          "fault": "competing-anchor-before-cas",
+          "command": "bash scripts/test-reproducible-evidence.sh matrix --transition T20 --outcome all",
+          "forced_failure_command": "bash scripts/test-reproducible-evidence.sh matrix --transition T20 --outcome forced-failure --fault competing-anchor-before-cas"
+        }
+      ],
+      "concurrent": false,
+      "concurrent_with": [],
+      "blocked_interface": null,
+      "notes": [
+        "The two phase_artifact_core.py copies MUST stay byte-identical (distribution contract) and their stdout/custody behavior is not file-disjoint from evidence_store.py; keep this as one item. Verify byte equality across the two paths as part of the item's own check; do not add it to the shared suite.",
+        "Do not modify released CHANGELOG sections, versions, recovery/handoff algorithms, or unrelated local changes.",
+        "T11 push is prepare-only: emit the exact target/ref packet, never execute an outward push."
+      ]
+    },
+    {
+      "id": "U5A",
+      "unit": "U5",
+      "title": "Execute real restricted replay through both engines",
+      "owned_files": [
+        "skills/implementing/scripts/evidence_runner.py",
+        "skills/implementing/scripts/replay-evidence.py"
+      ],
+      "owned_symbols": [
+        "replay-evidence.py subcommands validate|run|archive|restore|verify",
+        "engine podman|docker",
+        "limits 1 CPU / 128 MiB / 64 procs / 16 MiB scratch",
+        "60 s per stage",
+        "1 MiB stdout / 256 KiB stderr",
+        "separate setup/execution/predicate/cleanup stage observations"
+      ],
+      "upstream": {
+        "consumes": [
+          "U3A validated replay-manifest/v1",
+          "U4 restored materials and generations",
+          "existing container image",
+          "exact engine/context and resource/time limits"
+        ],
+        "produces": [
+          "single-entrypoint replay results with bounded raw output and environment provenance",
+          "a candidate observation that is never independent acceptance",
+          "T3 owned-resource cleanup behavior"
+        ]
+      },
+      "output": "Both actual engines run the same retained archive with declared limits; unavailable engines stay failing rather than mocked, and no stage can claim accepted.",
+      "verification_command": "bash scripts/test-reproducible-evidence.sh unit --case engine-boundary",
+      "transitions": [
+        {
+          "id": "T3",
+          "fault": "after-scratch-write",
+          "command": "bash scripts/test-reproducible-evidence.sh matrix --transition T3 --outcome all",
+          "forced_failure_command": "bash scripts/test-reproducible-evidence.sh matrix --transition T3 --outcome forced-failure --fault after-scratch-write"
+        }
+      ],
+      "concurrent": true,
+      "concurrent_with": [
+        "U5B"
+      ],
+      "blocked_interface": null,
+      "notes": [
+        "File-disjoint from U5B. Shared interface is pinned, not negotiated: `run` returns {state, generation, observations: {setup,execution,predicate,cleanup}, provenance, exit, stdout_ref, stderr_ref} and NEVER an accepted decision; U5B's run_replay consumes exactly that shape.",
+        "Requires actual Podman and Docker present; absence is a named block, not a mock substitution.",
+        "Do not touch evidence_observer.py or native-evidence-session.py (U5B)."
+      ]
+    },
+    {
+      "id": "U5B",
+      "unit": "U5",
+      "title": "Native observer transports and the bounded controller chain",
+      "owned_files": [
+        "skills/implementing/scripts/evidence_observer.py",
+        "skills/implementing/scripts/native-evidence-session.py"
+      ],
+      "owned_symbols": [
+        "ObserverSession",
+        "step_omp_event(repo, progress_path, event_id, cancel_reason=None) -> native-session-step/v1",
+        "observer operations: dispatch, activate_replay, start_worker, run_replay, wait_worker, seal_authority, present_user, revoke",
+        "observer-authority/v1",
+        "CLI controller --repo R --progress-path P --event E --harness claude|codex",
+        "ordered chain dispatch -> bind -> activate_replay -> start_worker exactly once -> wait_worker"
+      ],
+      "upstream": {
+        "consumes": [
+          "U2 event operations and dispatch receipt binding",
+          "U5A run/stage observation contract",
+          "orchestrator trusted profile: absolute executable identity, version/digest, configuration roots, environment allowlist"
+        ],
+        "produces": [
+          "live native worker observations and correlated one-use USER responses",
+          "canonical observer-authority/v1 snapshots published through the privileged publisher",
+          "generation-bound decision dictionary identical to the CLI controller's"
+        ]
+      },
+      "output": "The packaged controller completes the full chain through each measured native backend; a fixture observer cannot substitute, and any authority-minting operation without the live observer blocks.",
+      "verification_command": "bash scripts/test-reproducible-evidence.sh integration --case native-chain",
+      "transitions": [
+        {
+          "id": "T19",
+          "fault": "before-native-task-submit",
+          "command": "bash scripts/test-reproducible-evidence.sh matrix --transition T19 --outcome all",
+          "forced_failure_command": "bash scripts/test-reproducible-evidence.sh matrix --transition T19 --outcome forced-failure --fault before-native-task-submit"
+        }
+      ],
+      "concurrent": true,
+      "concurrent_with": [
+        "U5A"
+      ],
+      "blocked_interface": null,
+      "notes": [
+        "Owns the two files the plan's File-structure table also lists under U2 (see U2 notes for the recorded resolution).",
+        "OMP uses step_omp_event across Eval cells with one retained observer. Pending never advances a gate. CLI clients use the separate claude|codex controller. Do not invent an authenticated context getter or block the parent kernel on a callback-dependent worker.",
+        "Late-round obligations that must be implemented as written, not invented: post-binding start_worker(worker, task) (T19), restore-before-verify chain, executable-profile pinning before launch, custody destination outside caller control, and external anchor minting via seal_authority.",
+        "Never select a native client from ambient PATH, caller configuration, or a restored artifact; unverifiable identity blocks before replay or approval.",
+        "No daemon, global registration, SDK dependency, or second event store."
+      ]
+    },
+    {
+      "id": "U6A",
+      "unit": "U6",
+      "title": "Enforce replay in the skill-level acceptance consumers",
+      "owned_files": [
+        "skills/planning/SKILL.md",
+        "skills/implementing/SKILL.md",
+        "skills/reviewing/SKILL.md",
+        "skills/release-loop/SKILL.md",
+        "skills/shipping/SKILL.md",
+        "skills/release-loop/references/transition-hooks.md",
+        "references/dispatch-degradation.md"
+      ],
+      "owned_symbols": [
+        "accepted|blocked|historical-uncertified consumer decisions",
+        "plan status/body_seal-only approval transition",
+        "terminal dispositions for all finding fingerprints including outside-diff",
+        "fresh retrieval/expiry checks before acceptance or exact-event reuse"
+      ],
+      "upstream": {
+        "consumes": [
+          "U2 event/approval operations",
+          "U3A canonical source requirements and replay-evidence schema",
+          "U4 verified complete generation",
+          "U5B independently observed dispatch or USER response"
+        ],
+        "produces": [
+          "every S1-S5 chain enforced at its real acceptance entrypoint",
+          "verbatim raw reviewer output recorded through the publisher",
+          "no production acceptance using prototype adapters or synthetic human receipts"
+        ]
+      },
+      "output": "Author self-attestation, copied receipts, new events, changed body/materials/requirements/class, expired or unavailable inputs, and unresolved disagreement all block at the consumer gate that would otherwise pass.",
+      "verification_command": "bash scripts/test-reproducible-evidence.sh integration --case consumer-gates",
+      "transitions": [
+        {
+          "id": "T13",
+          "fault": "after-frontmatter-before-commit",
+          "command": "bash scripts/test-reproducible-evidence.sh matrix --transition T13 --outcome all",
+          "forced_failure_command": "bash scripts/test-reproducible-evidence.sh matrix --transition T13 --outcome forced-failure --fault after-frontmatter-before-commit"
+        }
+      ],
+      "concurrent": true,
+      "concurrent_with": [
+        "U6B"
+      ],
+      "blocked_interface": null,
+      "notes": [
+        "File-disjoint from U6B. U6A owns skill bodies and prose references; U6B owns the machine-readable envelope and the test drivers.",
+        "Cheapest-conforming-counterexample requirement and criterion-based severity belong here (ROADMAP rows 58, 59 folded by the plan).",
+        "Preserve every existing USER question path; never infer consent from agent results.",
+        "U6 calls step_omp_event, yields on pending, and resumes after native completion; U5B owns the callable and retained observer."
+      ]
+    },
+    {
+      "id": "U6B",
+      "unit": "U6",
+      "title": "Envelope schema, packaged consumer interfaces, and existing consumer suites",
+      "owned_files": [
+        "schemas/review-envelope.schema.json",
+        "scripts/test-auto-artifact-contract.sh",
+        "scripts/test-body-seal.sh",
+        "scripts/test-plan-consumer-portability.sh",
+        "scripts/test-plan-frontmatter.sh",
+        "scripts/test-planning-schema-portability.sh",
+        "scripts/test-retro-format-drift.sh",
+        "scripts/test-signal-drift.sh",
+        "scripts/test-final-action-skip.sh"
+      ],
+      "owned_symbols": [
+        "review-envelope/v1 evidence identity fields (generation/event reference, archival evidence ref)",
+        "consumer-interface edits to packaged replay/event entrypoints",
+        "bypass regressions driven through the real acceptance entrypoint, not only the manifest parser"
+      ],
+      "upstream": {
+        "consumes": [
+          "U3A replay-evidence schema and manifest vocabulary",
+          "U2 review-event-operation/v1",
+          "U4 generation identity",
+          "U5B observed provenance"
+        ],
+        "produces": [
+          "review-envelope schema fields that reference generation/event identity while the evidence ref stays archival",
+          "named bypass failures preserved before the consumer change"
+        ]
+      },
+      "output": "Every attempted bypass through the real acceptance entrypoint fails by name; the envelope references evidence identity but never becomes a second issuer.",
+      "verification_command": "bash scripts/test-reproducible-evidence.sh integration --case envelope-consumers",
+      "transitions": [
+        {
+          "id": "T12",
+          "fault": "restore-mid-member",
+          "command": "bash scripts/test-reproducible-evidence.sh matrix --transition T12 --outcome all",
+          "forced_failure_command": "bash scripts/test-reproducible-evidence.sh matrix --transition T12 --outcome forced-failure --fault restore-mid-member"
+        }
+      ],
+      "concurrent": true,
+      "concurrent_with": [
+        "U6A"
+      ],
+      "blocked_interface": null,
+      "notes": [
+        "File-disjoint from U6A; both must land before U7.",
+        "Do not re-pin release-loop conformance digests here: that is U7's step 5. U6B may change skills/ bytes only via U6A; if a schema change alters a pinned digest, hand it to U7.",
+        "Keep edits inside the named drivers; the driver scripts/test-reproducible-evidence.sh is U1-owned."
+      ]
+    },
+    {
+      "id": "U7",
+      "unit": "U7",
+      "title": "Prove the integrated contract and preserve compatibility",
+      "owned_files": [
+        "scripts/validate.sh",
+        "scripts/test-python-compatibility.sh",
+        "tests/conformance/release-loop/source-manifest.json",
+        "tests/conformance/release-loop/baseline-policy.json",
+        "tests/conformance/release-loop/corpus.json",
+        "tests/conformance/release-loop/golden/claude/L*.json",
+        "tests/conformance/release-loop/golden/codex/L*.json",
+        "tests/conformance/reproducible-evidence/policies/candidate/**",
+        "tests/conformance/reproducible-evidence/eval-outputs/**",
+        "README.md",
+        "CONCEPTS.md",
+        "ROADMAP.md"
+      ],
+      "owned_symbols": [
+        "validate.sh reproducible-evidence wiring",
+        "three release-loop digest levels recomputed from current bytes",
+        "frozen candidate policy and bounded semantic evaluation outputs"
+      ],
+      "upstream": {
+        "consumes": [
+          "U1 frozen corpus/labels/thresholds",
+          "U1 baseline observations",
+          "completed U2/U3/U4/U5/U6 entrypoints",
+          "exact candidate skill bytes",
+          "independent invariant and security review responses"
+        ],
+        "produces": [
+          "independent replay evidence, semantic counts with Wilson 95% intervals, complete matrix observations, full validation output",
+          "corrected ROADMAP dispositions for rows 23/56/57/58/59/64/67/68/70"
+        ]
+      },
+      "output": "All five scenario chains, both actual engines, a fresh clone, CPython endpoint checks, and ordinary repository validation are green with no relabeling or threshold relaxation.",
+      "verification_command": "bash scripts/test-reproducible-evidence.sh integration && bash scripts/test-release-loop-conformance.sh static && bash scripts/test-python-compatibility.sh all",
+      "transitions": [],
+      "concurrent": false,
+      "concurrent_with": [],
+      "blocked_interface": null,
+      "notes": [
+        "Digest repin order: verify each pinned text literal still extracts, then recompute Level 1 (skill_sha256 in all eight golden fixtures), Level 2 (per-clause digests in source-manifest.json), Level 3 (source_generation mirrored in baseline-policy.json AND corpus.json). Never repin over a semantic mutation.",
+        "ROADMAP rows 67 and 68 are already implemented (handoff-after-copy-one-file cases exist): reconcile the stale rows with existing evidence; do not duplicate the implementation. Row 12/13 backlog is deferred with a recorded disposition.",
+        "Candidate policy is frozen after the development eval passes and before the single authorized holdout run; holdout errors block acceptance.",
+        "Do not edit released CHANGELOG sections or bump versions; do not remove retained proof while removing disposable development helpers."
+      ]
+    }
+  ],
+  "final_integration_gate": {
+    "owner": "Main",
+    "command": "bash scripts/validate.sh",
+    "requires": [
+      "items U1,U3A,U3B,U2,U4,U5A,U5B,U6A,U6B,U7 all landed",
+      "all 21 transitions T0-T20 owned and exercised with their fault controls",
+      "release-loop conformance static digests repinned from current bytes",
+      "no unresolved P0/P1/P2 finding remains at the applicable acceptance gate"
+    ],
+    "run_once": true,
+    "note": "Main is the only validation runner; workers never run project-wide suites."
+  },
+  "shared_surface_single_owner": {
+    "skills/implementing/scripts/review-event-integrity.py": "U2",
+    "skills/implementing/scripts/phase-artifact-integrity.py": "U2",
+    "skills/release-loop/references/progress-schema.md": "U2",
+    "scripts/test-run-artifact-integrity.sh": "U2",
+    "skills/implementing/scripts/evidence_observer.py": "U5B",
+    "skills/implementing/scripts/native-evidence-session.py": "U5B",
+    "skills/implementing/scripts/phase_artifact_core.py": "U4",
+    "skills/release-loop/scripts/phase_artifact_core.py": "U4",
+    "schemas/review-envelope.schema.json": "U6B",
+    "scripts/validate.sh": "U7"
+  },
+  "creation_notes": [
+    "docs/adr/ does not exist; U3A creates it.",
+    "skills/reviewing/schemas/ does not exist; U3A creates it (skills/reviewing currently holds SKILL.md, references/, scripts/).",
+    "tests/conformance/reproducible-evidence/ does not exist; U1 creates it.",
+    "scripts/test-reproducible-evidence.sh does not exist; U1 creates it.",
+    "All U1-U5 create modules named in the plan are absent today."
+  ],
+  "conflict_resolutions": [
+    "evidence_observer.py and native-evidence-session.py appear under both U2 and U5 in the plan's file maps. Assigned to U5B per U2's prose ('U2 owns the event operations and observer protocol. U5 implements the native transports after the real runner exists.'). U2 defines the protocol; U5B implements it.",
+    "T19 (post-binding start_worker) is owned by U5B, not U2, because U2's T18 arms the capability and never submits the task.",
+    "T12 is owned by U6B (restoration consumer gate); T13 by U6A (plan approval transition), both within unit U6."
+  ],
+  "open_plan_risks_for_planowner": [
+    {
+      "id": "plan-still-draft",
+      "detail": "The plan remains draft. This packet defines assignments but does not authorize implementation.",
+      "blocking": true,
+      "handling": "Main verifies the final plan and obtains actual USER approval before dispatching implementation workers."
+    }
+  ]
+}

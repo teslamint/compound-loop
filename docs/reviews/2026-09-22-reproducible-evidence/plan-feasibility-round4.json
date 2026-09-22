@@ -1,0 +1,34 @@
+{
+  "overall_correctness": "incorrect",
+  "explanation": "The native prototypes support bounded transport feasibility, and the carry-forward audit accounts for every current open tracker row. The draft still has three execution-contract gaps: archived authority cannot survive controller exit, the production OMP bootstrap is unspecified, and the controller skips the required restore step before verification.",
+  "confidence": 0.98,
+  "findings": [
+    {
+      "title": "Make archived authority verifiable after controller exit",
+      "body": "`verify` requires a live observer to return `accepted`, but the plan also invalidates that observer when the controller exits and forbids later processes from reconstructing it. Consequently, a fresh clone or later exact-event reuse can restore every archived byte yet can only receive `observer-unavailable`, contradicting R5 and the approved spec's same-event reuse contract. Require the live observer only for authority-minting operations, then define how later `verify` validates the immutable publisher-owned dispatch, run, USER, and completion bindings without minting new authority.",
+      "priority": 1,
+      "confidence": 0.99,
+      "file_path": "docs/plans/2026-09-22-001-feat-reproducible-evidence-plan.md",
+      "line_start": 139,
+      "line_end": 143
+    },
+    {
+      "title": "Define the production OMP observer entrypoint",
+      "body": "The draft assigns an exact controller contract only to `--harness claude|codex`; OMP is covered only by the statement that native Eval boots the observer. That statement does not identify a callable or command, its arguments and result, who invokes it, or how native agent/tool/question operations enter `ObserverSession`. U5 and U7 therefore cannot implement or exercise the required initial OMP path from repository files despite the explicit three-harness prerequisite. Add an exact OMP controller or callable contract, its owning module and caller, and the same custody and fail-closed outputs defined for Claude and Codex.",
+      "priority": 1,
+      "confidence": 0.98,
+      "file_path": "docs/plans/2026-09-22-001-feat-reproducible-evidence-plan.md",
+      "line_start": 408,
+      "line_end": 416
+    },
+    {
+      "title": "Restore the archived generation before controller verification",
+      "body": "The controller contract completes an event, archives it, and immediately verifies it, but the declared verifier requires `--restored D`, and durable acceptance requires restoration from the exported bundle or fetched ref rather than local object presence. No restore action or owned destination exists in this chain, so the packaged controller cannot reach its promised accepted decision. Define the exact archive → restore into fresh owned custody → verify sequence, including the generated destination, returned generation binding, and cleanup or retention behavior.",
+      "priority": 1,
+      "confidence": 0.99,
+      "file_path": "docs/plans/2026-09-22-001-feat-reproducible-evidence-plan.md",
+      "line_start": 416,
+      "line_end": 424
+    }
+  ]
+}

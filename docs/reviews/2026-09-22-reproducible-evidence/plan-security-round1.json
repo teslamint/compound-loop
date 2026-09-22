@@ -1,0 +1,52 @@
+{
+  "overall_correctness": "incorrect",
+  "explanation": "After re-reading the updated draft, five blocking gaps remain. The new runtime limits improve container execution but do not close authority-source, engine trust-root, host extraction, stale-approval, or carry-forward enforcement gaps.",
+  "confidence": 0.97,
+  "findings": [
+    {
+      "title": "Derive human observation from trusted gate state",
+      "body": "P1 — U2 still lets the same caller supply both `--receipt` and `--observed-receipt-sha256`. A forged non-fixture human receipt plus the SHA-256 of those same bytes can therefore satisfy every visible binding, because the implementation has no fact that distinguishes a candidate-derived digest from an orchestrator observation. This threatens SC12/C8 and Issue 37 criteria 5–7. Remove the caller-provided observation digest from the authority decision; consume only a gate receipt or opaque capability written by the trusted first-hand orchestrator into separately owned state, then test that a producer controlling every submitted string cannot mint it.",
+      "priority": 1,
+      "confidence": 0.99,
+      "file_path": "docs/plans/2026-09-22-001-feat-reproducible-evidence-plan.md",
+      "line_start": 284,
+      "line_end": 284
+    },
+    {
+      "title": "Keep engine endpoints outside replay-authored inputs",
+      "body": "P1 — U5 consumes an “exact engine/context” but never states who selects that endpoint or how its identity becomes trusted. A reproduction manifest can name an attacker-controlled remote Docker context; that daemon can report expected capability denials and fabricate observations while satisfying command-level probes. This violates the trusted-engine premise and threatens SC3, SC4, and SC8. Define the engine binary, socket/context, and daemon identity as orchestrator-owned configuration from a closed allowlist outside repository evidence; clear ambient engine connection variables, bind observed daemon identity into results, and reject manifest-selected or mismatched endpoints.",
+      "priority": 1,
+      "confidence": 0.95,
+      "file_path": "docs/plans/2026-09-22-001-feat-reproducible-evidence-plan.md",
+      "line_start": 379,
+      "line_end": 381
+    },
+    {
+      "title": "Bound host-side archive expansion before extraction",
+      "body": "P1 — U4's rejection inventory covers archive entry types and paths but still has no member-count, per-member-size, total-expanded-size, nesting, or path-length bound. The newly measured CPU, memory, process, and output limits apply after container launch, not during host restoration. An archive containing only unique relative regular files can exhaust host storage or inodes before those limits apply, violating host containment and SC2/SC10. Add trusted-policy extraction bounds, enforce them while streaming through descriptor-relative creation, and add over-limit plus interrupted-mid-member U4/T12 cases.",
+      "priority": 1,
+      "confidence": 0.97,
+      "file_path": "docs/plans/2026-09-22-001-feat-reproducible-evidence-plan.md",
+      "line_start": 354,
+      "line_end": 357
+    },
+    {
+      "title": "Define and enforce human-approval freshness",
+      "body": "P1 — T7 permits a consumed human binding to resume but no unit defines when that answer becomes stale. Reserve and consume an exact valid response, interrupt before completion, then resume it in a later session at any future time: every event and digest still matches despite S4/SC12 requiring stale approvals to fail. Define freshness as a trusted current-session or bounded-expiry invariant, bind it into issued/reserved/consumed state, require a fresh gate after expiry, and add clock-controlled expiry tests before reservation, between reservation and consumption, and before resumed completion.",
+      "priority": 1,
+      "confidence": 0.92,
+      "file_path": "docs/plans/2026-09-22-001-feat-reproducible-evidence-plan.md",
+      "line_start": 480,
+      "line_end": 480
+    },
+    {
+      "title": "Actually fold the reusable failure-matrix requirement",
+      "body": "P1 — The carry-forward audit claims the fired “Exact failure matrix” row is folded into U3/U7, but U3 only adds source inventory/material contracts and U7 only executes this feature's matrix. Every unit can pass while the reusable planning matrix contract remains unchanged, contrary to the fired row's requirement. Add an explicit U3 planning-schema or planning-contract deliverable that requires exact partial state, executable probe, rerun, compensation owner, headless, and abort behavior, plus a fixture rejecting a future stateful plan missing any field; otherwise record an honest blocking defer instead of Fold.",
+      "priority": 1,
+      "confidence": 0.99,
+      "file_path": "docs/plans/2026-09-22-001-feat-reproducible-evidence-plan.md",
+      "line_start": 516,
+      "line_end": 516
+    }
+  ]
+}

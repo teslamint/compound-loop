@@ -1,0 +1,16 @@
+{
+  "overall_correctness": "incorrect",
+  "explanation": "The exact review-event command contract is now closed, and T18 correctly states the intended provenance invariant. However, the plan introduces a native in-memory observer and scoped worker capability without any implementable integration surface in this skills-only repository, so the required live acceptance path remains unreachable.",
+  "confidence": 0.98,
+  "findings": [
+    {
+      "title": "Provide a real harness adapter for the trusted observer",
+      "body": "P1 — The new authority path depends on an in-memory native-harness `observer` that sees worker creation and USER responses, excludes producer handles, grants a scoped replay capability after binding, and records actual engine execution. This repository currently ships only skills and subprocess-invoked Python scripts; its OMP and Codex manifests expose only `./skills`, and no extension, plugin runtime, import host, or existing API can pass a native object into `invoke(argv, observer=None)` or dynamically grant that worker capability. Ordinary CLI use intentionally blocks, while fixture observers cannot satisfy U7, so SC4/SC6/SC12 and T18 have no executable positive path. Name an existing cross-harness adapter API and the file/module that implements this boundary, including worker spawn/return and capability grant calls, or add the required runtime integration to the file map and prototype it before Plan approval; otherwise return to Design because the current dependency is outside the approved implementation surface.",
+      "priority": 1,
+      "confidence": 0.99,
+      "file_path": "docs/plans/2026-09-22-001-feat-reproducible-evidence-plan.md",
+      "line_start": 369,
+      "line_end": 385
+    }
+  ]
+}
