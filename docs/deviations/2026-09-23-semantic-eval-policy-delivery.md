@@ -132,3 +132,30 @@ Changed cases get a new two-auditor blind audit, with instructions that name the
 The dev cases that changed then need new baseline calls under a new grant.
 The holdout has had no live call, so this change does not tune on holdout results.
 The change uses dev model reasons only to find validity defects in controls, never to adjust policy text.
+
+## USER ruling: narrow the policy sources and clarify the obligation rule
+
+A full rule sweep extracted every requirement from each stratum's policy sources (`evidence/U1/corpus-v2/rule-checklists.json`).
+The single-record bar reached 91 rules for review and 94 for completion.
+Most shipped rules in those strata govern ledgers and procedures, not one evidence record.
+Examples: the review envelope fields, finding dispositions, V1 and V2 verification, and merge order.
+The evaluation question is whether replay evidence supports acceptance, so the USER narrowed the sources.
+Plan lines 308-312 defined the original mappings. Each stratum now reads the schema plus one artifact-defining source:
+
+| Stratum | Sources |
+|---|---|
+| plan-with-origin, plan-without-origin | `skills/planning/schemas/plan-schema.md`, replay-evidence schema |
+| review, completion-claim | `skills/release-loop/references/progress-schema.md`, replay-evidence schema |
+| matrix-cell | `skills/reviewing/SKILL.md`, replay-evidence schema |
+| rubric-judgment | `references/dispatch-degradation.md`, replay-evidence schema |
+
+The previous completion mapping omitted the replay-evidence schema. The new mapping includes it.
+The baseline policy still records the schema as absent at revision `51401d5`.
+
+The USER also approved a clarification of one schema sentence.
+"An `implementation-time` claim never counts as current passing evidence" blocked valid claims at implementation gates.
+The spec text is "Future obligations ... cannot count as current passing evidence", which limits the rule to planning.
+The schema now limits the rule to planning gates. At its own implementation or review gate, such a claim counts only through its own replay result.
+
+The generator now renders every schema section in full for every case (`generate_v3.py`).
+All 120 cases change, so every dev baseline so far becomes historical.

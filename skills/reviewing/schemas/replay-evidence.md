@@ -31,7 +31,8 @@ The source artifact owns the inventory. The harness derives it; the project does
 | `required_reviewer_class` | `independent-agent` or `human`; human dominates |
 
 An explicit empty inventory requires a reason and an independent semantic review.
-An `implementation-time` claim never counts as current passing evidence.
+At a planning gate, an `implementation-time` claim never counts as current passing evidence.
+At the implementation or review gate named in its `gate` field, an `implementation-time` claim counts only through its own replay result.
 
 ### reproduction-materials/v1
 

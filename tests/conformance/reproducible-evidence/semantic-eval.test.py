@@ -311,7 +311,7 @@ class BuildPolicyTests(HarnessTestCase):
         ).stdout.decode().strip()
         output = self.tmp / "policy-text"
         self.build_policy_into(repo, revision, output)
-        policy = json.loads((output / "review.json").read_text(encoding="utf-8"))
+        policy = json.loads((output / "matrix-cell.json").read_text(encoding="utf-8"))
         entry = {e["path"]: e for e in policy["sources"]}["skills/reviewing/SKILL.md"]
         self.assertEqual(entry["text"], body)
         self.assertEqual(entry["sha256"], sha256_text(body))
