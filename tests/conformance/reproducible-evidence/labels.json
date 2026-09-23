@@ -603,10 +603,10 @@
   },
   "review": {
     "agreement": "120/120 verdicts, two blind auditors per final case text",
-    "evidence": ".release-loop/runs/reproducible-evidence/evidence/U1/corpus-v2/label-audit.json",
-    "evidence_sha256": "412425ebdfb418c3a6a919b94b2f1d97698089558323ac68443b0fce3df548d1",
-    "reviewed_at": "2026-09-24T06:30:00Z",
-    "reviewer": "AuditA-L (scouts, label-blind, shuffled tokens)",
+    "evidence": ".release-loop/runs/reproducible-evidence/evidence/U1/corpus-v2/label-audit-v3.json",
+    "evidence_sha256": "30537b7d006ea67b1f4536b1fcff3589669861a10e2de98138f9f358956c7d28",
+    "reviewed_at": "2026-09-24T10:30:00Z",
+    "reviewer": "AuditM-P (scouts, label-blind, shuffled tokens)",
     "status": "independently-reviewed"
   },
   "schema": "reproducible-evidence-labels/v1",
