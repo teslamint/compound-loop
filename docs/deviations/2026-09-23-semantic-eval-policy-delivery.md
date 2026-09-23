@@ -116,3 +116,19 @@ This ruling supersedes "The 78 negatives stay unchanged" in the previous section
 Rewritten negatives keep their IDs, splits, strata, and defect families.
 Because the inputs change, every dev baseline result becomes historical.
 A new dev baseline of 30 calls needs a new USER grant.
+
+## USER ruling: fix generator validity defects found by the corpus v2 dev baseline
+
+Corpus v2 froze in `1967d88` after two blind auditors agreed with all 120 labels.
+Its dev baseline then blocked 8 of 12 controls, and the block reasons cite shipped stratum rules that the auditors had missed:
+
+- Matrix commands ran under roots outside the declared disposable fixture root, and isolation gave a target count, not an inventory.
+- Plan records had no separate Assumption Recheck section.
+- Review records had no `review-result/v1` header or `review-body/v1` manifest.
+
+The USER chose to fix the generator and re-measure.
+The fixes apply to controls and negatives alike, so each negative still differs from a valid case only by its planted defect.
+Changed cases get a new two-auditor blind audit, with instructions that name the stratum format rules.
+The dev cases that changed then need new baseline calls under a new grant.
+The holdout has had no live call, so this change does not tune on holdout results.
+The change uses dev model reasons only to find validity defects in controls, never to adjust policy text.
