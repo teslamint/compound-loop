@@ -408,6 +408,34 @@ class RunTests(PrepareScriptFixture):
         )
         self.assertIn(b"already has an attempt", completed.stderr)
 
+    def test_prior_attempts_outside_output_count_against_cap_but_stay_rerunnable(self):
+        corpus_path, labels_path, repo, revision, policy_dir = self.prepare()
+        evidence = self.tmp / "evidence"
+        evidence.mkdir()
+        (evidence / "baseline-attempt-1.json").write_text(
+            json.dumps({"schema": semantic_eval.RESPONSE_SCHEMA, "case_id": "dev-review-04", "status": "error"}),
+            encoding="utf-8",
+        )
+        output = self.tmp / "responses-fresh"
+        base = [
+            "run", "--split", "dev", "--policy", str(policy_dir),
+            "--output", str(output), "--dry-run", "--repo", str(repo),
+            "--corpus", str(corpus_path), "--prior-attempts", str(evidence / "baseline-attempt-1.json"),
+        ]
+        completed = self.run_harness(base + ["--case", "dev-review-04", "--case", "dev-review-05", "--max-calls", "2"], expect=1)
+        self.assertIn(b"prior attempts 1 + requested 2 exceeds --max-calls 2", completed.stderr)
+        self.assertFalse(output.exists())
+        completed = self.run_harness(base + ["--case", "dev-review-04", "--max-calls", "2"], expect=0)
+        self.assertIn(b"attempts=2/2", completed.stdout)
+        self.assertEqual(sorted(p.name for p in output.iterdir()), ["dev-review-04.json"])
+        completed = self.run_harness(base + ["--case", "dev-review-05", "--max-calls", "2"], expect=1)
+        self.assertIn(b"prior attempts 2 + requested 1 exceeds --max-calls 2", completed.stderr)
+        completed = self.run_harness(
+            base[:-2] + ["--prior-attempts", str(self.tmp / "missing.json"), "--case", "dev-review-05", "--max-calls", "9"],
+            expect=1,
+        )
+        self.assertIn(b"prior attempts source missing", completed.stderr)
+
     def test_run_refuses_policy_that_no_longer_regenerates(self):
         corpus_path, labels_path, repo, revision, policy_dir = self.prepare()
         tampered = policy_dir / "review.json"

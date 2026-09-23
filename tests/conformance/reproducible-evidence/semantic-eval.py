@@ -677,6 +677,7 @@ def run_cases(
     corpus_path: Path,
     case_ids=None,
     max_calls=None,
+    prior_attempt_sources=None,
 ) -> int:
     try:
         verify_policy_regenerates(repo, policy_dir)
@@ -701,8 +702,21 @@ def run_cases(
         cases = [by_id[case_id] for case_id in dict.fromkeys(case_ids)]
 
     # Every prior response file is a spent attempt, whatever its status: provider
-    # errors and retries consumed the grant just as decisions did.
+    # errors and retries consumed the grant just as decisions did. Attempts
+    # preserved outside --output (e.g. published evidence) count toward the cap
+    # too, but do not make their case unrunnable: an errored attempt yielded
+    # no decision to protect.
     prior_attempts = sorted(p.stem for p in output_dir.glob("*.json")) if output_dir.is_dir() else []
+    external_attempts = 0
+    for source in prior_attempt_sources or []:
+        source_path = Path(source)
+        if source_path.is_dir():
+            external_attempts += sum(1 for _ in source_path.glob("*.json"))
+        elif source_path.is_file():
+            external_attempts += 1
+        else:
+            print("FAIL: [semantic-eval] prior attempts source missing: %s" % source_path, file=sys.stderr)
+            return 1
     if not dry_run or max_calls is not None:
         repeated = [c["id"] for c in cases if c["id"] in prior_attempts]
         if repeated:
@@ -711,10 +725,11 @@ def run_cases(
                 file=sys.stderr,
             )
             return 1
-    if max_calls is not None and len(prior_attempts) + len(cases) > max_calls:
+    spent = len(prior_attempts) + external_attempts
+    if max_calls is not None and spent + len(cases) > max_calls:
         print(
             "FAIL: [semantic-eval] prior attempts %d + requested %d exceeds --max-calls %d"
-            % (len(prior_attempts), len(cases), max_calls),
+            % (spent, len(cases), max_calls),
             file=sys.stderr,
         )
         return 1
@@ -725,7 +740,7 @@ def run_cases(
         for future in concurrent.futures.as_completed(futures):
             future.result()
     mode = "dry-run" if dry_run else "run"
-    attempts = len(prior_attempts) + len(cases)
+    attempts = spent + len(cases)
     budget = "attempts=%d/%d" % (attempts, max_calls) if max_calls is not None else "attempts=%d" % attempts
     print("PASS: [semantic-eval] %s split=%s cases=%d %s" % (mode, split, len(cases), budget))
     return 0
@@ -879,6 +894,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         help="refuse before any call when prior attempt files plus requested cases would exceed this grant",
     )
+    run.add_argument(
+        "--prior-attempts",
+        action="append",
+        dest="prior_attempt_sources",
+        help="response file or directory of spent attempts kept outside --output; counted toward --max-calls (repeatable)",
+    )
 
     grade = sub.add_parser("grade", help="join responses with labels and threshold")
     grade.add_argument("--responses", required=True)
@@ -908,6 +929,7 @@ def main(argv=None) -> int:
                 Path(args.corpus),
                 case_ids=args.case_ids,
                 max_calls=args.max_calls,
+                prior_attempt_sources=args.prior_attempt_sources,
             )
         if args.command == "grade":
             return run_grade(Path(args.responses).resolve(), Path(args.corpus), Path(args.labels))
