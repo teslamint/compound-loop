@@ -542,48 +542,145 @@ class CallerRequirements(unittest.TestCase):
 
 FAULT = "before-material-publish"
 CORE_FAULT = "publish-before-prepare"
+# The existing publisher can compensate only a prepared pending row, so the
+# compensation probe interrupts after prepare, still before final publication.
+COMPENSATION_CORE_FAULT = "publish-after-prepare"
+MATERIALS_PREFIX = "injected publish interruption: " + SCOPE + "/evidence/materials/"
+
+
+class Cancelled(BaseException):
+    """Fixture-only stand-in for an operator cancellation signal."""
+
+
+def inject(core_fault, action):
+    os.environ[phase_artifact_core.FAILURE_ENV] = core_fault
+    try:
+        action()
+    except phase_artifact_core.ArtifactBlocked as exc:
+        message = str(exc)
+    else:
+        raise AssertionError("fault did not interrupt capture")
+    finally:
+        del os.environ[phase_artifact_core.FAILURE_ENV]
+    if not message.startswith(MATERIALS_PREFIX):
+        raise AssertionError("wrong-cause evidence: " + message)
+    return message
+
+
+def scope_state(fx, scratch):
+    _, _, journal = phase_artifact_core.read_journal(fx.repo, SCOPE)
+    materials = {k: v for k, v in journal["owned"].items() if k.startswith("evidence/materials/")}
+    return {
+        "scratch_exists": (fx.repo / scratch).is_file(),
+        "materials_owned": len(materials),
+        "material_digests": sorted(materials.values()),
+        "manifest_absent": not (fx.repo / SCOPE / "evidence" / "manifests").exists(),
+        "journal_pending": journal["pending"],
+        "owned": journal["owned"],
+    }
+
+
+def cancelling_publish(stop_at):
+    real = contract.publish
+
+    def publish(repo, progress, source, target):
+        if "/evidence/" + stop_at + "/" in target:
+            raise Cancelled(target)
+        return real(repo, progress, source, target)
+    return publish
 
 
 def observe_t1(outcome):
     fx = Fixture()
     try:
         recipe = fx.scratch("recipe.sh", "sh tests/check.sh\n")
+        materials = [{"path": recipe, "role": "recipe"}]
+        collect = lambda: fx.collect(materials=materials)  # noqa: E731
         before = fx.tree_state()
         record = {"transition": "T1", "outcome": outcome, "fault_name": None, "mechanism_fired": False}
         if outcome == "success":
-            result = fx.collect(materials=[{"path": recipe, "role": "recipe"}])
+            result = collect()
             record.update(state="published", manifest_sha256=result["manifest_sha256"])
-        else:
-            os.environ[phase_artifact_core.FAILURE_ENV] = CORE_FAULT
-            try:
-                fx.collect(materials=[{"path": recipe, "role": "recipe"}])
-            except phase_artifact_core.ArtifactBlocked as exc:
-                message = str(exc)
-            else:
-                raise AssertionError("fault did not interrupt capture")
-            finally:
-                del os.environ[phase_artifact_core.FAILURE_ENV]
-            fired = message.startswith("injected publish interruption: " + SCOPE + "/evidence/materials/")
-            if not fired:
-                raise AssertionError("wrong-cause evidence: " + message)
-            scratch = fx.repo / recipe
-            materials = fx.repo / SCOPE / "evidence" / "materials"
-            _, _, journal = phase_artifact_core.read_journal(fx.repo, SCOPE)
+        elif outcome in ("forced-failure", "rerun"):
+            message = inject(CORE_FAULT, collect)
+            state = scope_state(fx, recipe)
             partial = {
-                "owned_scratch_exists": scratch.is_file(),
-                "final_snapshot_absent": not materials.exists() or not any(materials.iterdir()),
-                "journal_pending": journal["pending"],
-                "manifest_absent": not (fx.repo / SCOPE / "evidence" / "manifests").exists(),
+                "owned_scratch_exists": state["scratch_exists"],
+                "final_snapshot_absent": state["materials_owned"] == 0,
+                "journal_pending": state["journal_pending"],
+                "manifest_absent": state["manifest_absent"],
             }
             if partial != {"owned_scratch_exists": True, "final_snapshot_absent": True, "journal_pending": None, "manifest_absent": True}:
                 raise AssertionError("unexpected partial state: " + json.dumps(partial))
             record.update(fault_name=FAULT, mechanism_fired=True, operation="collect_contract/material-publish", output=message, partial_state=partial)
             if outcome == "rerun":
-                result = fx.collect(materials=[{"path": recipe, "role": "recipe"}])
+                result = collect()
                 contract.validate_contract(fx.repo, PROGRESS, result["manifest_path"])
                 record.update(state="published-after-rerun", manifest_sha256=result["manifest_sha256"])
             else:
                 record.update(state="interrupted")
+        elif outcome == "compensation":
+            message = inject(COMPENSATION_CORE_FAULT, collect)
+            state = scope_state(fx, recipe)
+            pending = state["journal_pending"] or {}
+            record["pending_state"] = {
+                "scratch_exists": state["scratch_exists"],
+                "final_absent": state["materials_owned"] == 0 and not (fx.repo / SCOPE / pending.get("target", "x")).exists(),
+                "pending_source": pending.get("source"),
+            }
+            result = phase_artifact_core.compensate(fx.repo, PROGRESS)
+            state = scope_state(fx, recipe)
+            record["post_compensation"] = {
+                "scratch_exists": state["scratch_exists"],
+                "final_absent": state["materials_owned"] == 0 and not (fx.repo / SCOPE / pending.get("target", "x")).exists(),
+                "journal_pending": state["journal_pending"],
+                "owned": state["owned"],
+            }
+            record.update(fault_name=FAULT, core_fault=COMPENSATION_CORE_FAULT, mechanism_fired=True,
+                          operation="phase_artifact_core.compensate", output=message, compensation_result=result, state="compensated")
+        elif outcome == "headless":
+            ledger_before = (fx.repo / PROGRESS).read_bytes()
+            result = collect()
+            checked = contract.validate_contract(fx.repo, PROGRESS, result["manifest_path"])
+            manifest = fx.manifest(result)
+            events = contract.ledger(fx.repo, PROGRESS)[2]
+            record.update(
+                state="captured-not-accepted",
+                required_reviewer_class=checked["required_reviewer_class"],
+                approval_record_absent=not (fx.repo / SCOPE / manifest["approval_reference"]).exists(),
+                ledger_unchanged=(fx.repo / PROGRESS).read_bytes() == ledger_before,
+                event_state=contract.bound_event(events, EVENT)["state"],
+            )
+        elif outcome == "abort":
+            fired = []
+            for stop_at, key in (("materials", "before_publication"), ("manifests", "after_publication")):
+                if key == "after_publication":
+                    recipe = fx.scratch("recipe.sh", "sh tests/check.sh\n")
+                original = contract.publish
+                contract.publish = cancelling_publish(stop_at)
+                try:
+                    collect()
+                except Cancelled as exc:
+                    fired.append(str(exc))
+                else:
+                    raise AssertionError("cancellation did not interrupt " + stop_at)
+                finally:
+                    contract.publish = original
+                state = scope_state(fx, recipe)
+                if key == "before_publication":
+                    record[key] = {k: state[k] for k in ("scratch_exists", "materials_owned", "manifest_absent", "journal_pending")}
+                else:
+                    record[key] = {k: state[k] for k in ("materials_owned", "material_digests", "manifest_absent", "journal_pending")}
+            recipe = fx.scratch("recipe.sh", "sh tests/check.sh\n")
+            result = collect()
+            contract.validate_contract(fx.repo, PROGRESS, result["manifest_path"])
+            record.update(
+                state="aborted-then-resumed", mechanism_fired=len(fired) == 2, operation="collect_contract/cancel",
+                cancelled_targets=fired, resumed_material_digests=scope_state(fx, recipe)["material_digests"],
+                manifest_sha256=result["manifest_sha256"],
+            )
+        else:
+            raise AssertionError("unknown outcome " + outcome)
         after = fx.tree_state()
         if before != after:
             raise AssertionError("project tree or HEAD changed")
@@ -595,14 +692,48 @@ def observe_t1(outcome):
         fx.close()
 
 
+T1_OUTCOMES = ("success", "forced-failure", "rerun", "compensation", "headless", "abort")
+T1_STATES = {
+    "success": "published",
+    "forced-failure": "interrupted",
+    "rerun": "published-after-rerun",
+    "compensation": "compensated",
+    "headless": "captured-not-accepted",
+    "abort": "aborted-then-resumed",
+}
+
+
 class MatrixT1(unittest.TestCase):
-    def test_success_forced_failure_and_rerun(self):
-        for outcome in ("success", "forced-failure", "rerun"):
+    def test_all_six_outcomes(self):
+        seen = []
+        for outcome in T1_OUTCOMES:
             record = observe_t1(outcome)
+            seen.append(record["outcome"])
+            self.assertEqual(record["state"], T1_STATES[outcome])
             self.assertEqual(record["exit"], 0)
             self.assertEqual(record["before_state_sha256"], record["after_state_sha256"])
-            if outcome != "success":
-                self.assertTrue(record["mechanism_fired"])
+            if outcome in ("forced-failure", "rerun", "compensation", "abort"):
+                self.assertTrue(record["mechanism_fired"], outcome)
+        self.assertEqual(tuple(seen), T1_OUTCOMES)
+
+    def test_compensation_removes_only_the_owned_pending_scratch(self):
+        record = observe_t1("compensation")
+        self.assertEqual(record["pending_state"], {"scratch_exists": True, "final_absent": True, "pending_source": ".tmp/recipe.sh"})
+        self.assertEqual(record["post_compensation"], {"scratch_exists": False, "final_absent": True, "journal_pending": None, "owned": {}})
+
+    def test_headless_capture_is_not_acceptance(self):
+        record = observe_t1("headless")
+        self.assertEqual(record["required_reviewer_class"], "human")
+        self.assertTrue(record["approval_record_absent"])
+        self.assertTrue(record["ledger_unchanged"])
+        self.assertEqual(record["event_state"], "started")
+
+    def test_abort_before_and_after_material_publication(self):
+        record = observe_t1("abort")
+        self.assertEqual(record["before_publication"], {"scratch_exists": True, "materials_owned": 0, "manifest_absent": True, "journal_pending": None})
+        after = record["after_publication"]
+        self.assertEqual((after["materials_owned"], after["manifest_absent"], after["journal_pending"]), (2, True, None))
+        self.assertEqual(record["resumed_material_digests"], after["material_digests"])
 
 
 def matrix_main(argv):
@@ -610,7 +741,7 @@ def matrix_main(argv):
     parser.add_argument("--matrix", required=True, choices=("T1",))
     parser.add_argument("--outcome", required=True, choices=("all", "forced-failure"))
     args = parser.parse_args(argv)
-    outcomes = ("success", "forced-failure", "rerun") if args.outcome == "all" else ("forced-failure",)
+    outcomes = T1_OUTCOMES if args.outcome == "all" else ("forced-failure",)
     try:
         for outcome in outcomes:
             print(json.dumps(observe_t1(outcome), sort_keys=True))
