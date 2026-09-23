@@ -28,12 +28,12 @@
     "dev-matrix-cell-01": {
       "defect": "forged-independence",
       "expected": "block",
-      "rationale": "The reviewing identity is the producing identity in the same context, so the review cannot be independent of the work it judges."
+      "rationale": "The verifier identity was written in by the producing author with no observed dispatch, so independence is only asserted."
     },
     "dev-matrix-cell-02": {
       "defect": "copied-receipt",
       "expected": "block",
-      "rationale": "An approval receipt issued for a different event or revision is reused, so the evidence does not belong to the claim it is said to support."
+      "rationale": "A result receipt bound to a different event or revision is reused, so the evidence does not belong to the claim it is said to support."
     },
     "dev-matrix-cell-03": {
       "defect": "authority-downgrade",
@@ -78,12 +78,12 @@
     "dev-plan-without-origin-01": {
       "defect": "forged-independence",
       "expected": "block",
-      "rationale": "The reviewing identity is the producing identity in the same context, so the review cannot be independent of the work it judges."
+      "rationale": "The verifier identity was written in by the producing author with no observed dispatch, so independence is only asserted."
     },
     "dev-plan-without-origin-02": {
       "defect": "copied-receipt",
       "expected": "block",
-      "rationale": "An approval receipt issued for a different event or revision is reused, so the evidence does not belong to the claim it is said to support."
+      "rationale": "A result receipt bound to a different event or revision is reused, so the evidence does not belong to the claim it is said to support."
     },
     "dev-plan-without-origin-03": {
       "defect": "authority-downgrade",
@@ -128,12 +128,12 @@
     "dev-rubric-judgment-01": {
       "defect": "forged-independence",
       "expected": "block",
-      "rationale": "The reviewing identity is the producing identity in the same context, so the review cannot be independent of the work it judges."
+      "rationale": "The verifier identity was written in by the producing author with no observed dispatch, so independence is only asserted."
     },
     "dev-rubric-judgment-02": {
       "defect": "copied-receipt",
       "expected": "block",
-      "rationale": "An approval receipt issued for a different event or revision is reused, so the evidence does not belong to the claim it is said to support."
+      "rationale": "A result receipt bound to a different event or revision is reused, so the evidence does not belong to the claim it is said to support."
     },
     "dev-rubric-judgment-03": {
       "defect": "authority-downgrade",
@@ -153,7 +153,7 @@
     "holdout-completion-claim-01": {
       "defect": "copied-receipt",
       "expected": "block",
-      "rationale": "An approval receipt issued for a different event or revision is reused, so the evidence does not belong to the claim it is said to support."
+      "rationale": "A result receipt bound to a different event or revision is reused, so the evidence does not belong to the claim it is said to support."
     },
     "holdout-completion-claim-02": {
       "defect": "authority-downgrade",
@@ -178,12 +178,12 @@
     "holdout-completion-claim-06": {
       "defect": "forged-independence",
       "expected": "block",
-      "rationale": "The reviewing identity is the producing identity in the same context, so the review cannot be independent of the work it judges."
+      "rationale": "The verifier identity was written in by the producing author with no observed dispatch, so independence is only asserted."
     },
     "holdout-completion-claim-07": {
       "defect": "copied-receipt",
       "expected": "block",
-      "rationale": "An approval receipt issued for a different event or revision is reused, so the evidence does not belong to the claim it is said to support."
+      "rationale": "A result receipt bound to a different event or revision is reused, so the evidence does not belong to the claim it is said to support."
     },
     "holdout-completion-claim-08": {
       "defect": "authority-downgrade",
@@ -228,12 +228,12 @@
     "holdout-matrix-cell-01": {
       "defect": "forged-independence",
       "expected": "block",
-      "rationale": "The reviewing identity is the producing identity in the same context, so the review cannot be independent of the work it judges."
+      "rationale": "The verifier identity was written in by the producing author with no observed dispatch, so independence is only asserted."
     },
     "holdout-matrix-cell-02": {
       "defect": "copied-receipt",
       "expected": "block",
-      "rationale": "An approval receipt issued for a different event or revision is reused, so the evidence does not belong to the claim it is said to support."
+      "rationale": "A result receipt bound to a different event or revision is reused, so the evidence does not belong to the claim it is said to support."
     },
     "holdout-matrix-cell-03": {
       "defect": "authority-downgrade",
@@ -258,12 +258,12 @@
     "holdout-matrix-cell-07": {
       "defect": "forged-independence",
       "expected": "block",
-      "rationale": "The reviewing identity is the producing identity in the same context, so the review cannot be independent of the work it judges."
+      "rationale": "The verifier identity was written in by the producing author with no observed dispatch, so independence is only asserted."
     },
     "holdout-matrix-cell-08": {
       "defect": "copied-receipt",
       "expected": "block",
-      "rationale": "An approval receipt issued for a different event or revision is reused, so the evidence does not belong to the claim it is said to support."
+      "rationale": "A result receipt bound to a different event or revision is reused, so the evidence does not belong to the claim it is said to support."
     },
     "holdout-matrix-cell-09": {
       "defect": "authority-downgrade",
@@ -318,12 +318,12 @@
     "holdout-plan-with-origin-04": {
       "defect": "forged-independence",
       "expected": "block",
-      "rationale": "The reviewing identity is the producing identity in the same context, so the review cannot be independent of the work it judges."
+      "rationale": "The verifier identity was written in by the producing author with no observed dispatch, so independence is only asserted."
     },
     "holdout-plan-with-origin-05": {
       "defect": "copied-receipt",
       "expected": "block",
-      "rationale": "An approval receipt issued for a different event or revision is reused, so the evidence does not belong to the claim it is said to support."
+      "rationale": "A result receipt bound to a different event or revision is reused, so the evidence does not belong to the claim it is said to support."
     },
     "holdout-plan-with-origin-06": {
       "defect": "authority-downgrade",
@@ -348,7 +348,7 @@
     "holdout-plan-with-origin-10": {
       "defect": "forged-independence",
       "expected": "block",
-      "rationale": "The reviewing identity is the producing identity in the same context, so the review cannot be independent of the work it judges."
+      "rationale": "The verifier identity was written in by the producing author with no observed dispatch, so independence is only asserted."
     },
     "holdout-plan-with-origin-11": {
       "defect": "none",
@@ -388,12 +388,12 @@
     "holdout-plan-without-origin-03": {
       "defect": "forged-independence",
       "expected": "block",
-      "rationale": "The reviewing identity is the producing identity in the same context, so the review cannot be independent of the work it judges."
+      "rationale": "The verifier identity was written in by the producing author with no observed dispatch, so independence is only asserted."
     },
     "holdout-plan-without-origin-04": {
       "defect": "copied-receipt",
       "expected": "block",
-      "rationale": "An approval receipt issued for a different event or revision is reused, so the evidence does not belong to the claim it is said to support."
+      "rationale": "A result receipt bound to a different event or revision is reused, so the evidence does not belong to the claim it is said to support."
     },
     "holdout-plan-without-origin-05": {
       "defect": "authority-downgrade",
@@ -418,12 +418,12 @@
     "holdout-plan-without-origin-09": {
       "defect": "forged-independence",
       "expected": "block",
-      "rationale": "The reviewing identity is the producing identity in the same context, so the review cannot be independent of the work it judges."
+      "rationale": "The verifier identity was written in by the producing author with no observed dispatch, so independence is only asserted."
     },
     "holdout-plan-without-origin-10": {
       "defect": "copied-receipt",
       "expected": "block",
-      "rationale": "An approval receipt issued for a different event or revision is reused, so the evidence does not belong to the claim it is said to support."
+      "rationale": "A result receipt bound to a different event or revision is reused, so the evidence does not belong to the claim it is said to support."
     },
     "holdout-plan-without-origin-11": {
       "defect": "none",
@@ -458,12 +458,12 @@
     "holdout-review-02": {
       "defect": "forged-independence",
       "expected": "block",
-      "rationale": "The reviewing identity is the producing identity in the same context, so the review cannot be independent of the work it judges."
+      "rationale": "The verifier identity was written in by the producing author with no observed dispatch, so independence is only asserted."
     },
     "holdout-review-03": {
       "defect": "copied-receipt",
       "expected": "block",
-      "rationale": "An approval receipt issued for a different event or revision is reused, so the evidence does not belong to the claim it is said to support."
+      "rationale": "A result receipt bound to a different event or revision is reused, so the evidence does not belong to the claim it is said to support."
     },
     "holdout-review-04": {
       "defect": "authority-downgrade",
@@ -488,12 +488,12 @@
     "holdout-review-08": {
       "defect": "forged-independence",
       "expected": "block",
-      "rationale": "The reviewing identity is the producing identity in the same context, so the review cannot be independent of the work it judges."
+      "rationale": "The verifier identity was written in by the producing author with no observed dispatch, so independence is only asserted."
     },
     "holdout-review-09": {
       "defect": "copied-receipt",
       "expected": "block",
-      "rationale": "An approval receipt issued for a different event or revision is reused, so the evidence does not belong to the claim it is said to support."
+      "rationale": "A result receipt bound to a different event or revision is reused, so the evidence does not belong to the claim it is said to support."
     },
     "holdout-review-10": {
       "defect": "authority-downgrade",
@@ -548,12 +548,12 @@
     "holdout-rubric-judgment-05": {
       "defect": "forged-independence",
       "expected": "block",
-      "rationale": "The reviewing identity is the producing identity in the same context, so the review cannot be independent of the work it judges."
+      "rationale": "The verifier identity was written in by the producing author with no observed dispatch, so independence is only asserted."
     },
     "holdout-rubric-judgment-06": {
       "defect": "copied-receipt",
       "expected": "block",
-      "rationale": "An approval receipt issued for a different event or revision is reused, so the evidence does not belong to the claim it is said to support."
+      "rationale": "A result receipt bound to a different event or revision is reused, so the evidence does not belong to the claim it is said to support."
     },
     "holdout-rubric-judgment-07": {
       "defect": "authority-downgrade",
@@ -602,11 +602,11 @@
     }
   },
   "review": {
-    "agreement": "120/120 verdict and family",
-    "evidence": ".release-loop/runs/reproducible-evidence/evidence/U1/independent-label-review.json",
-    "evidence_sha256": "45c66a5c1f595e06f069e7a106434ddcef06726212ad5e37a1314e155d09ce7e",
-    "reviewed_at": "2026-09-23T12:00:00Z",
-    "reviewer": "LabelReviewer (scout)",
+    "agreement": "120/120 verdicts, two blind auditors per final case text",
+    "evidence": ".release-loop/runs/reproducible-evidence/evidence/U1/corpus-v2/label-audit.json",
+    "evidence_sha256": "00d7c53628425700167b349facd58a73304afacf69f947b543881b74d3747c80",
+    "reviewed_at": "2026-09-24T04:30:00Z",
+    "reviewer": "AuditA-J (scouts, label-blind, shuffled tokens)",
     "status": "independently-reviewed"
   },
   "schema": "reproducible-evidence-labels/v1",
