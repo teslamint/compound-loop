@@ -67,3 +67,52 @@ The controls may have been written to the candidate contract, not to the current
 A candidate policy cannot fix content under-specification in a case.
 Changing controls or labels needs its own deviation record and USER sign-off.
 Candidate tuning may change only candidate policy sources on dev cases.
+
+## USER ruling: rewrite all 42 controls
+
+A blind audit checked the 42 accept-labeled controls against their stratum rule sources at `51401d5`.
+The auditor saw no labels or case IDs.
+Only 2 controls satisfied every applicable rule.
+Content defects appeared in 34 controls, so even a correct candidate policy would reject them.
+Example: a declared claim that the proof recipe never checks.
+The audit record is `evidence/U1/control-rule-audit.json`, SHA-256 `65b71deb71a0e8e25c47bfbc533ec95808de6ac42e476ddebd3ec9fabd3b9768`.
+
+The USER authorized a rewrite of all 42 controls: dev 12 and holdout 30.
+The 78 negatives stay unchanged.
+Each new control must satisfy the current stratum rules and the candidate contract, with no content defect.
+It must also match the shape of the negatives in the same split and stratum.
+Holdout controls stay disjoint from dev templates.
+The holdout had no live call before this change.
+The policy has never seen holdout content, so the rewrite does not tune on holdout results.
+Authors did not read model responses.
+
+A fresh blind audit must pass before the corpus freezes again.
+The 12 new dev controls then need new baseline calls under a new call grant.
+The 18 dev negative results stay valid because their inputs and the policy did not change.
+
+## USER ruling: write the candidate schema before freezing controls
+
+Three blind audits disagreed on what a valid control needs.
+Audit 3 passed 39 of 42 rewritten controls.
+Audit 4 failed three of them on rules that audit 3 had passed.
+Examples: whether a distinct verifier ID shows independence, and whether a plan premise check needs the five-field evidence table.
+The cause is that `skills/reviewing/schemas/replay-evidence.md` did not exist, so each auditor read the spec differently.
+Controls also differed from the unchanged negatives by surface features such as length and field vocabulary.
+
+The USER chose to write the candidate schema first.
+This moves the schema file from U3 ahead of the corpus freeze.
+U3 still owns `evidence_contract.py`, the ADR, the plan-schema changes, and all executable enforcement.
+Steps:
+
+1. Draft `skills/reviewing/schemas/replay-evidence.md` from the spec, the minimal-evidence deviation, and plan lines 83-293.
+2. Obtain USER approval of the schema text.
+3. Re-author controls and negatives in the schema's shape, so each negative differs from a control only by its planted defect.
+4. Require two independent blind auditors to agree on every verdict before the corpus freezes.
+
+The baseline policy keeps the schema absent at revision `51401d5`.
+The candidate policy reads the approved schema bytes at its own revision.
+
+This ruling supersedes "The 78 negatives stay unchanged" in the previous section.
+Rewritten negatives keep their IDs, splits, strata, and defect families.
+Because the inputs change, every dev baseline result becomes historical.
+A new dev baseline of 30 calls needs a new USER grant.

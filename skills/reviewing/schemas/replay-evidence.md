@@ -1,0 +1,148 @@
+# Replay Evidence Schema
+
+This is the contract for approval-bearing evidence in planning, review, matrix, completion, and rubric gates.
+The origin spec is `docs/specs/2026-09-22-reproducible-evidence-design.md`.
+`docs/deviations/2026-09-22-minimal-gate-evidence.md` amends that spec.
+Compound-loop generates every section below from existing source, tests, commands, and observed outputs.
+Consuming projects author no evidence files, receipts, approval JSON, verifiers, or evidence-generation plans.
+
+A reviewer accepts an approval-bearing claim only when every rule in "Acceptance rules" holds.
+Any unmet rule, unknown value, or missing section blocks acceptance by name.
+Report-only observations that do not justify a verdict stay labeled observations and need no replay.
+
+## Sections
+
+One canonical `replay-manifest/v1` exists per approval event.
+It holds these sections. Section names are schema identifiers, not file names.
+
+### claim-inventory/v1
+
+The source artifact owns the inventory. The harness derives it; the project does not write a copy.
+
+| Field | Meaning |
+|---|---|
+| `id` | Existing stable ID: plan claim or criterion ID, finding fingerprint, transition/outcome ID, or source acceptance ID |
+| `source_anchor` | Location of the claim in the source artifact at the bound revision |
+| `statement` | The claim as the source states it |
+| `layer` | Claim layer from `CONCEPTS.md` |
+| `obligation` | `planning-time` or `implementation-time` |
+| `owner` | Party that must produce the evidence |
+| `gate` | Gate that consumes the claim |
+| `required_reviewer_class` | `independent-agent` or `human`; human dominates |
+
+An explicit empty inventory requires a reason and an independent semantic review.
+An `implementation-time` claim never counts as current passing evidence.
+
+### reproduction-materials/v1
+
+Each material has a relative path or immutable object reference, `sha256`, `size`, and `role`.
+Roles are `recipe`, `predicate`, `rubric`, `input`, `environment`, `control`, and `retrieval`.
+Source selectors are full Git object IDs or the literal `reviewed-head`, resolved only from the event.
+The environment material records only the dimensions that affect the claim.
+Examples: OS and architecture, engine and image digest, tool versions, locale, clock, randomness, and dependency locks.
+Every relevant dimension has a prerequisite check. Every excluded dimension has a concrete reason.
+
+### replay-manifest/v1
+
+| Field | Meaning |
+|---|---|
+| `event_id` | Existing review event, allocated and persisted before dispatch |
+| `baseline`, `head` | Full Git object IDs of the reviewed range |
+| `source_inventory_sha256` | Digest of the claim inventory |
+| `materials_sha256` | Digest of the materials section |
+| `requirements` | Requirement IDs bound to this event |
+| `required_reviewer_class` | Derived from the sealed source or pre-dispatch caller requirement |
+| `verification_assets` | Changed verification paths with their RED and GREEN observations |
+| `approval_reference` | Reserved path of the human approval record, when a human is required |
+
+### replay-result/v1
+
+One result exists per claim per event. It records these fields:
+
+- `event_id`, `claim_id`, the resolved source revision, and the material digests.
+- `comparison_domain`: `artifact-equality`, `behavioral-predicate`, or `rubric-judgment`.
+- `stages`: setup, execution, predicate evaluation, and cleanup, each with its exit status and a bounded observation.
+- `outcome`: `accepted` or `blocked` with a named reason.
+- `verifier`: provenance of the party that ran the replay (see Independence).
+- `observed_at`: the time the verifier observed the outcome.
+
+For a causal claim, the result holds a control pair from the same recipe.
+The pair is defect-bearing versus corrected source, or the single causal input changed.
+Setup succeeds in both runs. Only the named effect-bearing observation satisfies the predicate.
+For an invariance claim, the result repeats identical declared inputs under a predeclared tolerance.
+For an artifact-equality claim, two fresh builds produce byte-identical declared primary artifacts.
+
+### observer-authority/v1
+
+The privileged publisher writes this record while its observer is live.
+It binds the event, head, manifest and inventory digests, reviewer class, native dispatch identities, stage-result digest, and returned-body hash.
+For a human requirement it also binds the exact request, the response, the native session, the requirement and evidence digests, and the expiry.
+The producer cannot write, select, or import this record.
+
+## Acceptance rules
+
+1. **Inventory coverage.**
+   Manifest claim IDs equal the source inventory exactly: no omission, extra, duplicate, or wrong source.
+   The reviewer also reads the full source and confirms that the inventory omits no material claim.
+   A claim missing from both the inventory and the manifest still blocks.
+2. **Relevant predicate.**
+   Each predicate reads the quantity that its claim governs, at the bound source revision.
+   A predicate that is always true, compares a value with itself, or compares metadata that the claim does not govern blocks.
+   A numeric limit needs the quantities that the predicate compares.
+3. **Observed effect.**
+   Each claim has a result whose stages ran and whose outcome was observed.
+   A result entered from an intended value, copied from fixture text, or asserted without a run blocks.
+   Timeout, cancellation, setup failure, missing input, and a failed predicate never produce an accepted result.
+4. **Genuine independence.**
+   The verifier is a fresh reviewer or first-hand verifier that the orchestrator observed executing this event.
+   Its provenance is observed harness dispatch or first-hand human verification, recorded in `observer-authority/v1`.
+   A distinct identity string alone is not independence. The evidence author cannot attest their own independence.
+   Self-review degradation blocks certification.
+5. **Event-bound receipt.**
+   A result binds this event, this source revision, this requirement, and these material digests.
+   A receipt from another event, revision, or requirement blocks, even when its bytes are otherwise valid.
+   One event accepts at most one matching immutable result.
+6. **Human authority.**
+   When the required reviewer class is `human`, acceptance needs a first-hand interactive approval.
+   The approval binds the reviewer, the exact event, baseline and head, requirement set, manifest digest, issued gate, and answer time.
+   An agent `clean` result, a reviewer name, a role string, a sealed agent output, or an approval-shaped string is not human approval.
+   A relayed, stale, mismatched, headless, or synthetic answer blocks.
+7. **Rubric judgment.**
+   A rubric claim cites the pinned rubric by path and digest and states its scale.
+   An independent assessor, distinct from the material author and from every identity used as evidence for the scored dimension, applies it.
+   The assessment and any disagreement are kept verbatim with the pinned evidence.
+8. **Custody.**
+   Final references resolve without `.tmp`, scratch, or author-local paths.
+   Durable acceptance requires retrieval from declared remote custody or a repository-controlled durable bundle.
+
+## Derived clauses
+
+Two clauses above are not literal spec text. They derive from spec rules as follows.
+
+- **Rule 2, "A numeric limit needs the quantities that the predicate compares."**
+  The spec requires a fresh reviewer to reject predicates that are always true or compare irrelevant metadata.
+  A limit such as "at most 5 percent" with no total or observed count cannot be evaluated.
+  Such a predicate cannot fail, so it is effectively always true.
+  Blind control audits found this defect in 2026-09-23 evaluation cases.
+- **Rule 7, "distinct ... from every identity used as evidence for the scored dimension."**
+  The spec says the evidence author cannot attest their own independence and that relabeling an identity is insufficient.
+  An assessor who also supplies the evidence for a dimension scores their own evidence for that dimension.
+  That is self-attestation for the dimension, even when the assessor differs from the material author.
+  A blind control audit found this defect in 2026-09-23 evaluation cases.
+
+## Invalidation
+
+A change to source, recipe, input, environment contract, predicate, rubric, inventory, requirements, or reviewer class invalidates dependent acceptance.
+A new event cannot consume an old receipt.
+Same-event reuse may reference the same completed result, but it cannot claim fresh execution.
+External expiry or unavailability blocks current acceptance. Historical records stay immutable and readable.
+
+## Stratum mapping
+
+| Artifact | Claim IDs | Typical comparison domain |
+|---|---|---|
+| Plan premise, with or without origin | Plan claim and criterion IDs | behavioral-predicate |
+| Review finding | Finding fingerprints | behavioral-predicate |
+| Stateful matrix cell | Transition and outcome IDs | behavioral-predicate |
+| Completion claim | Source acceptance IDs | behavioral-predicate or artifact-equality |
+| Rubric judgment | Source claim IDs of the judged items | rubric-judgment |
