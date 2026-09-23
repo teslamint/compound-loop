@@ -436,6 +436,28 @@ class RunTests(PrepareScriptFixture):
         )
         self.assertIn(b"prior attempts source missing", completed.stderr)
 
+    def test_prior_attempts_directory_counts_only_response_records(self):
+        corpus_path, labels_path, repo, revision, policy_dir = self.prepare()
+        evidence = self.tmp / "evidence-dir"
+        evidence.mkdir()
+        (evidence / "baseline-attempt-1.json").write_text(
+            json.dumps({"schema": semantic_eval.RESPONSE_SCHEMA, "case_id": "dev-review-04", "status": "error"}),
+            encoding="utf-8",
+        )
+        (evidence / "independent-label-review.json").write_text(
+            json.dumps({"schema": "independent-label-review/v1", "cases": {}}), encoding="utf-8"
+        )
+        base = [
+            "run", "--split", "dev", "--policy", str(policy_dir),
+            "--output", str(self.tmp / "responses-dir"), "--dry-run", "--repo", str(repo),
+            "--corpus", str(corpus_path), "--prior-attempts", str(evidence),
+        ]
+        completed = self.run_harness(base + ["--case", "dev-review-04", "--max-calls", "2"], expect=0)
+        self.assertIn(b"attempts=2/2", completed.stdout)
+        (evidence / "broken.json").write_text("{not json", encoding="utf-8")
+        completed = self.run_harness(base + ["--case", "dev-review-05", "--max-calls", "9"], expect=1)
+        self.assertIn(b"prior attempts source unreadable", completed.stderr)
+
     def test_run_refuses_policy_that_no_longer_regenerates(self):
         corpus_path, labels_path, repo, revision, policy_dir = self.prepare()
         tampered = policy_dir / "review.json"

@@ -711,12 +711,20 @@ def run_cases(
     for source in prior_attempt_sources or []:
         source_path = Path(source)
         if source_path.is_dir():
-            external_attempts += sum(1 for _ in source_path.glob("*.json"))
+            candidates = sorted(source_path.glob("*.json"))
         elif source_path.is_file():
-            external_attempts += 1
+            candidates = [source_path]
         else:
             print("FAIL: [semantic-eval] prior attempts source missing: %s" % source_path, file=sys.stderr)
             return 1
+        for candidate in candidates:
+            try:
+                record = json.loads(candidate.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                print("FAIL: [semantic-eval] prior attempts source unreadable: %s (%s)" % (candidate, exc), file=sys.stderr)
+                return 1
+            if isinstance(record, dict) and record.get("schema") == RESPONSE_SCHEMA:
+                external_attempts += 1
     if not dry_run or max_calls is not None:
         repeated = [c["id"] for c in cases if c["id"] in prior_attempts]
         if repeated:
