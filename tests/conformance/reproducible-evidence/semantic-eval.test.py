@@ -773,6 +773,18 @@ class GraderTests(PrepareScriptFixture):
                 record.update(mutate)
             self.write_json(responses / ("%s.json" % case["id"]), record)
 
+    def test_split_grade_ignores_other_split_but_still_requires_its_own(self):
+        corpus, labels_doc, corpus_path, labels_path, responses = self.grade_fixture()
+        dev_only = {"cases": [c for c in corpus["cases"] if c["split"] == "dev"]}
+        self.write_response(responses, dev_only, labels_doc)
+        base = ["grade", "--responses", str(responses), "--corpus", str(corpus_path), "--labels", str(labels_path)]
+        completed = self.run_harness(base + ["--split", "dev"], expect=0)
+        self.assertNotIn(b"split=holdout", completed.stdout)
+        self.run_harness(base, expect=1)
+        (responses / ("%s.json" % dev_only["cases"][0]["id"])).unlink()
+        completed = self.run_harness(base + ["--split", "dev"], expect=1)
+        self.assertIn(b"1 missing responses", completed.stderr)
+
     def test_correct_responses_pass(self):
         corpus, labels_doc, corpus_path, labels_path, responses = self.grade_fixture()
         self.write_response(responses, corpus, labels_doc)

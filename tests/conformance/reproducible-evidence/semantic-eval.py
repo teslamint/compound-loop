@@ -806,7 +806,7 @@ def wilson_interval(successes: int, total: int, z: float = 1.959963984540054):
     return p, max(0.0, (center - half) / denominator), min(1.0, (center + half) / denominator)
 
 
-def run_grade(responses_dir: Path, corpus_path: Path, labels_path: Path) -> int:
+def run_grade(responses_dir: Path, corpus_path: Path, labels_path: Path, only_split=None) -> int:
     corpus = load_json(corpus_path)
     labels_doc = load_json(labels_path)
     labels = labels_doc.get("labels", {})
@@ -820,7 +820,7 @@ def run_grade(responses_dir: Path, corpus_path: Path, labels_path: Path) -> int:
     for case in corpus.get("cases", []):
         case_id = case.get("id")
         split = case.get("split")
-        if split not in SPLITS:
+        if split not in SPLITS or (only_split is not None and split != only_split):
             continue
         bucket = stats.setdefault(
             split,
@@ -955,6 +955,7 @@ def build_parser() -> argparse.ArgumentParser:
     grade.add_argument("--responses", required=True)
     grade.add_argument("--corpus", default=str(SCRIPT_DIR / "corpus.json"))
     grade.add_argument("--labels", default=str(SCRIPT_DIR / "labels.json"))
+    grade.add_argument("--split", choices=("dev", "holdout"), help="grade only this split")
 
     return parser
 
@@ -982,7 +983,7 @@ def main(argv=None) -> int:
                 prior_attempt_sources=args.prior_attempt_sources,
             )
         if args.command == "grade":
-            return run_grade(Path(args.responses).resolve(), Path(args.corpus), Path(args.labels))
+            return run_grade(Path(args.responses).resolve(), Path(args.corpus), Path(args.labels), args.split)
     except ContractError as exc:
         print("FAIL: [semantic-eval] %s" % exc, file=sys.stderr)
         return 1
