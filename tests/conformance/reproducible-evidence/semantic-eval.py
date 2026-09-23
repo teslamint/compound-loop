@@ -767,6 +767,11 @@ def run_cases(
                 return 1
             if isinstance(record, dict) and record.get("schema") == RESPONSE_SCHEMA:
                 external_attempts += 1
+            elif not source_path.is_dir():
+                # A named file that is not a response would silently count 0
+                # and raise the effective cap; only a directory scan may skip.
+                print("FAIL: [semantic-eval] prior attempts file is not a response record: %s" % candidate, file=sys.stderr)
+                return 1
     if not dry_run or max_calls is not None:
         repeated = [c["id"] for c in cases if c["id"] in prior_attempts]
         if repeated:

@@ -461,6 +461,11 @@ class RunTests(PrepareScriptFixture):
         (evidence / "broken.json").write_text("{not json", encoding="utf-8")
         completed = self.run_harness(base + ["--case", "dev-review-05", "--max-calls", "9"], expect=1)
         self.assertIn(b"prior attempts source unreadable", completed.stderr)
+        completed = self.run_harness(
+            base[:-2] + ["--prior-attempts", str(evidence / "independent-label-review.json"), "--case", "dev-review-05", "--max-calls", "9"],
+            expect=1,
+        )
+        self.assertIn(b"prior attempts file is not a response record", completed.stderr)
 
     def install_responding_shim(self, echo="token"):
         """Replace the refusing shim with one that emits OMP 18.2.x JSON events."""
