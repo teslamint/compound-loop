@@ -78,6 +78,7 @@ RAISE_CONFIG_MSG = (
 )
 
 RETRY_OVERLAY = SCRIPT_DIR / "omp-no-retry.yml"
+RETRY_OVERLAY_CANONICAL = "tests/conformance/reproducible-evidence/omp-no-retry.yml"
 
 OMP_ARGV_PREFIX = (
     "omp",
@@ -567,7 +568,8 @@ def run_case(case, policy_dir: Path, output_dir: Path, repo: Path, dry_run: bool
     prompt_text = policy_text_for(policy, compose_instruction(policy, load_json(SCRIPT_DIR / "decision-schema.json")))
 
     argv = list(OMP_ARGV_PREFIX) + [prompt_text, case["input"]]
-    request_sha256 = sha256_bytes("\0".join(argv).encode("utf-8"))
+    canonical_argv = [RETRY_OVERLAY_CANONICAL if arg == str(RETRY_OVERLAY) else arg for arg in argv]
+    request_sha256 = sha256_bytes("\0".join(canonical_argv).encode("utf-8"))
     record = {
         "schema": RESPONSE_SCHEMA,
         "case_id": case_id,
@@ -666,7 +668,16 @@ def run_case(case, policy_dir: Path, output_dir: Path, repo: Path, dry_run: bool
     return record
 
 
-def run_cases(split: str, policy_dir: Path, output_dir: Path, repo: Path, dry_run: bool, corpus_path: Path) -> int:
+def run_cases(
+    split: str,
+    policy_dir: Path,
+    output_dir: Path,
+    repo: Path,
+    dry_run: bool,
+    corpus_path: Path,
+    case_ids=None,
+    max_calls=None,
+) -> int:
     try:
         verify_policy_regenerates(repo, policy_dir)
     except ContractError as exc:
@@ -681,13 +692,42 @@ def run_cases(split: str, policy_dir: Path, output_dir: Path, repo: Path, dry_ru
     if not cases:
         print("FAIL: [semantic-eval] no cases for split %s" % split, file=sys.stderr)
         return 1
+    if case_ids:
+        by_id = {c.get("id"): c for c in cases}
+        unknown = [case_id for case_id in case_ids if case_id not in by_id]
+        if unknown:
+            print("FAIL: [semantic-eval] case ids not in split %s: %s" % (split, ", ".join(unknown)), file=sys.stderr)
+            return 1
+        cases = [by_id[case_id] for case_id in dict.fromkeys(case_ids)]
+
+    # Every prior response file is a spent attempt, whatever its status: provider
+    # errors and retries consumed the grant just as decisions did.
+    prior_attempts = sorted(p.stem for p in output_dir.glob("*.json")) if output_dir.is_dir() else []
+    if not dry_run or max_calls is not None:
+        repeated = [c["id"] for c in cases if c["id"] in prior_attempts]
+        if repeated:
+            print(
+                "FAIL: [semantic-eval] case already has an attempt in %s: %s" % (output_dir, ", ".join(repeated)),
+                file=sys.stderr,
+            )
+            return 1
+    if max_calls is not None and len(prior_attempts) + len(cases) > max_calls:
+        print(
+            "FAIL: [semantic-eval] prior attempts %d + requested %d exceeds --max-calls %d"
+            % (len(prior_attempts), len(cases), max_calls),
+            file=sys.stderr,
+        )
+        return 1
+
     output_dir.mkdir(parents=True, exist_ok=True)
     with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_CONCURRENCY) as pool:
         futures = [pool.submit(run_case, case, policy_dir, output_dir, repo, dry_run) for case in cases]
         for future in concurrent.futures.as_completed(futures):
             future.result()
     mode = "dry-run" if dry_run else "run"
-    print("PASS: [semantic-eval] %s split=%s cases=%d" % (mode, split, len(cases)))
+    attempts = len(prior_attempts) + len(cases)
+    budget = "attempts=%d/%d" % (attempts, max_calls) if max_calls is not None else "attempts=%d" % attempts
+    print("PASS: [semantic-eval] %s split=%s cases=%d %s" % (mode, split, len(cases), budget))
     return 0
 
 
@@ -833,6 +873,12 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--dry-run", action="store_true")
     run.add_argument("--repo", default=".")
     run.add_argument("--corpus", default=str(SCRIPT_DIR / "corpus.json"))
+    run.add_argument("--case", action="append", dest="case_ids", help="run only this case id (repeatable)")
+    run.add_argument(
+        "--max-calls",
+        type=int,
+        help="refuse before any call when prior attempt files plus requested cases would exceed this grant",
+    )
 
     grade = sub.add_parser("grade", help="join responses with labels and threshold")
     grade.add_argument("--responses", required=True)
@@ -860,6 +906,8 @@ def main(argv=None) -> int:
                 Path(args.repo).resolve(),
                 args.dry_run,
                 Path(args.corpus),
+                case_ids=args.case_ids,
+                max_calls=args.max_calls,
             )
         if args.command == "grade":
             return run_grade(Path(args.responses).resolve(), Path(args.corpus), Path(args.labels))

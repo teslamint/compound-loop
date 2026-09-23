@@ -340,6 +340,73 @@ class RunTests(PrepareScriptFixture):
         self.assertIn("enabled: false", overlay_text)
         self.assertIn("modelFallback: false", overlay_text)
         self.assertEqual(record["retry_overlay_sha256"], semantic_eval.sha256_bytes(overlay_text.encode("utf-8")))
+        canonical = list(record["argv"])
+        canonical[canonical.index("--config") + 1] = "tests/conformance/reproducible-evidence/omp-no-retry.yml"
+        self.assertEqual(record["request_sha256"], semantic_eval.sha256_bytes("\0".join(canonical).encode("utf-8")))
+        self.assertNotIn(str(overlay), "\0".join(canonical), "request digest must not embed the checkout path")
+
+    def test_case_selection_runs_only_named_cases(self):
+        corpus_path, labels_path, repo, revision, policy_dir = self.prepare()
+        output = self.tmp / "responses-selected"
+        completed = self.run_harness(
+            [
+                "run", "--split", "dev", "--policy", str(policy_dir),
+                "--output", str(output), "--dry-run", "--repo", str(repo),
+                "--corpus", str(corpus_path),
+                "--case", "dev-completion-claim-01", "--case", "dev-review-04",
+            ],
+            expect=0,
+        )
+        self.assertIn(b"cases=2", completed.stdout)
+        self.assertEqual(sorted(p.name for p in output.iterdir()), ["dev-completion-claim-01.json", "dev-review-04.json"])
+        completed = self.run_harness(
+            [
+                "run", "--split", "dev", "--policy", str(policy_dir),
+                "--output", str(output), "--dry-run", "--repo", str(repo),
+                "--corpus", str(corpus_path), "--case", "holdout-review-01",
+            ],
+            expect=1,
+        )
+        self.assertIn(b"not in split dev", completed.stderr)
+
+    def test_max_calls_counts_prior_attempts_and_refuses_before_any_call(self):
+        corpus_path, labels_path, repo, revision, policy_dir = self.prepare()
+        output = self.tmp / "responses-capped"
+        output.mkdir()
+        (output / "dev-completion-claim-01.json").write_text(
+            json.dumps({"schema": semantic_eval.RESPONSE_SCHEMA, "case_id": "dev-completion-claim-01", "status": "error"}),
+            encoding="utf-8",
+        )
+        completed = self.run_harness(
+            [
+                "run", "--split", "dev", "--policy", str(policy_dir),
+                "--output", str(output), "--dry-run", "--repo", str(repo),
+                "--corpus", str(corpus_path), "--case", "dev-review-04", "--case", "dev-review-05",
+                "--max-calls", "2",
+            ],
+            expect=1,
+        )
+        self.assertIn(b"prior attempts 1 + requested 2 exceeds --max-calls 2", completed.stderr)
+        self.assertEqual(sorted(p.name for p in output.iterdir()), ["dev-completion-claim-01.json"])
+        completed = self.run_harness(
+            [
+                "run", "--split", "dev", "--policy", str(policy_dir),
+                "--output", str(output), "--dry-run", "--repo", str(repo),
+                "--corpus", str(corpus_path), "--case", "dev-review-04", "--max-calls", "2",
+            ],
+            expect=0,
+        )
+        self.assertIn(b"attempts=2/2", completed.stdout)
+        self.assertEqual(len(list(output.iterdir())), 2)
+        completed = self.run_harness(
+            [
+                "run", "--split", "dev", "--policy", str(policy_dir),
+                "--output", str(output), "--dry-run", "--repo", str(repo),
+                "--corpus", str(corpus_path), "--case", "dev-review-04", "--max-calls", "2",
+            ],
+            expect=1,
+        )
+        self.assertIn(b"already has an attempt", completed.stderr)
 
     def test_run_refuses_policy_that_no_longer_regenerates(self):
         corpus_path, labels_path, repo, revision, policy_dir = self.prepare()
