@@ -170,7 +170,11 @@ def build_stratum_policy(repo: Path, revision: str, kind: str, stratum: str, pat
                 raise ContractError("candidate policy requires source %s at %s" % (path, revision))
             sources.append({"path": path, "absent": True})
         else:
-            sources.append({"path": path, "sha256": sha256_bytes(raw), "bytes_utf8": len(raw)})
+            # Plan: the policy carries the exact UTF-8 source bytes, not only
+            # their digests; the model judges against this text.
+            sources.append(
+                {"path": path, "sha256": sha256_bytes(raw), "bytes_utf8": len(raw), "text": raw.decode("utf-8")}
+            )
     return {
         "schema": POLICY_SCHEMA,
         "kind": kind,

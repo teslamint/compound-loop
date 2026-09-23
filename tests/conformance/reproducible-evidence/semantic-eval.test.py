@@ -298,6 +298,24 @@ class BuildPolicyTests(HarnessTestCase):
         self.assertEqual(policy["schema"], "evidence-policy/v1")
         self.assertEqual(policy["kind"], "baseline")
 
+    def test_policy_carries_exact_source_text_for_the_model(self):
+        repo, revision = self.make_disposable_repo()
+        body = "# Reviewing\n\nBlock a finding whose evidence was asserted, not observed. \u2014 rule\n"
+        target = repo / "skills" / "reviewing" / "SKILL.md"
+        target.parent.mkdir(parents=True)
+        target.write_text(body, encoding="utf-8")
+        subprocess.run(["git", "-C", str(repo), "add", "skills"], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "reviewing source"], check=True)
+        revision = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "HEAD"], stdout=subprocess.PIPE, check=True
+        ).stdout.decode().strip()
+        output = self.tmp / "policy-text"
+        self.build_policy_into(repo, revision, output)
+        policy = json.loads((output / "review.json").read_text(encoding="utf-8"))
+        entry = {e["path"]: e for e in policy["sources"]}["skills/reviewing/SKILL.md"]
+        self.assertEqual(entry["text"], body)
+        self.assertEqual(entry["sha256"], sha256_text(body))
+
     def test_candidate_requires_every_source_to_exist(self):
         repo, revision = self.make_disposable_repo()
         output = self.tmp / "policy-candidate"
