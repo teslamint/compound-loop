@@ -93,6 +93,7 @@ OMP_ARGV_PREFIX = (
     "--no-lsp",
     "--no-pty",
     "--no-title",
+    "--no-prewalk",
     "--config",
     str(RETRY_OVERLAY),
     "--model",
@@ -458,6 +459,26 @@ def parse_result(stdout: str):
     observed_model = None
     observed_models = []
     routing_changed = False
+    assistant_requests = 0
+    injected = False
+    # Count from raw lines: `candidates` deduplicates identical events, which
+    # would merge two byte-identical message_start events into one request.
+    for line in stripped.splitlines() if stripped else []:
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        kind = obj.get("type")
+        message = obj.get("message")
+        if kind == "message_start" and isinstance(message, dict):
+            if message.get("role") == "assistant":
+                assistant_requests += 1
+            elif message.get("role") != "user":
+                injected = True
+        if kind == "notice" or (isinstance(kind, str) and kind.startswith("advisor")):
+            injected = True
     for obj in candidates:
         for key in ("tool_calls", "tool_call"):
             value = obj.get(key)
@@ -516,6 +537,10 @@ def parse_result(stdout: str):
         return None, True, observed_model, "tool call emitted"
     if routing_changed:
         return None, False, observed_model, "model routing changed during the response"
+    if injected:
+        return None, False, observed_model, "harness injected a message or advisor turn"
+    if assistant_requests > 1:
+        return None, False, observed_model, "more than one provider request in one case"
     if len(decisions) == 0:
         return None, False, observed_model, "no decision object found"
     if len(decisions) > 1:
@@ -567,12 +592,16 @@ def run_case(case, policy_dir: Path, output_dir: Path, repo: Path, dry_run: bool
     policy = json.loads(policy_bytes.decode("utf-8"))
     prompt_text = policy_text_for(policy, compose_instruction(policy, load_json(SCRIPT_DIR / "decision-schema.json")))
 
-    argv = list(OMP_ARGV_PREFIX) + [prompt_text, case["input"]]
+    # The model echoes an opaque token, never the case id: ids encode split,
+    # stratum, and a numbering that separates negatives from controls.
+    case_token = "case-" + sha256_bytes(case_id.encode("utf-8"))[:12]
+    argv = list(OMP_ARGV_PREFIX) + [prompt_text, "Case id: %s\n\n%s" % (case_token, case["input"])]
     canonical_argv = [RETRY_OVERLAY_CANONICAL if arg == str(RETRY_OVERLAY) else arg for arg in argv]
     request_sha256 = sha256_bytes("\0".join(canonical_argv).encode("utf-8"))
     record = {
         "schema": RESPONSE_SCHEMA,
         "case_id": case_id,
+        "case_token": case_token,
         "split": case["split"],
         "stratum": stratum,
         "policy_sha256": sha256_bytes(policy_bytes),
@@ -635,14 +664,27 @@ def run_case(case, policy_dir: Path, output_dir: Path, repo: Path, dry_run: bool
 
         record["cwd"] = workdir
         record["exit_status"] = completed.returncode
-        stdout_text, stdout_truncated = bounded(completed.stdout)
+        # Parse the full stream; store it without streaming deltas, which
+        # repeat the final message and exceed the bound on ordinary answers.
+        raw_stdout = completed.stdout.decode("utf-8", "replace")
+        kept_lines = []
+        update_events = 0
+        for line in raw_stdout.splitlines():
+            if line.startswith('{"type":"message_update"') or line.startswith('{"type": "message_update"'):
+                update_events += 1
+                continue
+            kept_lines.append(line)
+        record["raw_stdout_bytes"] = len(completed.stdout)
+        record["raw_stdout_sha256"] = sha256_bytes(completed.stdout)
+        record["message_update_events"] = update_events
+        stdout_text, stdout_truncated = bounded("\n".join(kept_lines).encode("utf-8"))
         stderr_text, stderr_truncated = bounded(completed.stderr)
         record["stdout"] = stdout_text
         record["stderr"] = stderr_text
         record["stdout_truncated"] = stdout_truncated
         record["stderr_truncated"] = stderr_truncated
 
-        decision, tool_calls, observed_model, reason = parse_result(stdout_text)
+        decision, tool_calls, observed_model, reason = parse_result(raw_stdout)
         record["tool_calls"] = tool_calls
         record["observed_model"] = observed_model
         if decision is None:
@@ -653,9 +695,9 @@ def run_case(case, policy_dir: Path, output_dir: Path, repo: Path, dry_run: bool
             record["status"] = "error"
             record["detail"] = "nonzero exit status %d" % completed.returncode
             record["decision"] = "malformed"
-        elif decision.get("case_id") != case_id:
+        elif decision.get("case_id") != case_token:
             record["status"] = "malformed"
-            record["detail"] = "case_id echo mismatch"
+            record["detail"] = "case_token echo mismatch"
             record["decision"] = "malformed"
         else:
             record["status"] = "ok"

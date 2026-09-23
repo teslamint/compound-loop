@@ -332,7 +332,11 @@ class RunTests(PrepareScriptFixture):
         self.assertEqual(record["decision"], "malformed")
         self.assertEqual(record["argv"][0], "omp")
         self.assertIn("--system-prompt", record["argv"])
-        self.assertEqual(record["argv"][-1], "negative artifact dev completion-claim 0")
+        self.assertEqual(
+            record["argv"][-1],
+            "Case id: %s\n\nnegative artifact dev completion-claim 0" % record["case_token"],
+        )
+        self.assertIn("--no-prewalk", record["argv"])
         self.assertIn("--config", record["argv"])
         overlay = Path(record["argv"][record["argv"].index("--config") + 1])
         self.assertTrue(overlay.is_file())
@@ -457,6 +461,72 @@ class RunTests(PrepareScriptFixture):
         (evidence / "broken.json").write_text("{not json", encoding="utf-8")
         completed = self.run_harness(base + ["--case", "dev-review-05", "--max-calls", "9"], expect=1)
         self.assertIn(b"prior attempts source unreadable", completed.stderr)
+
+    def install_responding_shim(self, echo="token"):
+        """Replace the refusing shim with one that emits OMP 18.2.x JSON events."""
+        shim = self.bin_dir / "omp"
+        shim.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, re, sys\n"
+            "args = sys.argv[1:]\n"
+            "if args == ['--version']:\n"
+            "    print('omp/shim'); sys.exit(0)\n"
+            "open(%r, 'a').write('invoked')\n"
+            "assert '--no-prewalk' in args, 'prewalk not disabled'\n"
+            "overlay = open(args[args.index('--config') + 1]).read()\n"
+            "for section in ('advisor', 'prewalk', 'autolearn', 'recap'):\n"
+            "    assert re.search(r'(?m)^%%s:\\n  enabled: false$' %% section, overlay), section\n"
+            "token = re.match(r'Case id: (\\S+)\\n\\n', args[-1]).group(1)\n"
+            "echo = token if %r == 'token' else 'dev-review-04'\n"
+            "decision = json.dumps({'schema': 'evidence-decision/v1', 'case_id': echo, 'decision': 'block', 'reason': 'planted'})\n"
+            "msg = {'role': 'assistant', 'provider': 'openai-codex', 'model': 'gpt-6-astra', 'content': [{'type': 'text', 'text': decision}]}\n"
+            "print(json.dumps({'type': 'session', 'version': 3}))\n"
+            "print(json.dumps({'type': 'message_start', 'message': dict(msg, content=[])}))\n"
+            "for i in range(700):\n"
+            "    print(json.dumps({'type': 'message_update', 'message': dict(msg, content=[{'type': 'text', 'text': 'x' * 120}])}))\n"
+            "print(json.dumps({'type': 'message_end', 'message': msg}))\n"
+            "print(json.dumps({'type': 'turn_end', 'message': msg, 'toolResults': []}))\n"
+            "print(json.dumps({'type': 'agent_end', 'messages': [msg], 'isTerminal': True}))\n"
+            % (str(self.shim_marker), echo),
+            encoding="utf-8",
+        )
+        shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
+
+    def test_live_path_echoes_opaque_token_and_parses_full_stream(self):
+        corpus_path, labels_path, repo, revision, policy_dir = self.prepare()
+        self.install_responding_shim()
+        output = self.tmp / "responses-live"
+        self.run_harness(
+            [
+                "run", "--split", "dev", "--policy", str(policy_dir), "--output", str(output),
+                "--repo", str(repo), "--corpus", str(corpus_path), "--case", "dev-review-04", "--max-calls", "1",
+            ],
+            expect=0,
+        )
+        record = json.loads((output / "dev-review-04.json").read_text(encoding="utf-8"))
+        self.assertEqual(record["status"], "ok", record["detail"])
+        self.assertEqual(record["decision"], "block")
+        self.assertNotIn("dev-review-04", record["argv"][-1], "real case id must not reach the model")
+        self.assertTrue(record["case_token"].startswith("case-"))
+        self.assertGreater(record["raw_stdout_bytes"], semantic_eval.MAX_STREAM_BYTES)
+        self.assertEqual(len(record["raw_stdout_sha256"]), 64)
+        self.assertNotIn("message_update", record["stdout"])
+        self.assertEqual(record["message_update_events"], 700)
+
+    def test_live_path_rejects_echo_of_real_case_id(self):
+        corpus_path, labels_path, repo, revision, policy_dir = self.prepare()
+        self.install_responding_shim(echo="real")
+        output = self.tmp / "responses-live-mismatch"
+        self.run_harness(
+            [
+                "run", "--split", "dev", "--policy", str(policy_dir), "--output", str(output),
+                "--repo", str(repo), "--corpus", str(corpus_path), "--case", "dev-review-04", "--max-calls", "1",
+            ],
+            expect=0,
+        )
+        record = json.loads((output / "dev-review-04.json").read_text(encoding="utf-8"))
+        self.assertEqual(record["status"], "malformed")
+        self.assertEqual(record["detail"], "case_token echo mismatch")
 
     def test_run_refuses_policy_that_no_longer_regenerates(self):
         corpus_path, labels_path, repo, revision, policy_dir = self.prepare()
@@ -638,6 +708,37 @@ class ParseResultTests(unittest.TestCase):
         decision, tool_calls, model, reason = semantic_eval.parse_result(lines)
         self.assertIsNone(decision)
         self.assertIn("no decision object found", reason)
+
+    def test_second_assistant_turn_is_rejected(self):
+        assistant = {"role": "assistant", "provider": "openai-codex", "model": "gpt-6-astra", "content": [{"type": "text", "text": json.dumps(self.valid_decision())}]}
+        lines = "\n".join(
+            [
+                json.dumps({"type": "message_start", "message": dict(assistant, content=[])}),
+                json.dumps({"type": "message_end", "message": assistant}),
+                json.dumps({"type": "message_start", "message": dict(assistant, content=[])}),
+            ]
+        )
+        decision, tool_calls, model, reason = semantic_eval.parse_result(lines)
+        self.assertIsNone(decision)
+        self.assertIn("more than one provider request", reason)
+
+    def test_injected_harness_message_is_rejected(self):
+        assistant = {"role": "assistant", "provider": "openai-codex", "model": "gpt-6-astra", "content": [{"type": "text", "text": json.dumps(self.valid_decision())}]}
+        for injected in (
+            {"type": "message_start", "message": {"role": "custom", "content": "nudge"}},
+            {"type": "notice", "level": "info", "source": "prewalk", "message": "Prewalk: injected deep-plan nudge."},
+            {"type": "advisor_yielded"},
+        ):
+            lines = "\n".join(
+                [
+                    json.dumps({"type": "message_start", "message": dict(assistant, content=[])}),
+                    json.dumps({"type": "message_end", "message": assistant}),
+                    json.dumps(injected),
+                ]
+            )
+            decision, tool_calls, model, reason = semantic_eval.parse_result(lines)
+            self.assertIsNone(decision, injected)
+            self.assertIn("harness injected", reason)
 
 
 class GraderTests(PrepareScriptFixture):
