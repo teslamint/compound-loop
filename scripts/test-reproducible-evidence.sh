@@ -4,7 +4,7 @@
 # Usage: bash scripts/test-reproducible-evidence.sh <unit|integration|matrix> [--case NAME]
 #        [--transition Tn] [--outcome all|forced-failure] [--fault NAME]
 #
-# U1 implements only the two unit cases. Every other selector exits 1 with a
+# Implemented selectors dispatch below. Every other selector exits 1 with a
 # named "case not implemented" diagnostic; an unknown mode exits 2 with usage.
 set -uo pipefail
 
@@ -109,6 +109,22 @@ case "$mode:$case_name" in
     ;;
   unit:grader)
     cd "$ROOT" && exec python3 "$HARNESS_DIR/semantic-eval.test.py"
+    ;;
+  unit:source-contract)
+    cd "$ROOT" && exec python3 "$HARNESS_DIR/source-contract.test.py"
+    ;;
+  unit:plan-matrix-contract)
+    cd "$ROOT" && exec python3 "$HARNESS_DIR/plan-matrix-contract.test.py"
+    ;;
+esac
+
+case "$mode:$transition" in
+  matrix:T1)
+    if [ "$outcome" = "forced-failure" ] && [ "$fault" != "before-material-publish" ]; then
+      echo "FAIL: [reproducible-evidence] T1 forced-failure requires --fault before-material-publish" >&2
+      exit 2
+    fi
+    cd "$ROOT" && exec python3 "$HARNESS_DIR/source-contract.test.py" --matrix T1 --outcome "$outcome"
     ;;
 esac
 

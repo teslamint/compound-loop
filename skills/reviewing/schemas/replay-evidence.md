@@ -116,6 +116,29 @@ The producer cannot write, select, or import this record.
    Final references resolve without `.tmp`, scratch, or author-local paths.
    Durable acceptance requires retrieval from declared remote custody or a repository-controlled durable bundle.
 
+## Harness derivation
+
+`skills/implementing/scripts/evidence_contract.py` derives and checks these sections. The rules below are mechanical; reviewers still apply "Acceptance rules".
+
+- **Plan source.** The plan's claim inventory is one Markdown table with the header `| ID | Statement | Layer | Obligation | Owner | Gate | Reviewer class |`.
+  The harness derives `source_anchor` as `<path>#L<line>`. Layers are `unit`, `integration`, and `end-to-end`.
+  An explicit empty inventory is the line `Empty claim inventory: <reason>`. A missing, repeated, or malformed inventory blocks before dispatch.
+  Claim-shaped rows outside the table block as ambiguous. Fenced code blocks are ignored.
+  A plan dated before 2026-09-23 without an inventory is `historical-uncertified`: it stays readable but cannot certify replay.
+- **No-plan source.** A publisher-owned `caller-requirements/v1` record binds the event before dispatch.
+  Each row is `{id, source_ref, source_sha256, required_reviewer_class}`, with `source_ref` of the form `reviewed-head:<path>`.
+  Rows are unique and sorted by `id`. The referenced text is the claim statement. A plan and a record together are ambiguous and block.
+- **Materials.** Captured bytes are content-addressed under `evidence/materials/<sha256>` in the event scope. Committed source is a `git` material with a selector.
+  A plan source is bound as exactly one `git` `input` material at the reviewed head. At least one `recipe` or `predicate` material is required.
+  Exactly one `environment` material holds `replay-environment/v1`: dimensions `{name, value, prerequisite_check}` and exclusions `{name, reason}`.
+  A repeated `(kind, path, role)` entry blocks.
+- **Verification section.** `replay-verification/v1` holds `baseline`, `head`, `verification_assets`, `requirements`, and `result_refs`.
+  `verification_assets` lists every path in the actual baseline-to-head diff, each with its RED and GREEN observation references.
+  The harness does not classify paths. The independent reviewer checks the classification against the diff and the requirements.
+- **Placement.** The manifest is `evidence/manifests/<event>.json`, where `<event>` is the event ID with `:` replaced by `-`.
+  When a human is required, `approval_reference` is the reserved path `reviews/approvals/<event>.json`; otherwise it is null.
+  Serialization is canonical JSON with sorted keys and sorted lists. A changed digest needs a new event, never a rebinding.
+
 ## Derived clauses
 
 Two clauses above are not literal spec text. They derive from spec rules as follows.

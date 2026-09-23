@@ -245,6 +245,83 @@ The adoption transition is fail-closed at every interruption boundary:
 9. **Deferred to Follow-Up Work** — tangential discoveries and scope creep land here, never in units (`enforces: P4`).
 10. **Open unknowns** — split into *planning-time* (must resolve before approving the plan) and *implementation-time* (deferred implementation notes: exact method names, final SQL, runtime-dependent behavior — resolved during execution, listed so they are not mistaken for gaps).
 
+### Reusable stateful-matrix contract (hard-floor item 7)
+
+Item 7's rules apply to every plan dated `2026-09-23` or later. Such a plan must carry the
+matrix section below or the exact no-ceremony sentence. A renamed or missing heading without
+that sentence is invalid. The planning validator enforces these rules, and it checks lexical
+shape only. Plans dated earlier stay readable and unedited.
+
+Write the matrix under the heading `## Mutation/failure-state matrix`. Write one transition table,
+then one fault-control table. The section must contain the transition table. The transition table
+has these seven columns:
+
+| ID / owner | Pre-state → action → success | Forced failure: exact partial state / injection | Rerun | Compensation owner | Headless | Cancellation or abort |
+
+Transition IDs are stable strings of the form `T<n>`. The ID cell holds the ID, a slash, and the
+owning implementation unit. A blank or malformed ID is invalid. A duplicate ID is invalid.
+Non-contiguous IDs are legal.
+
+Fill every cell. A blank cell is invalid. State a concrete reason for any not-applicable cell.
+
+The fault-control table has these three columns:
+
+| Transition | Fault control | Mechanism check |
+
+Every transition row needs exactly one fault-control row. Every fault-control row must match a
+transition row. A blank fault-control transition cell is invalid. The fault control is one literal
+kebab-case fault name in backticks. The mechanism check states how the probe injects that fault and
+how it proves the cause.
+
+The forced-failure cell names the literal injection boundary in backticks, then states the exact
+partial durable state. A cell without both parts is invalid.
+
+Fill all six outcome classes in the section. Each class has a fixed suffix: `.success`,
+`.failure`, `.rerun`, `.compensation`, `.headless`, and `.abort`.
+
+- `.success` — the clean post-state after one transition.
+- `.failure` — the exact partial durable state after a forced fault.
+- `.rerun` — what a repeat invocation does in that partial state. A rerun resumes the same work
+  or fails closed. It never duplicates a durable write.
+- `.compensation` — the named owner who restores the pre-transition state. An irreversible
+  transition names compensation or explicit manual recovery.
+- `.headless` — what runs without first-hand approval. Publication and acceptance wait for
+  approval.
+- `.abort` — the state after a cancellation before, during, and after the write.
+
+Fixture rule: every fault name is a fixture-only control. The probe writes to disposable
+directories only, and it never touches the live store.
+
+When the deliverable has no stateful ceremony, write item 7's exact sentence. The validator then
+skips this contract. The sentence excuses a plan only when the plan carries no matrix heading. A
+matrix heading beside that sentence is invalid.
+
+Enforcement scope: item 7's rules also require an evidence owner and an executable probe per row.
+The owner is the unit named in the ID/owner cell. Probe executability is a reviewer check, not a
+lexically verified rule. The validator checks the lexical shape only; a reviewer confirms that each
+named probe runs and that each owner exists.
+
+### Claim inventory contract (hard-floor item 7)
+
+A plan dated `2026-09-23` or later must carry a claim inventory. A plan dated earlier stays
+readable and is uncertified for replay (`historical-uncertified`).
+
+Write the inventory under the heading `## Claim inventory`. Write exactly one claim table, or
+exactly one empty-inventory marker. Write the empty marker as
+`Empty claim inventory: <non-empty reason>` when the deliverable adds no acceptance criterion or
+live assumption.
+
+The claim table has these seven columns:
+
+| ID | Statement | Layer | Obligation | Owner | Gate | Reviewer class |
+
+Every claim ID starts with a letter and holds only letters, digits, `.`, `_`, `:`, or `-`. A
+duplicate ID is invalid. The statement, owner, and gate cells must be non-empty. The layer is one
+of `unit`, `integration`, or `end-to-end`. The obligation is `planning-time` or
+`implementation-time`. The reviewer class is `independent-agent` or `human`. A claim table with no
+rows is invalid. A claim-shaped row outside the claim table is invalid. One claim table beside one
+empty marker is invalid.
+
 ## Implementation Unit template
 
 U-IDs are **stable and unique**: never renumbered on reorder, split, or delete (`U7` stays `U7`; a split yields `U7a`/`U7b`; a deleted unit's ID is never reused). A "Covers AE<n>" or "Covers S<n>" link naming an acceptance criterion or user scenario that does not exist in the spec is a validation error, not a soft warning.
