@@ -125,6 +125,9 @@ case "$mode:$case_name" in
   unit:event-authority)
     cd "$ROOT" && exec python3 "$HARNESS_DIR/event-authority.test.py"
     ;;
+  integration:native-session)
+    cd "$ROOT" && exec python3 "$HARNESS_DIR/native-session.test.py"
+    ;;
   unit:custody)
     cd "$ROOT" && exec python3 "$HARNESS_DIR/custody.test.py"
     ;;
