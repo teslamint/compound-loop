@@ -264,6 +264,13 @@ class StepTests(OmpBase):
         self.assertIsNone(self.fx.event(self.event_id)["dispatch_receipt_path"])
 
 
+def ask_result(selected, **extra):
+    """Result shape per omp://tools/ask.md: text content plus single-question details."""
+    details = {"question": "q", "options": ["Approve", "Decline"], "multi": False, "selectedOptions": list(selected)}
+    details.update(extra)
+    return {"content": [{"type": "text", "text": ", ".join(selected)}], "details": details}
+
+
 class AskTests(OmpBase):
     def transport(self):
         return observer_module.OmpTransport({"agent": self.agent, "tool": self.proxy}, {"executable": "/opt/omp", "version": "v"}, "s")
@@ -272,16 +279,48 @@ class AskTests(OmpBase):
         self.proxy.reply = reply
         return run(self.transport().ask_user(b'{"event_id":"e","manifest_sha256":"m"}\n'))
 
-    def test_an_approve_selection_is_observed(self):
-        answer = self.ask({"answers": {"x": "Approve"}})
+    def test_the_question_offers_exactly_approve_and_decline(self):
+        self.ask(ask_result(["Approve"]))
+        question = self.proxy.asked[0]["questions"][0]
+        self.assertEqual([option["label"] for option in question["options"]], ["Approve", "Decline"])
+        self.assertNotIn("recommended", question)
+
+    def test_a_selected_approve_is_observed(self):
+        answer = self.ask(ask_result(["Approve"]))
         self.assertEqual((answer["answer_state"], answer["answer"]), ("observed", "approve"))
 
-    def test_a_decline_selection_is_declined(self):
-        self.assertEqual(self.ask({"answers": {"x": "Decline"}})["answer_state"], "declined")
+    def test_a_selected_decline_is_declined(self):
+        self.assertEqual(self.ask(ask_result(["Decline"]))["answer_state"], "declined")
 
-    def test_an_ambiguous_or_empty_reply_is_unknown(self):
-        self.assertEqual(self.ask({"answers": {"x": ["Approve", "Decline"]}})["answer_state"], "unknown")
-        self.assertEqual(self.ask(None)["answer_state"], "unknown")
+    def test_a_timed_out_auto_selection_is_not_approval(self):
+        answer = self.ask(ask_result(["Approve"], timedOut=True))
+        self.assertNotEqual(answer["answer_state"], "observed")
+        self.assertEqual(answer["answer_state"], "unavailable")
+
+    def test_custom_input_is_never_approval(self):
+        self.assertEqual(self.ask(ask_result([], customInput="Approve"))["answer_state"], "unknown")
+        self.assertEqual(self.ask(ask_result(["Approve"], customInput="yes"))["answer_state"], "unknown")
+
+    def test_a_note_does_not_change_the_selection(self):
+        answer = self.ask(ask_result(["Decline"], note="Approve"))
+        self.assertEqual(answer["answer_state"], "declined")
+        answer = self.ask(ask_result(["Approve"], note="looks fine"))
+        self.assertEqual((answer["answer_state"], answer["answer"]), ("observed", "approve"))
+
+    def test_malformed_or_redirected_replies_are_unknown(self):
+        for reply in (None, "Approve", {"content": [{"type": "text", "text": "Approve"}]},
+                      {"details": {"chatRedirect": True, "questions": ["q"]}},
+                      ask_result(["Approve"], chatRedirect=True),
+                      ask_result(["Approve", "Decline"]),
+                      ask_result(["Approve"], options=["Approve", "Decline", "Maybe"]),
+                      ask_result(["Approve"], multi=True)):
+            self.assertEqual(self.ask(reply)["answer_state"], "unknown", reply)
+
+    def test_a_cancelled_or_headless_ask_is_unavailable(self):
+        async def cancelled(payload):
+            raise RuntimeError("Ask tool was cancelled by the user")
+        self.proxy.ask = cancelled
+        self.assertEqual(run(self.transport().ask_user(b'{"event_id":"e","manifest_sha256":"m"}\n'))["answer_state"], "unavailable")
 
 
 if __name__ == "__main__":

@@ -379,6 +379,27 @@ def resolve_omp_bridge(main=None):
     return {"agent": agent, "tool": tool}
 
 
+ASK_LABELS = ("Approve", "Decline")
+
+
+def _ask_selection(response):
+    """Map one ask result to (answer_state, answer) using only details.selectedOptions."""
+    details = response.get("details") if isinstance(response, dict) else None
+    if not isinstance(details, dict):
+        return "unknown", None
+    if details.get("timedOut") is True:
+        return "unavailable", None
+    if (details.get("chatRedirect") or details.get("multi") is not False
+            or details.get("options") != list(ASK_LABELS) or details.get("customInput")):
+        return "unknown", None
+    selected = details.get("selectedOptions")
+    if selected == ["Approve"]:
+        return "observed", "approve"
+    if selected == ["Decline"]:
+        return "declined", "decline"
+    return "unknown", None
+
+
 class OmpTransport(object):
     """Fresh OMP agent() workers with worker-scoped eval-defined tools."""
 
@@ -451,28 +472,33 @@ class OmpTransport(object):
         return native is not None and handle not in self._cancelled and (native.done() or native.status not in ("failed", "cancelled"))
 
     async def ask_user(self, payload):
+        """Ask the USER through the native ask tool and read only its structured selection.
+
+        Per omp://tools/ask.md the result carries `details.selectedOptions`. A
+        timeout auto-selects an option, so `timedOut` is never an answer; custom
+        input, notes, and chat redirects are never approval evidence.
+        """
         request = json.loads(payload.decode("utf-8"))
         question = {
             "id": "semantic_review_" + sha256_bytes(payload)[:16],
             "question": "Approve review event " + str(request.get("event_id")) + " for manifest " + str(request.get("manifest_sha256")) + "?",
-            "options": [{"label": "Approve"}, {"label": "Decline"}],
+            "options": [{"label": label} for label in ASK_LABELS],
         }
         try:
             response = await self._tool.ask({"questions": [question]})
         except Exception:
-            return {"answer_state": "unavailable"}
-        text = json.dumps(response, sort_keys=True) if not isinstance(response, str) else response
-        chose_approve = '"Approve"' in text or text.strip() == "Approve"
-        chose_decline = '"Decline"' in text or text.strip() == "Decline"
-        if chose_approve == chose_decline:
-            return {"answer_state": "unknown", "observation_ref": question["id"]}
-        return {
-            "answer_state": "observed" if chose_approve else "declined",
-            "answer": "approve" if chose_approve else "decline",
-            "observation_ref": question["id"] + ":" + sha256_bytes(text.encode("utf-8"))[:16],
-            "session_ref": self._session_ref,
-            "observed_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        }
+            return {"answer_state": "unavailable", "observation_ref": question["id"]}
+        state, answer = _ask_selection(response)
+        result = {"answer_state": state, "observation_ref": question["id"]}
+        if state in ("observed", "declined"):
+            details = canonical_bytes(response["details"])
+            result.update({
+                "answer": answer,
+                "observation_ref": question["id"] + ":" + sha256_bytes(details)[:16],
+                "session_ref": self._session_ref,
+                "observed_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            })
+        return result
 
     def session_ref(self):
         return self._session_ref
