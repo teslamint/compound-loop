@@ -125,6 +125,9 @@ case "$mode:$case_name" in
   unit:event-authority)
     cd "$ROOT" && exec python3 "$HARNESS_DIR/event-authority.test.py"
     ;;
+  unit:engine-boundary)
+    cd "$ROOT" && exec python3 "$HARNESS_DIR/engine-boundary.test.py"
+    ;;
   integration:native-session)
     cd "$ROOT" && exec python3 "$HARNESS_DIR/native-session.test.py"
     ;;
@@ -222,6 +225,13 @@ case "$mode:$transition" in
       exit 2
     fi
     cd "$ROOT" && exec python3 "$HARNESS_DIR/event-authority-matrix.test.py" --matrix T16 --outcome "$outcome"
+    ;;
+  matrix:T3)
+    if [ "$outcome" = "forced-failure" ] && [ "$fault" != "after-scratch-write" ]; then
+      echo "FAIL: [reproducible-evidence] T3 forced-failure requires --fault after-scratch-write" >&2
+      exit 2
+    fi
+    cd "$ROOT" && exec python3 "$HARNESS_DIR/replay-matrix.test.py" --matrix T3 --outcome "$outcome" --fault "$fault"
     ;;
   matrix:T4)
     if [ "$outcome" = "forced-failure" ] && [ "$fault" != "publish-after-final" ]; then
