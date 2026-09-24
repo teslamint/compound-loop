@@ -174,6 +174,21 @@ def _update_ref(repo, new, old):
 # Custody profile ---------------------------------------------------------------
 
 
+def _temporary_roots():
+    """Resolved system temporary directories; custody under them is disposable."""
+    roots = set()
+    for value in (tempfile.gettempdir(), os.environ.get("TMPDIR"), os.environ.get("TEMP"),
+                  os.environ.get("TMP"), "/tmp", "/var/tmp"):
+        if value and os.path.isdir(value):
+            roots.add(Path(value).resolve())
+    return roots
+
+
+def _is_temporary(path):
+    resolved = Path(path).resolve()
+    return any(resolved == root or root in resolved.parents for root in _temporary_roots())
+
+
 def _worktree(repo):
     return Path(_text(repo, "rev-parse", "--show-toplevel")).resolve()
 
@@ -210,6 +225,8 @@ def load_profile(repo):
     worktree = _worktree(repo)
     if resolved == worktree or worktree in resolved.parents:
         reject("custody-profile-invalid", "bundleroot is inside the producer worktree")
+    if _is_temporary(resolved):
+        reject("custody-profile-invalid", "bundleroot is under a temporary directory")
     if not values["retentionowner"].strip():
         reject("custody-profile-invalid", "retentionowner is empty")
     lifetime = values["supportlifetimedays"]
@@ -217,8 +234,13 @@ def load_profile(repo):
         reject("custody-profile-invalid", "supportlifetimedays must be a positive integer")
     remote = values.get("remote")
     if remote is not None:
-        if _git(repo, "remote", "get-url", remote, check=False).returncode:
+        url = _git(repo, "remote", "get-url", remote, check=False)
+        if url.returncode:
             reject("custody-profile-invalid", "remote " + remote + " is not configured")
+        location = url.stdout.decode("utf-8").strip()
+        local = location[len("file://"):] if location.startswith("file://") else location
+        if os.path.isabs(local) and _is_temporary(local):
+            reject("custody-profile-invalid", "remote " + remote + " is under a temporary directory")
     return {
         "bundle_root": str(resolved),
         "remote": remote,

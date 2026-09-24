@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -23,14 +24,17 @@ store = ef.load("evidence_store", "evidence_store.py")
 EVIDENCE_REF = "refs/notes/compound-loop-evidence"
 STORE_CLI = ef.SCRIPTS / "evidence_store.py"
 RESTORED = "verification/restored"
+CUSTODY_BASE = Path.home() / ".cache" / "compound-loop-custody-tests"
 
 
 class CustodyFixture:
     def __init__(self, human=False, profile=True):
         self.fx = ef.EventFixture(phase="plan", human=human)
         self.repo = self.fx.repo
-        self._custody = tempfile.TemporaryDirectory()
-        self.custody = Path(self._custody.name).resolve()
+        # The custody profile rejects temporary roots, so fixture custody lives in a
+        # disposable directory outside them and is removed on close().
+        CUSTODY_BASE.mkdir(parents=True, exist_ok=True)
+        self.custody = Path(tempfile.mkdtemp(prefix="custody-", dir=str(CUSTODY_BASE))).resolve()
         self.bundle_root = self.custody / "bundles"
         self.bundle_root.mkdir()
         self.remote = self.custody / "remote.git"
@@ -55,7 +59,7 @@ class CustodyFixture:
 
     def close(self):
         self.fx.close()
-        self._custody.cleanup()
+        shutil.rmtree(str(self.custody), ignore_errors=True)
 
     # Events ---------------------------------------------------------------
 

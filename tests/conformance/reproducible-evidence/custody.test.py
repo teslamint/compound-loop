@@ -17,6 +17,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from contextlib import contextmanager
 from pathlib import Path
@@ -738,6 +739,27 @@ class RestoreTests(CustodyCase):
         inside.mkdir()
         fx.configure(bundleroot=str(inside))
         self.assert_blocked(store.load_profile, "custody-profile-invalid", fx.repo)
+
+    def test_profile_temporary_bundleroot_invalid(self):
+        """A bundle root under the system temporary directory is disposable, not custody."""
+        fx = self.fixture()
+        temporary = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, str(temporary), True)
+        for root in (temporary, Path("/tmp").resolve()):
+            fx.configure(bundleroot=str(root))
+            error = self.assert_blocked(store.load_profile, "custody-profile-invalid", fx.repo)
+            self.assertIn("temporary", str(error))
+
+    def test_profile_temporary_remote_invalid(self):
+        """A custody remote whose local path is temporary cannot certify either."""
+        fx = self.fixture()
+        temporary = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, str(temporary), True)
+        remote = temporary / "remote.git"
+        ef.git(temporary, "init", "-q", "--bare", str(remote))
+        ef.git(fx.repo, "remote", "set-url", "custody", str(remote))
+        error = self.assert_blocked(store.load_profile, "custody-profile-invalid", fx.repo)
+        self.assertIn("temporary", str(error))
 
     def test_profile_relative_bundleroot_invalid(self):
         fx = self.fixture()
