@@ -46,7 +46,7 @@ APPROVAL_TTL_SECONDS = 86400
 ANSWER_STATES = ("observed", "declined", "unavailable")
 
 OID = re.compile(r"^[0-9a-f]{40}$")
-SUBJECT = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+SUBJECT = re.compile(r"^[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*$")
 ROW_LINE = re.compile(r"^  - id: (\S+)\s*$")
 FIELD_LINE = re.compile(r"^    ([a-z0-9_]+):\s*(.*?)\s*$")
 
@@ -61,7 +61,30 @@ ROW_ORDER = (
     "source_inventory_sha256", "dispatch_attempts", "dispatch_receipt_path", "dispatch_receipt_sha256",
     "approval_state", "approval_requests", "approval_request_path", "approval_request_sha256",
     "approval_receipt_path", "approval_receipt_sha256", "approval_path", "approval_sha256",
+    "authority_path", "authority_sha256",
 )
+
+# Canonical field order of one `finding_dispositions` row.
+DISPOSITION_ORDER = ("fingerprint", "severity", "status", "introduced_by", "resolved_by", "rationale")
+
+# Canonical field order of the `review_counts` and `review_gate` blocks.
+REVIEW_COUNT_ORDER = (
+    "completeness", "counting_started_at", "unit_passes", "fix_rounds", "final_passes",
+    "standalone_passes", "findings_fixed", "findings_deferred",
+)
+DERIVED_COUNT_KEYS = ("unit_passes", "fix_rounds", "final_passes", "standalone_passes", "findings_fixed", "findings_deferred")
+
+# The exact binding keys every observer-authority record must carry.
+AUTHORITY_SCHEMA = "observer-authority/v1"
+AUTHORITY_BINDING_KEYS = (
+    "event_id", "reviewed_head", "manifest_sha256", "source_inventory_sha256", "required_reviewer_class",
+    "worker_handle", "native_session_ref", "dispatch_receipt_sha256", "returned_body_sha256", "stage_results_sha256",
+    "approval_request_sha256", "approval_receipt_sha256", "approval_sha256",
+)
+LEGACY_ADOPTION_SCHEMA = "review-legacy-source-adoption/v1"
+BODY_OUTCOMES = ("clean", "actionable", "blocked")
+FINDING_SEVERITIES = ("P0", "P1", "P2", "P3")
+FINDING_SOURCES = ("structured", "review-body", "outside-diff")
 
 
 class Blocked(RuntimeError):
@@ -173,9 +196,20 @@ def _parse_row(row_text):
 def _render_value(value):
     if value is None:
         return "null"
-    if isinstance(value, (list, tuple)):
-        return "[]" if not value else " ".join(str(item) for item in value)
+    if isinstance(value, (list, tuple, dict)):
+        return canonical_json(value).rstrip("\n")
     return str(value)
+
+
+def _field_json(row, key, default):
+    """Parse one JSON-valued row field, tolerating an absent or null value."""
+    value = row.get(key)
+    if value is None or value == "null":
+        return default
+    try:
+        return json.loads(value)
+    except (TypeError, ValueError):
+        reject("progress-invalid", key + " is not JSON")
 
 
 def _render_row(row):
@@ -289,6 +323,8 @@ def _fresh_row(event_id, kind, subject, ordinal, head, result_path, re_review_of
         "approval_receipt_sha256": None,
         "approval_path": None,
         "approval_sha256": None,
+        "authority_path": None,
+        "authority_sha256": None,
     }
 
 
@@ -814,11 +850,11 @@ def _owned_candidate(repo, root, key, diagnostic):
     return _owned_artifact(repo, root, key, digest, diagnostic), digest
 
 
-def _recover_pending_publish(repo, progress_path, root, diagnostic, source_key=None):
-    """Settle an interrupted approval publication before anything else reads it.
+def _recover_pending_publish(repo, progress_path, root, diagnostic, source_key=None, prefix=".tmp/approvals/"):
+    """Settle an interrupted publication of this operation family before anything else reads it.
 
-    Only transactions whose scratch lives under `.tmp/approvals/` are touched, so
-    a dispatch receipt pending elsewhere is never disturbed. An unmoved scratch is
+    Only transactions whose scratch lives under `prefix` are touched, so a
+    publication pending for another family is never disturbed. An unmoved scratch is
     compensated, and bytes that already reached the final are finalized, so the
     adoption rules that run next can adopt the settled artifact. A scratch that no
     live pending transaction claims is dropped when the caller names it, because
@@ -826,7 +862,7 @@ def _recover_pending_publish(repo, progress_path, root, diagnostic, source_key=N
     """
     _, _, state = read_journal(repo, root)
     pending = state["pending"]
-    if pending is not None and pending["source"].startswith(".tmp/approvals/"):
+    if pending is not None and pending["source"].startswith(prefix):
         scratch = guard(repo, root + "/" + pending["source"], root)
         target = guard(repo, root + "/" + pending["target"], root)
         source_exists = scratch.is_file() and not scratch.is_symlink()
@@ -849,9 +885,9 @@ def _recover_pending_publish(repo, progress_path, root, diagnostic, source_key=N
             scratch.unlink()
 
 
-def _publish_record(repo, progress_path, root, record, source_key, target_key, diagnostic):
-    _recover_pending_publish(repo, progress_path, root, diagnostic, source_key=source_key)
-    payload = canonical_json(record).encode("utf-8")
+def _publish_payload(repo, progress_path, root, payload, source_key, target_key, diagnostic):
+    prefix = source_key.rsplit("/", 1)[0] + "/"
+    _recover_pending_publish(repo, progress_path, root, diagnostic, source_key=source_key, prefix=prefix)
     scratch = guard(repo, root + "/" + source_key, root)
     if scratch.is_symlink() or (scratch.exists() and scratch.read_bytes() != payload):
         reject(diagnostic, source_key + " holds different bytes")
@@ -862,6 +898,11 @@ def _publish_record(repo, progress_path, root, record, source_key, target_key, d
     except ArtifactBlocked as exc:
         reject(diagnostic, target_key + ": " + str(exc))
     return digest
+
+
+def _publish_record(repo, progress_path, root, record, source_key, target_key, diagnostic):
+    payload = canonical_json(record).encode("utf-8")
+    return _publish_payload(repo, progress_path, root, payload, source_key, target_key, diagnostic)
 
 
 def _request_fields(record, key, root, digest):
@@ -1265,6 +1306,642 @@ def cancel_approval(repo, progress_path, event_id, reason):
     }, False
 
 
+# Completion, dispositions, and gates (U2.3) ---------------------------------
+
+
+def _block_span(text, key):
+    """The [start, end) span of one top-level frontmatter block, header included."""
+    if not text.startswith("---\n"):
+        reject("progress-invalid", key + " section missing")
+    closing = text.find("\n---\n", 4)
+    if closing == -1:
+        reject("progress-invalid", key + " section missing")
+    match = re.search(r"(?m)^" + re.escape(key) + r":[^\n]*\n", text[:closing + 1])
+    if match is None:
+        reject("progress-invalid", key + " section missing")
+    end = match.end()
+    for line in text[match.end():closing + 1].splitlines(keepends=True):
+        if line.strip() and not line.startswith(" "):
+            break
+        end += len(line)
+    return match.start(), match.end(), end
+
+
+def _scalar(raw):
+    """Read one block value: canonical JSON when it parses, else the raw token."""
+    if raw == "null":
+        return None
+    try:
+        return json.loads(raw)
+    except ValueError:
+        return raw
+
+
+def _dispositions_of(text):
+    _, body_start, end = _block_span(text, "finding_dispositions")
+    rows = []
+    for line in text[body_start:end].splitlines():
+        if not line.strip():
+            continue
+        match = re.match(r"^  - ([a-z_]+):\s*(.*?)\s*$", line) or re.match(r"^    ([a-z_]+):\s*(.*?)\s*$", line)
+        if match is None:
+            reject("progress-invalid", "unexpected content in finding_dispositions")
+        if line.startswith("  - "):
+            rows.append({})
+        if not rows:
+            reject("progress-invalid", "finding_dispositions row without a leading item")
+        rows[-1][match.group(1)] = _scalar(match.group(2))
+    by_fingerprint = {}
+    for row in rows:
+        if set(row) != set(DISPOSITION_ORDER) or row["fingerprint"] in by_fingerprint:
+            reject("progress-invalid", "finding_dispositions row is malformed or duplicated")
+        by_fingerprint[row["fingerprint"]] = row
+    return by_fingerprint
+
+
+def _render_dispositions(by_fingerprint):
+    if not by_fingerprint:
+        return "finding_dispositions: []\n"
+    lines = ["finding_dispositions:\n"]
+    for fingerprint in sorted(by_fingerprint):
+        row = by_fingerprint[fingerprint]
+        for index, key in enumerate(DISPOSITION_ORDER):
+            lines.append(("  - " if index == 0 else "    ") + key + ": " + json.dumps(row[key], ensure_ascii=True) + "\n")
+    return "".join(lines)
+
+
+def _rows_of(text):
+    _, body_start, end = _events_span(text)
+    return [_parse_row(row) for row in _split_rows(text[body_start:end])]
+
+
+def _derived_counts(rows, dispositions):
+    complete = [row for row in rows if row.get("state") == "complete"]
+    return {
+        "unit_passes": sum(row.get("kind") == "unit" for row in complete),
+        "fix_rounds": sum(row.get("kind") == "fix" for row in complete),
+        "final_passes": sum(row.get("kind") == "final" for row in complete),
+        "standalone_passes": sum(row.get("kind") == "standalone" for row in complete),
+        "findings_fixed": sum(row["status"] == "fixed" for row in dispositions.values()),
+        "findings_deferred": sum(row["status"] == "deferred" for row in dispositions.values()),
+    }
+
+
+def _commit_text(text, updates=None, dispositions=None):
+    """Apply one registry transition and re-derive review_counts in the same text."""
+    for event_id, fields in (updates or {}).items():
+        text = _update_row(text, event_id, fields)
+    if dispositions is not None:
+        start, _, end = _block_span(text, "finding_dispositions")
+        text = text[:start] + _render_dispositions(dispositions) + text[end:]
+    counts = _derived_counts(_rows_of(text), _dispositions_of(text))
+    start, body_start, end = _block_span(text, "review_counts")
+    kept = {}
+    for line in text[body_start:end].splitlines():
+        match = re.match(r"^  (completeness|counting_started_at):\s*(.*?)\s*$", line)
+        if match:
+            kept[match.group(1)] = match.group(2)
+    if set(kept) != {"completeness", "counting_started_at"}:
+        reject("progress-invalid", "review_counts lacks completeness or counting_started_at")
+    block = "review_counts:\n" + "".join(
+        "  " + key + ": " + (kept[key] if key in kept else str(counts[key])) + "\n" for key in REVIEW_COUNT_ORDER
+    )
+    return text[:start] + block + text[end:]
+
+
+def _ledger_text(repo, progress_path):
+    return (repo / progress_path).read_text(encoding="utf-8")
+
+
+def _scope_key(root, relative):
+    if not isinstance(relative, str) or not relative:
+        reject("progress-invalid", "missing scope path")
+    return relative[len(root) + 1:] if relative.startswith(root + "/") else relative
+
+
+def _frontmatter_safe(value):
+    """Ledger readers split the frontmatter on the first `---`, so stored text must not contain it."""
+    return "---" not in value and "\n" not in value and "\r" not in value
+
+
+def _check_inventory(inventory, diagnostic, label):
+    if not isinstance(inventory, list):
+        reject(diagnostic, label + " inventory is not a list")
+    seen = set()
+    for row in inventory:
+        if not isinstance(row, dict) or set(row) != {"fingerprint", "severity", "source"}:
+            reject(diagnostic, label + " inventory row has the wrong fields")
+        if not isinstance(row["fingerprint"], str) or not row["fingerprint"]:
+            reject(diagnostic, label + " inventory row has no fingerprint")
+        if not _frontmatter_safe(row["fingerprint"]):
+            reject(diagnostic, label + " fingerprint cannot be stored in the ledger frontmatter")
+        if row["severity"] not in FINDING_SEVERITIES or row["source"] not in FINDING_SOURCES:
+            reject(diagnostic, label + " inventory row has an unknown severity or source")
+        if row["fingerprint"] in seen:
+            reject(diagnostic, label + " inventory repeats " + row["fingerprint"])
+        seen.add(row["fingerprint"])
+
+
+def _body_manifest(body, diagnostic):
+    first = body.split(b"\n", 1)[0]
+    try:
+        manifest = json.loads(first.decode("utf-8"))
+    except (UnicodeError, ValueError):
+        reject(diagnostic, "reviewer body has no review-body/v1 manifest line")
+    if not isinstance(manifest, dict) or set(manifest) != {"schema", "outcome", "finding_inventory"} or manifest["schema"] != "review-body/v1":
+        reject(diagnostic, "reviewer body manifest is not review-body/v1")
+    if manifest["outcome"] not in BODY_OUTCOMES:
+        reject(diagnostic, "reviewer body outcome " + str(manifest["outcome"]) + " is unknown")
+    _check_inventory(manifest["finding_inventory"], diagnostic, "reviewer body")
+    return manifest
+
+
+def _wrapper(event, body):
+    manifest = _body_manifest(body, "review-body-invalid")
+    metadata = {
+        "body_length": len(body),
+        "body_sha256": sha256_bytes(body),
+        "event_id": event["id"],
+        "finding_inventory": manifest["finding_inventory"],
+        "outcome": manifest["outcome"],
+        "re_review_of": event.get("re_review_of"),
+        "reviewed_head": event["reviewed_head"],
+        "schema": "review-result/v1",
+    }
+    return canonical_json(metadata).encode("utf-8") + body, metadata
+
+
+def _parse_wrapper(event, payload, diagnostic):
+    event_id = str(event["id"])
+    if b"\n" not in payload:
+        reject(diagnostic, "review result wrapper invalid: " + event_id)
+    header, body = payload.split(b"\n", 1)
+    try:
+        metadata = json.loads(header.decode("utf-8"))
+    except (UnicodeError, ValueError):
+        reject(diagnostic, "review result wrapper invalid: " + event_id)
+    required = {"schema", "event_id", "reviewed_head", "outcome", "finding_inventory", "re_review_of", "body_length", "body_sha256"}
+    if not isinstance(metadata, dict) or set(metadata) != required or metadata["schema"] != "review-result/v1":
+        reject(diagnostic, "review result wrapper invalid: " + event_id)
+    if metadata["event_id"] != event_id or metadata["reviewed_head"] != event["reviewed_head"]:
+        reject(diagnostic, "review result wrapper identity mismatch: " + event_id)
+    if metadata["re_review_of"] != event.get("re_review_of"):
+        reject(diagnostic, "review result wrapper re-review mismatch: " + event_id)
+    if metadata["body_length"] != len(body) or metadata["body_sha256"] != sha256_bytes(body):
+        reject(diagnostic, "review result wrapper body mismatch: " + event_id)
+    manifest = _body_manifest(body, diagnostic)
+    if metadata["outcome"] != manifest["outcome"] or metadata["finding_inventory"] != manifest["finding_inventory"]:
+        reject(diagnostic, "review result wrapper manifest mismatch: " + event_id)
+    return metadata, body
+
+
+def _verify_result(repo, root, event):
+    """Validate a complete event's immutable result; returns (metadata, body, payload)."""
+    event_id = str(event["id"])
+    try:
+        path = guard(repo, event["result_path"], root)
+    except ArtifactBlocked as exc:
+        reject("review-event-integrity", "completed review result path invalid: " + str(exc))
+    if path.is_symlink() or not path.is_file():
+        reject("review-event-integrity", "completed review result missing: " + event_id)
+    payload = path.read_bytes()
+    if sha256_bytes(payload) != event.get("result_sha256"):
+        reject("review-event-integrity", "completed review digest mismatch: " + event_id)
+    metadata, body = _parse_wrapper(event, payload, "review-event-integrity")
+    if metadata["outcome"] != event.get("outcome") or metadata["finding_inventory"] != _field_json(event, "finding_inventory", []):
+        reject("review-event-integrity", "review result ledger mismatch: " + event_id)
+    return metadata, body, payload
+
+
+def _manifest_checked(repo, progress_path, root, event):
+    key = event.get("manifest_path")
+    if key is None or event.get("manifest_sha256") is None or event.get("source_inventory_sha256") is None:
+        reject("event-unbound", str(event["id"]))
+    try:
+        checked = evidence_contract.validate_contract(repo, progress_path, key if key.startswith(root + "/") else root + "/" + key)
+    except ArtifactBlocked as exc:
+        reject("manifest-invalid", str(exc))
+    if checked["event_id"] != event["id"] or checked["manifest_sha256"] != event["manifest_sha256"]:
+        reject("manifest-binding-conflict", str(event["id"]) + " no longer matches its bound manifest")
+    return checked
+
+
+def _approval_binding(event):
+    if event.get("approval_state") != "consumed":
+        return {"approval_request_sha256": None, "approval_receipt_sha256": None, "approval_sha256": None}
+    return {
+        "approval_request_sha256": event.get("approval_request_sha256"),
+        "approval_receipt_sha256": event.get("approval_receipt_sha256"),
+        "approval_sha256": event.get("approval_sha256"),
+    }
+
+
+def _check_authority(record, binding):
+    if not isinstance(record, dict) or record.get("schema") != AUTHORITY_SCHEMA:
+        reject("authority-invalid", "the authority record is not observer-authority/v1")
+    if set(record) != set(AUTHORITY_BINDING_KEYS) | {"schema", "native_profile", "sealed_at"}:
+        reject("authority-invalid", "the authority record has unexpected or missing fields")
+    for key in AUTHORITY_BINDING_KEYS:
+        if record[key] != binding[key]:
+            reject("authority-invalid", "the authority record does not bind " + key)
+    if not isinstance(record["native_profile"], str) or not record["native_profile"]:
+        reject("authority-invalid", "the authority record names no native profile")
+    try:
+        _stamp(record["sealed_at"])
+    except Blocked:
+        reject("authority-invalid", "the authority record has no canonical seal time")
+
+
+def _verified_authority(repo, root, event, body):
+    """Read a complete event's owned authority record and check its ledger bindings."""
+    key = event.get("authority_path")
+    payload = _owned_artifact(repo, root, key, event.get("authority_sha256"), "authority-invalid")
+    record = _load_record(payload, str(key), AUTHORITY_SCHEMA, "authority-invalid")
+    if payload != canonical_json(record).encode("utf-8"):
+        reject("authority-invalid", str(key) + " is not canonical JSON")
+    for field, expected in (
+        ("event_id", event["id"]),
+        ("reviewed_head", event["reviewed_head"]),
+        ("manifest_sha256", event.get("manifest_sha256")),
+        ("source_inventory_sha256", event.get("source_inventory_sha256")),
+        ("dispatch_receipt_sha256", event.get("dispatch_receipt_sha256")),
+        ("returned_body_sha256", sha256_bytes(body)),
+    ):
+        if record.get(field) != expected:
+            reject("authority-invalid", str(key) + " does not bind " + field)
+    return record
+
+
+def _read_body_source(repo, root, body_source):
+    parts = body_source.split("/")
+    if body_source.startswith("/") or ".." in parts or not body_source.startswith(".tmp/") or len(parts) < 2:
+        raise ArgumentBlocked("--body-source must be a scope-relative path under .tmp/")
+    try:
+        path = guard(repo, root + "/" + body_source, root + "/.tmp")
+    except ArtifactBlocked as exc:
+        raise ArgumentBlocked("--body-source is outside the scope .tmp: " + str(exc))
+    if path.is_symlink() or not path.is_file():
+        reject("body-source-required", body_source + " is not a regular file")
+    return path.read_bytes()
+
+
+COMPLETE_METHODS = ("returned_body", "run_observation", "seal_authority", "owns", "is_live")
+
+
+def _complete_fields(event, result_sha256, metadata):
+    return {
+        "result_path": event["result_path"],
+        "result_sha256": result_sha256,
+        "outcome": metadata["outcome"],
+        "finding_inventory": metadata["finding_inventory"],
+    }
+
+
+async def complete(repo, progress_path, event_id, body_source, observer):
+    if observer is None:
+        reject("observer-unavailable", "complete requires the live worker observer")
+    _check_observer(observer, *COMPLETE_METHODS)
+    root, _, events = _load(repo, progress_path)
+    event = _event(events, event_id)
+    source_body = _read_body_source(repo, root, body_source) if body_source is not None else None
+    if event.get("state") == "complete":
+        metadata, body, _ = _verify_result(repo, root, event)
+        if source_body is not None and source_body != body:
+            reject("review-event-conflict", event_id + " is complete with different reviewer bytes")
+        return _complete_fields(event, event["result_sha256"], metadata), True
+    if event.get("state") != "started":
+        reject("event-not-started", event_id)
+    checked = _manifest_checked(repo, progress_path, root, event)
+    receipt_key = event.get("dispatch_receipt_path")
+    receipt_payload = _owned_artifact(repo, root, receipt_key, event.get("dispatch_receipt_sha256"), "worker-unavailable")
+    receipt = _receipt_record(receipt_payload, receipt_key)
+    handle = receipt.get("worker_handle")
+    task_sha256 = receipt.get("task_sha256")
+    if not (isinstance(handle, str) and handle and isinstance(task_sha256, str)
+            and await _owns(observer, handle, task_sha256) and await _is_live(observer, handle)):
+        reject("worker-unavailable", event_id + " has no live worker owned by this observer")
+    slug = event_slug(event_id)
+    result_key = _scope_key(root, event["result_path"])
+    result_source = ".tmp/review-results/" + slug + ".md"
+    _recover_pending_publish(repo, progress_path, root, "review-event-conflict", prefix=".tmp/review-results/")
+    returned = await observer.returned_body(handle)
+    owned = _owned_candidate(repo, root, result_key, "review-event-conflict")
+    if owned is not None:
+        metadata, body = _parse_wrapper(event, owned[0], "review-event-conflict")
+        if source_body is not None and source_body != body:
+            reject("review-event-conflict", result_key + " already seals different reviewer bytes")
+        result_sha256 = owned[1]
+    else:
+        if source_body is None:
+            reject("body-source-required", event_id + " has no sealed result yet")
+        body = source_body
+    if returned is None:
+        reject("body-unobserved", "the worker returned no body through its observed channel")
+    if not isinstance(returned, (bytes, bytearray)) or bytes(returned) != body:
+        reject("body-mismatch", "the reviewer bytes differ from what the worker returned")
+    if owned is None:
+        wrapper, metadata = _wrapper(event, body)
+        result_sha256 = _publish_payload(repo, progress_path, root, wrapper, result_source, result_key, "review-event-conflict")
+    run = await observer.run_observation(handle)
+    if (not isinstance(run, dict) or not isinstance(run.get("engine_invocation"), str) or not run["engine_invocation"]
+            or not isinstance(run.get("stage_results_sha256"), str) or not re.fullmatch(r"[0-9a-f]{64}", run["stage_results_sha256"])):
+        reject("run-observation-missing", "the worker's replay run was not observed")
+    binding = {
+        "event_id": event_id,
+        "reviewed_head": event["reviewed_head"],
+        "manifest_sha256": event["manifest_sha256"],
+        "source_inventory_sha256": event["source_inventory_sha256"],
+        "required_reviewer_class": checked["required_reviewer_class"],
+        "worker_handle": handle,
+        "native_session_ref": receipt.get("native_session_ref"),
+        "dispatch_receipt_sha256": event["dispatch_receipt_sha256"],
+        "returned_body_sha256": sha256_bytes(body),
+        "stage_results_sha256": run["stage_results_sha256"],
+    }
+    binding.update(_approval_binding(event))
+    authority_key = "reviews/authority/" + slug + ".json"
+    _recover_pending_publish(repo, progress_path, root, "authority-invalid", prefix=".tmp/authority/")
+    owned_authority = _owned_candidate(repo, root, authority_key, "authority-invalid")
+    if owned_authority is not None:
+        # An owned record may come from any caller of the ordinary publisher, so it is
+        # adopted only when this live observer re-seals the same record (seal time aside).
+        owned_record = _load_record(owned_authority[0], authority_key, AUTHORITY_SCHEMA, "authority-invalid")
+        if owned_authority[0] != canonical_json(owned_record).encode("utf-8"):
+            reject("authority-invalid", authority_key + " is not canonical JSON")
+        _check_authority(owned_record, binding)
+        record = await observer.seal_authority(dict(binding))
+        _check_authority(record, binding)
+        if {k: v for k, v in owned_record.items() if k != "sealed_at"} != {k: v for k, v in record.items() if k != "sealed_at"}:
+            reject("authority-invalid", authority_key + " was not sealed by this observer for this binding")
+        authority_sha256 = owned_authority[1]
+    else:
+        record = await observer.seal_authority(dict(binding))
+        _check_authority(record, binding)
+        authority_sha256 = _publish_record(
+            repo, progress_path, root, record, ".tmp/authority/" + slug + ".json", authority_key, "authority-invalid",
+        )
+    updates = {event_id: {
+        "state": "complete",
+        "result_sha256": result_sha256,
+        "outcome": metadata["outcome"],
+        "finding_inventory": metadata["finding_inventory"],
+        "authority_path": authority_key,
+        "authority_sha256": authority_sha256,
+    }}
+    _write_ledger(
+        repo, progress_path, lambda text: _commit_text(text, updates=updates),
+        "complete", event_id, metadata["outcome"] + " " + result_key, now(),
+    )
+    return _complete_fields(event, result_sha256, metadata), False
+
+
+def _legacy_source(repo, root, source, adoption_key):
+    """Validate one publisher-owned review-legacy-source-adoption/v1 for `source`."""
+    _, _, state = read_journal(repo, root)
+    payload = _owned_artifact(repo, root, adoption_key, state["owned"].get(adoption_key), "legacy-adoption-invalid")
+    adoption = _load_record(payload, adoption_key, LEGACY_ADOPTION_SCHEMA, "legacy-adoption-invalid")
+    expected = {
+        "schema": LEGACY_ADOPTION_SCHEMA,
+        "source_event": source["id"],
+        "result_path": source["result_path"],
+        "result_sha256": source.get("result_sha256"),
+        "reviewed_head": source["reviewed_head"],
+        "outcome": adoption.get("outcome"),
+        "finding_inventory": adoption.get("finding_inventory"),
+    }
+    if adoption != expected or adoption["outcome"] not in BODY_OUTCOMES:
+        reject("legacy-adoption-invalid", adoption_key + " does not bind " + str(source["id"]))
+    _check_inventory(adoption["finding_inventory"], "legacy-adoption-invalid", "legacy adoption")
+    try:
+        result = guard(repo, source["result_path"], root)
+    except ArtifactBlocked as exc:
+        reject("legacy-adoption-invalid", str(exc))
+    if result.is_symlink() or not result.is_file() or sha256_bytes(result.read_bytes()) != source.get("result_sha256"):
+        reject("legacy-adoption-invalid", "the legacy result bytes changed")
+    return adoption, sha256_bytes(payload)
+
+
+def _source_inventory(repo, root, source, legacy_key):
+    """The sealed inventory of a re-review source, from its wrapper or its one legacy adoption.
+
+    A valid review-result/v1 wrapper always wins. Any caller of the ordinary
+    publisher can own an adoption file, so an adoption is consulted only for a
+    source whose immutable result is not a valid wrapper (a pre-wrapper result).
+    """
+    try:
+        metadata, _, _ = _verify_result(repo, root, source)
+    except Blocked as wrapper_error:
+        bound = source.get("source_adoption_path")
+        if legacy_key is None and bound is None:
+            raise wrapper_error
+        if legacy_key is not None and bound is not None and bound != legacy_key:
+            reject("legacy-adoption-invalid", str(source["id"]) + " already binds another adoption")
+        adoption, digest = _legacy_source(repo, root, source, legacy_key or bound)
+        if bound is not None:
+            if digest != source.get("source_adoption_sha256"):
+                reject("legacy-adoption-invalid", bound + " differs from its recorded digest")
+            return adoption["finding_inventory"], None
+        return adoption["finding_inventory"], {"source_adoption_path": legacy_key, "source_adoption_sha256": digest}
+    if legacy_key is not None:
+        reject("legacy-adoption-invalid", str(source["id"]) + " has a valid sealed wrapper; an adoption cannot replace it")
+    return metadata["finding_inventory"], None
+
+
+def verify_re_review(repo, progress_path, event_id, legacy_adoption):
+    root, _, events = _load(repo, progress_path)
+    event = _event(events, event_id)
+    if event.get("state") != "complete":
+        reject("event-not-complete", event_id)
+    source_id = event.get("re_review_of")
+    if event.get("kind") not in SOURCE_KINDS or not source_id:
+        reject("re-review-source-mismatch", event_id + " is not an explicit verifying re-review")
+    source = _event(events, source_id)
+    if (source.get("state") != "complete" or source.get("kind") != event.get("kind")
+            or source.get("subject") != event.get("subject") or _ordinal_of(source) + 1 != _ordinal_of(event)):
+        reject("re-review-source-mismatch", source_id + " is not the sequential source of " + event_id)
+    metadata, body, _ = _verify_result(repo, root, event)
+    _verified_authority(repo, root, event, body)
+    key = None
+    if legacy_adoption is not None:
+        parts = legacy_adoption.split("/")
+        if legacy_adoption.startswith("/") or ".." in parts:
+            raise ArgumentBlocked("--legacy-adoption must be scope-relative")
+        key = _scope_key(root, legacy_adoption)
+    inventory, adoption_fields = _source_inventory(repo, root, source, key)
+    current = {row["fingerprint"] for row in metadata["finding_inventory"]}
+    for row in inventory:
+        if row["fingerprint"] in current:
+            reject("finding-still-present", row["fingerprint"])
+    text = _ledger_text(repo, progress_path)
+    dispositions = _dispositions_of(text)
+    fixed = sorted(row["fingerprint"] for row in inventory)
+    applied = all(
+        dispositions.get(fp, {}).get("status") == "fixed" and dispositions[fp].get("resolved_by") == event_id for fp in fixed
+    )
+    if applied and adoption_fields is None:
+        return {
+            "source_event": source_id,
+            "fixed_fingerprints": fixed,
+            "derived_counts": _derived_counts(_rows_of(text), dispositions),
+        }, True
+    for row in inventory:
+        prior = dispositions.get(row["fingerprint"])
+        dispositions[row["fingerprint"]] = {
+            "fingerprint": row["fingerprint"],
+            "severity": row["severity"],
+            "status": "fixed",
+            "introduced_by": prior["introduced_by"] if prior else source_id,
+            "resolved_by": event_id,
+            "rationale": None,
+        }
+    updates = {source_id: adoption_fields} if adoption_fields else None
+    _write_ledger(
+        repo, progress_path, lambda text: _commit_text(text, updates=updates, dispositions=dispositions),
+        "verify-re-review", event_id, "fixed " + ",".join(fixed) if fixed else "fixed none", now(),
+    )
+    after = _ledger_text(repo, progress_path)
+    return {
+        "source_event": source_id,
+        "fixed_fingerprints": fixed,
+        "derived_counts": _derived_counts(_rows_of(after), _dispositions_of(after)),
+    }, False
+
+
+def defer(repo, progress_path, event_id, fingerprint, reason):
+    if not isinstance(reason, str) or not reason.strip():
+        raise ArgumentBlocked("defer requires a nonempty reason")
+    if not isinstance(fingerprint, str) or not fingerprint:
+        raise ArgumentBlocked("defer requires a fingerprint")
+    if not _frontmatter_safe(reason) or not _frontmatter_safe(fingerprint):
+        raise ArgumentBlocked("defer text cannot contain '---' or a line break")
+    root, _, events = _load(repo, progress_path)
+    event = _event(events, event_id)
+    if event.get("state") != "complete":
+        reject("event-not-complete", event_id)
+    if event.get("kind") == "fix":
+        reject("re-review-source-mismatch", "a fix event cannot change a disposition")
+    sealed = None
+    for candidate in events:
+        if candidate.get("state") != "complete":
+            continue
+        for row in _field_json(candidate, "finding_inventory", []):
+            if isinstance(row, dict) and row.get("fingerprint") == fingerprint:
+                _verify_result(repo, root, candidate)
+                sealed = (row, candidate["id"])
+                break
+        if sealed is not None:
+            break
+    if sealed is None:
+        reject("finding-unknown", fingerprint)
+    row, introduced_by = sealed
+    text = _ledger_text(repo, progress_path)
+    dispositions = _dispositions_of(text)
+    current = dispositions.get(fingerprint)
+    wanted = {
+        "fingerprint": fingerprint,
+        "severity": row["severity"],
+        "status": "deferred",
+        "introduced_by": current["introduced_by"] if current else introduced_by,
+        "resolved_by": event_id,
+        "rationale": reason,
+    }
+    result = {"fingerprint": fingerprint, "status": "deferred", "original_severity": row["severity"]}
+    if current is not None:
+        if current["status"] == "fixed":
+            reject("finding-fixed-terminal", fingerprint)
+        if current != wanted:
+            reject("disposition-conflict", fingerprint + " already has a different deferral")
+        result["derived_counts"] = _derived_counts(_rows_of(text), dispositions)
+        return result, True
+    dispositions[fingerprint] = wanted
+    _write_ledger(
+        repo, progress_path, lambda text: _commit_text(text, dispositions=dispositions),
+        "defer", event_id, fingerprint, now(),
+    )
+    after = _ledger_text(repo, progress_path)
+    result["derived_counts"] = _derived_counts(_rows_of(after), _dispositions_of(after))
+    return result, False
+
+
+def _gate_checks(repo, progress_path, event_id, restored):
+    parts = restored.split("/")
+    if not restored or restored.startswith("/") or ".." in parts or "." in parts or "" in parts:
+        raise ArgumentBlocked("--restored must be a scope-relative directory")
+    root, _, events = _load(repo, progress_path)
+    event = _event(events, event_id)
+    if event.get("state") != "complete":
+        reject("event-not-complete", event_id)
+    if event.get("kind") not in ("final", "standalone"):
+        reject("gate-kind-invalid", event_id + " is a " + str(event.get("kind")) + " event")
+    metadata, body, _ = _verify_result(repo, root, event)
+    if metadata["outcome"] != "clean":
+        reject("gate-not-clean", event_id + " sealed " + metadata["outcome"])
+    head = git_head(repo)
+    if event["reviewed_head"] != head:
+        reject("stale-head", event_id + " reviewed " + event["reviewed_head"] + ", HEAD is " + head)
+    dispositions = _dispositions_of(_ledger_text(repo, progress_path))
+    for row in sorted(metadata["finding_inventory"], key=lambda item: item["fingerprint"]):
+        disposition = dispositions.get(row["fingerprint"])
+        if disposition is None:
+            reject("finding-actionable", row["fingerprint"] + " lacks a terminal disposition")
+        if disposition["severity"] != row["severity"]:
+            reject("finding-actionable", row["fingerprint"] + " disposition severity differs")
+        if disposition["status"] == "fixed":
+            continue
+        if row["severity"] == "P3" and disposition["status"] == "deferred" and disposition.get("rationale"):
+            continue
+        reject("finding-actionable", row["fingerprint"] + " is " + row["severity"] + " and not fixed")
+    checked = _manifest_checked(repo, progress_path, root, event)
+    authority = _verified_authority(repo, root, event, body)
+    human = checked["required_reviewer_class"] == "human"
+    if authority.get("required_reviewer_class") != checked["required_reviewer_class"]:
+        reject("authority-invalid", "the authority record binds another reviewer class")
+    if human:
+        if event.get("approval_state") != "consumed" or authority.get("approval_sha256") is None:
+            reject("approval-required", event_id + " needs a consumed USER approval bound by its authority")
+        if authority.get("approval_sha256") != event.get("approval_sha256"):
+            reject("approval-required", event_id + " authority binds another approval")
+        _owned_artifact(repo, root, event.get("approval_path"), event.get("approval_sha256"), "approval-required")
+    bound = [
+        (_scope_key(root, event["result_path"]), event["result_sha256"]),
+        (event["manifest_path"], event["manifest_sha256"]),
+        (event["dispatch_receipt_path"], event["dispatch_receipt_sha256"]),
+        (event["authority_path"], event["authority_sha256"]),
+    ]
+    if human:
+        bound.append((event["approval_path"], event["approval_sha256"]))
+    for key, digest in bound:
+        try:
+            copy = guard(repo, root + "/" + restored + "/" + key, root)
+        except ArtifactBlocked as exc:
+            reject("restored-mismatch", str(exc))
+        if copy.is_symlink() or not copy.is_file() or sha256_bytes(copy.read_bytes()) != digest:
+            reject("restored-mismatch", restored + "/" + key + " does not restore the bound bytes")
+    generation = sha256_bytes(canonical_json(sorted(({"path": key, "sha256": digest} for key, digest in bound), key=lambda item: item["path"])).encode("utf-8"))
+    return generation
+
+
+def _require_custody(event_id, generation):
+    """Acceptance needs an independent custody anchor for the restored generation.
+
+    Local restored copies and owned authority files are not their own trust root
+    (plan: Durable custody and invalidation). No anchor verifier exists yet (U4
+    owns it), so every gate fails closed here, after all local checks pass, and
+    no review_gate is persisted.
+    """
+    reject("custody-unproved", event_id + ": no independent custody anchor verifies generation " + generation)
+
+
+def set_gate(repo, progress_path, event_id, restored):
+    generation = _gate_checks(repo, progress_path, event_id, restored)
+    _require_custody(event_id, generation)
+
+
+def verify_gate(repo, progress_path, event_id, restored):
+    generation = _gate_checks(repo, progress_path, event_id, restored)
+    _require_custody(event_id, generation)
+
+
 # CLI -----------------------------------------------------------------------
 
 
@@ -1303,6 +1980,28 @@ def parser():
     cancel_parser.add_argument("--progress-path", required=True)
     cancel_parser.add_argument("--event", required=True)
     cancel_parser.add_argument("--reason", required=True)
+    complete_parser = subs.add_parser("complete")
+    complete_parser.add_argument("--repo", required=True)
+    complete_parser.add_argument("--progress-path", required=True)
+    complete_parser.add_argument("--event", required=True)
+    complete_parser.add_argument("--body-source")
+    rereview_parser = subs.add_parser("verify-re-review")
+    rereview_parser.add_argument("--repo", required=True)
+    rereview_parser.add_argument("--progress-path", required=True)
+    rereview_parser.add_argument("--event", required=True)
+    rereview_parser.add_argument("--legacy-adoption")
+    defer_parser = subs.add_parser("defer")
+    defer_parser.add_argument("--repo", required=True)
+    defer_parser.add_argument("--progress-path", required=True)
+    defer_parser.add_argument("--event", required=True)
+    defer_parser.add_argument("--fingerprint", required=True)
+    defer_parser.add_argument("--reason", required=True)
+    for name in ("set-gate", "verify-gate"):
+        gate_parser = subs.add_parser(name)
+        gate_parser.add_argument("--repo", required=True)
+        gate_parser.add_argument("--progress-path", required=True)
+        gate_parser.add_argument("--event", required=True)
+        gate_parser.add_argument("--restored", required=True)
     return root
 
 
@@ -1366,6 +2065,16 @@ async def invoke(argv, observer=None):
             result, reused = await consume_answer(repo, args.progress_path, args.event, observer)
         elif args.operation == "cancel-approval":
             result, reused = cancel_approval(repo, args.progress_path, args.event, args.reason)
+        elif args.operation == "complete":
+            result, reused = await complete(repo, args.progress_path, args.event, args.body_source, observer)
+        elif args.operation == "verify-re-review":
+            result, reused = verify_re_review(repo, args.progress_path, args.event, args.legacy_adoption)
+        elif args.operation == "defer":
+            result, reused = defer(repo, args.progress_path, args.event, args.fingerprint, args.reason)
+        elif args.operation == "set-gate":
+            result, reused = set_gate(repo, args.progress_path, args.event, args.restored)
+        elif args.operation == "verify-gate":
+            result, reused = verify_gate(repo, args.progress_path, args.event, args.restored)
         else:
             raise ArgumentBlocked("unknown operation " + str(operation))
     except ArgumentBlocked as exc:

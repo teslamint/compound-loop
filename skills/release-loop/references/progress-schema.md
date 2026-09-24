@@ -139,6 +139,8 @@ review_events:
     approval_receipt_sha256: <64-char lowercase SHA-256 or null>
     approval_path: <scope-relative path or null>
     approval_sha256: <64-char lowercase SHA-256 or null>
+    authority_path: <scope-relative observer-authority/v1 path or null while started>
+    authority_sha256: <64-char lowercase SHA-256 or null>
 finding_dispositions:
   - fingerprint: <stable reviewing fingerprint>
     severity: P0 | P1 | P2 | P3
@@ -272,6 +274,11 @@ The CLI path is `skills/release-loop/scripts/run-artifact-integrity.py`.
 - Terminal triage may set `deferred` only with a rationale. Record its original severity. Deferred findings remain in accounting, but only deferred P3 may satisfy a clean gate. P0-P2 require `fixed`.
 - Derive `review_counts` after every registry transition. Count complete events by kind. Derive finding totals from current disposition rows. Never increment these counters directly.
 - Write the event or disposition transition, derived counters, result pointer, and evidence Log line in one ledger edit. Replaying one event ID changes none of them.
+- `finding_inventory` in an event row is one line of canonical JSON. Each `finding_dispositions` value is canonical JSON, so rationale text needs no escaping.
+- Completion needs the live observer. The sealed body must equal the bytes the bound worker returned, and the replay run must be observed.
+- Completion publishes one `observer-authority/v1` record sealed by that observer. An owned record is adopted only when the live observer re-seals the same record, apart from its seal time.
+- `set-gate` and `verify-gate` check the clean exact-head event, terminal dispositions, authority, human approval, and restored copies.
+- Local copies and ordinarily published files are not a trust root. Without an independent custody anchor, both gate commands block with `custody-unproved` and write nothing.
 - `final_action.status` has exactly three transitions: `predicted → determined` in the same edit as its Log line, when the exact command becomes knowable; `determined → predicted` on invalidation (PR closed, new commits on the branch) with the reason logged in the same edit; `determined → executed` in the same edit as the evidence Log line and `merged: true` — the two fields never disagree across a write.
 - The `feature:` field stores one validated `feature_slug`. Consumers reject empty, uppercase, separator, dot-segment, or reserved `resume` values. They never silently normalize a stored value.
 - The canonical destination evidence is one Log line with the exact marker `archive-destination: <path>`. For interrupted reruns, that logged path is authoritative and must be reused without recalculating a collision suffix.

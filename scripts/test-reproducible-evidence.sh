@@ -122,6 +122,9 @@ case "$mode:$case_name" in
   unit:event-approval)
     cd "$ROOT" && exec python3 "$HARNESS_DIR/event-approval.test.py"
     ;;
+  unit:event-authority)
+    cd "$ROOT" && exec python3 "$HARNESS_DIR/event-authority.test.py"
+    ;;
 esac
 
 case "$mode:$transition" in
@@ -180,6 +183,34 @@ case "$mode:$transition" in
       exit 2
     fi
     cd "$ROOT" && exec python3 "$HARNESS_DIR/event-approval-matrix.test.py" --matrix T7 --outcome "$outcome"
+    ;;
+  matrix:T8)
+    if [ "$outcome" = "forced-failure" ] && [ "$fault" != "before-event-replace" ]; then
+      echo "FAIL: [reproducible-evidence] T8 forced-failure requires --fault before-event-replace" >&2
+      exit 2
+    fi
+    cd "$ROOT" && exec python3 "$HARNESS_DIR/event-authority-matrix.test.py" --matrix T8 --outcome "$outcome"
+    ;;
+  matrix:T15)
+    if [ "$outcome" = "forced-failure" ] && [ "$fault" != "before-defer-replace" ]; then
+      echo "FAIL: [reproducible-evidence] T15 forced-failure requires --fault before-defer-replace" >&2
+      exit 2
+    fi
+    cd "$ROOT" && exec python3 "$HARNESS_DIR/event-authority-matrix.test.py" --matrix T15 --outcome "$outcome"
+    ;;
+  matrix:T16)
+    if [ "$outcome" = "forced-failure" ] && [ "$fault" != "before-fixed-replace" ]; then
+      echo "FAIL: [reproducible-evidence] T16 forced-failure requires --fault before-fixed-replace" >&2
+      exit 2
+    fi
+    cd "$ROOT" && exec python3 "$HARNESS_DIR/event-authority-matrix.test.py" --matrix T16 --outcome "$outcome"
+    ;;
+  matrix:T17)
+    if [ "$outcome" = "forced-failure" ] && [ "$fault" != "before-gate-replace" ]; then
+      echo "FAIL: [reproducible-evidence] T17 forced-failure requires --fault before-gate-replace" >&2
+      exit 2
+    fi
+    cd "$ROOT" && exec python3 "$HARNESS_DIR/event-authority-matrix.test.py" --matrix T17 --outcome "$outcome"
     ;;
 esac
 
