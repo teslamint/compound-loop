@@ -124,6 +124,13 @@ review_events:
     re_review_of: <prior unit, final, or standalone event ID; otherwise null>
     source_adoption_path: <immutable legacy-source adoption path or null>
     source_adoption_sha256: <64-char lowercase SHA-256 or null>
+    requirements_source: plan | caller-requirements  # fixed at allocation
+    manifest_path: <scope-relative path or null>
+    manifest_sha256: <64-char lowercase SHA-256 or null>
+    source_inventory_sha256: <64-char lowercase SHA-256 or null>
+    dispatch_attempts: <integer; 0 at allocation>
+    dispatch_receipt_path: <scope-relative latest bound receipt path or null>
+    dispatch_receipt_sha256: <64-char lowercase SHA-256 or null>
 finding_dispositions:
   - fingerprint: <stable reviewing fingerprint>
     severity: P0 | P1 | P2 | P3
@@ -213,6 +220,14 @@ The CLI path is `skills/release-loop/scripts/run-artifact-integrity.py`.
 - `review_events` is append-only. Derive the next ordinal from the ledger: the first is 1, then each kind and subject advances without gaps. Only a matching started row replays. Duplicate, conflicting, or gapped rows block.
 - Reserve one round-specific `result_path` in the started row. Persist `outcome: null` before dispatch. A `fix` row names `source_review_event`; a source re-review names `re_review_of`. A completed row never dispatches again.
 - Persist a started `fix` row before each fixer dispatch. A fixer invocation without that durable row blocks before dispatch.
+- `requirements_source` is fixed at allocation: `plan` when the ledger `plan:` is non-null, else `caller-requirements`. Reject every later change.
+- Bind the manifest before dispatch. An identical rebind is idempotent. A different rebind blocks.
+- Dispatch requires a live native observer. Missing observer authority blocks before any write.
+- A dispatch receipt is one immutable owned file. Never rewrite a published receipt.
+- A redispatch revokes the prior worker first. Retain every prior receipt.
+- Dispatch arms the scoped replay capability only. It never submits the task.
+- Standalone initialization supports `phase: plan` and `phase: review`. Plan accepts a draft plan/v1; review takes a subject and writes `plan: null`.
+- `release-reservation` removes one scope only when it is a real empty directory without a ledger. Otherwise it blocks and changes nothing.
 - A historical fix-event migration uses one publisher-owned `review-fix-event-migration/v1` adoption. Validate it with `validate-fix-event-migration.py` before editing the ledger.
 - Each migrated row binds one source review, one signed full fix commit, and one publisher-owned fixer report. The adoption binds all rows by path and SHA-256.
 - Reject a missing adoption, a wrong source, an unsigned commit, a report mismatch, a duplicate row, an ordinal gap, and a conflicting replay.

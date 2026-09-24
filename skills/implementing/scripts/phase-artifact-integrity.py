@@ -35,6 +35,20 @@ def reject(kind, detail):
     raise Blocked(kind + ": " + detail)
 
 
+def now():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def make_scope_directory(path):
+    path.mkdir(parents=True, exist_ok=True)
+
+
+def replace_ledger(path, text):
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(text, encoding="utf-8")
+    os.replace(str(temporary), str(path))
+
+
 def repo_relative(value):
     path = PurePosixPath(value)
     if path.is_absolute() or not path.parts or ".." in path.parts:
@@ -144,7 +158,8 @@ def add_allowed_path(allowed, root, relative):
 def audit_resume(repo, progress_relative, plan_relative):
     progress, values = validate_core_progress(repo, progress_relative)
     root = values["artifact_root"]
-    if values.get("plan") != plan_relative:
+    expected_plan = plan_relative if plan_relative is not None else "null"
+    if values.get("plan") != expected_plan:
         reject("invalid plan", "ledger plan path mismatch")
     tracked = git_tracked(repo, root)
     if tracked:
@@ -174,15 +189,35 @@ def audit_resume(repo, progress_relative, plan_relative):
     return progress
 
 
-def initialize(repo, plan_value):
-    plan, plan_relative = repository_file(repo, plan_value, "plan")
-    repo = repo.resolve(strict=True)
-    values = fields(plan, "plan")
-    if values.get("schema") != "plan/v1" or values.get("status") != "approved":
-        reject("invalid plan", "approved plan/v1 required")
-    stem = plan.stem
-    if not FEATURE_PATTERN.fullmatch(stem) or stem == "resume":
-        reject("invalid plan filename stem", stem)
+def initialize(repo, plan_value, phase="implement", subject=None):
+    if phase == "implement":
+        plan, plan_relative = repository_file(repo, plan_value, "plan")
+        repo = repo.resolve(strict=True)
+        values = fields(plan, "plan")
+        if values.get("schema") != "plan/v1" or values.get("status") != "approved":
+            reject("invalid plan", "approved plan/v1 required")
+        stem = plan.stem
+        if not FEATURE_PATTERN.fullmatch(stem) or stem == "resume":
+            reject("invalid plan filename stem", stem)
+    elif phase == "plan":
+        plan, plan_relative = repository_file(repo, plan_value, "plan")
+        repo = repo.resolve(strict=True)
+        values = fields(plan, "plan")
+        if values.get("schema") != "plan/v1" or values.get("status") not in ("draft", "approved"):
+            reject("invalid plan", "draft plan/v1 required")
+        stem = plan.stem
+        if not FEATURE_PATTERN.fullmatch(stem) or stem == "resume":
+            reject("invalid plan filename stem", stem)
+    elif phase == "review":
+        if plan_value is not None:
+            reject("invalid arguments", "review initialization accepts no plan")
+        repo = repo.resolve(strict=True)
+        stem = subject if subject is not None else ""
+        if not FEATURE_PATTERN.fullmatch(stem) or stem == "resume":
+            reject("invalid subject", stem)
+        plan_relative = None
+    else:
+        reject("invalid arguments", "unknown phase " + str(phase))
     root_rel = ".release-loop/runs/" + stem
     progress_rel = root_rel + "/progress.md"
     progress = guard(repo, progress_rel, root_rel)
@@ -193,9 +228,8 @@ def initialize(repo, plan_value):
     entries = [] if not progress.parent.exists() else [p.relative_to(repo).as_posix() for p in progress.parent.rglob("*")]
     if entries or tracked:
         reject("artifact scope collision", ", ".join(sorted(set(entries + tracked))))
-    progress.parent.mkdir(parents=True, exist_ok=True)
-    temporary = progress.with_name("progress.md.tmp")
-    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    make_scope_directory(progress.parent)
+    timestamp = now()
     branch_result = subprocess.run(("git", "symbolic-ref", "--short", "HEAD"), cwd=str(repo), text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if branch_result.returncode or not branch_result.stdout.strip():
         reject("invalid repository", "detached HEAD")
@@ -214,15 +248,15 @@ def initialize(repo, plan_value):
         "schema: release-loop/v1\n"
         "feature: " + stem + "\n"
         "artifact_root: " + root_rel + "\n"
-        "phase: implement\n"
+        "phase: " + phase + "\n"
         "phase_status: in-progress\n"
-        "started: " + now + "\n"
-        "updated: " + now + "\n"
+        "started: " + timestamp + "\n"
+        "updated: " + timestamp + "\n"
         "branch: " + branch + "\n"
         "base_branch: " + base_branch + "\n"
         "flags: []\n"
         "spec: null\n"
-        "plan: " + plan_relative + "\n"
+        "plan: " + (plan_relative if plan_relative is not None else "null") + "\n"
         "retro: null\n"
         "design_approved: null\n"
         "ship_approved: null\n"
@@ -231,7 +265,7 @@ def initialize(repo, plan_value):
         "  status: predicted\n"
         "  command: null\n"
         "  marker: null\n"
-        "  updated: " + now + "\n"
+        "  updated: " + timestamp + "\n"
         "current_unit: null\n"
         "ci_attempts: 0\n"
         "review_rounds: 0\n"
@@ -243,7 +277,7 @@ def initialize(repo, plan_value):
         "blocked_reason: null\n"
         "review_counts:\n"
         "  completeness: exact\n"
-        "  counting_started_at: " + now + "\n"
+        "  counting_started_at: " + timestamp + "\n"
         "  unit_passes: 0\n"
         "  fix_rounds: 0\n"
         "  final_passes: 0\n"
@@ -262,9 +296,26 @@ def initialize(repo, plan_value):
         "rewrite_results: []\n"
         "---\n\n## Log\n\n- standalone initialize: complete record published\n"
     )
-    temporary.write_text(body, encoding="utf-8")
-    os.replace(str(temporary), str(progress))
+    replace_ledger(progress, body)
     return progress, "new"
+
+
+def release_reservation(repo, scope_value):
+    repo = repo.resolve(strict=True)
+    rel = repo_relative(scope_value)
+    if len(rel.parts) != 3 or rel.parts[:2] != (".release-loop", "runs"):
+        reject("path boundary", "invalid scope path " + scope_value)
+    root_rel = rel.as_posix()
+    target = guard(repo, root_rel, root_rel, allow_root=True)
+    if not target.is_dir():
+        reject("artifact scope collision", "scope is not a directory")
+    if (target / "progress.md").exists():
+        reject("artifact scope collision", "scope holds a ledger")
+    entries = [p.relative_to(repo).as_posix() for p in target.rglob("*")]
+    if entries:
+        reject("artifact scope collision", ", ".join(sorted(entries)))
+    target.rmdir()
+    return {"scope": root_rel, "state": "released"}
 
 
 def parser():
@@ -272,7 +323,9 @@ def parser():
     commands = root.add_subparsers(dest="command", required=True)
     init = commands.add_parser("initialize")
     init.add_argument("--repo", required=True)
-    init.add_argument("--plan", required=True)
+    init.add_argument("--plan")
+    init.add_argument("--phase", choices=("implement", "plan", "review"), default="implement")
+    init.add_argument("--subject")
     pub = commands.add_parser("publish")
     pub.add_argument("--repo", required=True)
     pub.add_argument("--progress-path", required=True)
@@ -281,6 +334,9 @@ def parser():
     compensation = commands.add_parser("compensate")
     compensation.add_argument("--repo", required=True)
     compensation.add_argument("--progress-path", required=True)
+    reservation = commands.add_parser("release-reservation")
+    reservation.add_argument("--repo", required=True)
+    reservation.add_argument("--scope", required=True)
     return root
 
 
@@ -290,11 +346,24 @@ def main():
         repo = Path(args.repo).absolute()
         physical_repo = repo.resolve(strict=True)
         if args.command == "initialize":
-            progress, state = initialize(repo, args.plan)
+            if args.phase == "review":
+                if args.plan is not None:
+                    reject("invalid arguments", "review initialization accepts no plan")
+                if args.subject is None:
+                    reject("invalid arguments", "review initialization requires --subject")
+                progress, state = initialize(repo, None, phase="review", subject=args.subject)
+            else:
+                if args.plan is None:
+                    reject("invalid arguments", "--plan is required")
+                if args.subject is not None:
+                    reject("invalid arguments", "plan/implement initialization accepts no --subject")
+                progress, state = initialize(repo, args.plan, phase=args.phase)
             payload = {"artifact_root": progress.parent.relative_to(physical_repo).as_posix(), "progress_path": progress.relative_to(physical_repo).as_posix(), "state": state}
         elif args.command == "publish":
             target, sha, state = publish_phase_artifact(repo, args.progress_path, args.source, args.target)
             payload = {"progress_path": args.progress_path, "sha256": sha, "state": state, "target": target.relative_to(physical_repo).as_posix()}
+        elif args.command == "release-reservation":
+            payload = release_reservation(repo, args.scope)
         else:
             state = compensate_phase_artifact(repo, args.progress_path)
             payload = {"progress_path": args.progress_path, "state": state}

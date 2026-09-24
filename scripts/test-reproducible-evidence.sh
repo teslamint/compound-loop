@@ -116,6 +116,9 @@ case "$mode:$case_name" in
   unit:plan-matrix-contract)
     cd "$ROOT" && exec python3 "$HARNESS_DIR/plan-matrix-contract.test.py"
     ;;
+  unit:event-binding)
+    cd "$ROOT" && exec python3 "$HARNESS_DIR/event-binding.test.py"
+    ;;
 esac
 
 case "$mode:$transition" in
@@ -125,6 +128,34 @@ case "$mode:$transition" in
       exit 2
     fi
     cd "$ROOT" && exec python3 "$HARNESS_DIR/source-contract.test.py" --matrix T1 --outcome "$outcome"
+    ;;
+  matrix:T0)
+    if [ "$outcome" = "forced-failure" ] && [ "$fault" != "after-owned-directory" ]; then
+      echo "FAIL: [reproducible-evidence] T0 forced-failure requires --fault after-owned-directory" >&2
+      exit 2
+    fi
+    cd "$ROOT" && exec python3 "$HARNESS_DIR/event-matrix.test.py" --matrix T0 --outcome "$outcome"
+    ;;
+  matrix:T2)
+    if [ "$outcome" = "forced-failure" ] && [ "$fault" != "after-event-reservation" ]; then
+      echo "FAIL: [reproducible-evidence] T2 forced-failure requires --fault after-event-reservation" >&2
+      exit 2
+    fi
+    cd "$ROOT" && exec python3 "$HARNESS_DIR/event-matrix.test.py" --matrix T2 --outcome "$outcome"
+    ;;
+  matrix:T14)
+    if [ "$outcome" = "forced-failure" ] && [ "$fault" != "before-manifest-binding-replace" ]; then
+      echo "FAIL: [reproducible-evidence] T14 forced-failure requires --fault before-manifest-binding-replace" >&2
+      exit 2
+    fi
+    cd "$ROOT" && exec python3 "$HARNESS_DIR/event-matrix.test.py" --matrix T14 --outcome "$outcome"
+    ;;
+  matrix:T18)
+    if [ "$outcome" = "forced-failure" ] && [ "$fault" != "before-dispatch-binding-replace" ]; then
+      echo "FAIL: [reproducible-evidence] T18 forced-failure requires --fault before-dispatch-binding-replace" >&2
+      exit 2
+    fi
+    cd "$ROOT" && exec python3 "$HARNESS_DIR/event-matrix.test.py" --matrix T18 --outcome "$outcome"
     ;;
 esac
 

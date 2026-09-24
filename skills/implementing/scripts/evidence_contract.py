@@ -335,7 +335,21 @@ def derive_source(repo: Path, root: str, values: dict[str, object], event: dict[
     caller_relative = f"evidence/caller-requirements/{event_slug(str(event['id']))}.json"
     caller_path = scope_path(repo, root, caller_relative)
     caller_present = caller_path.exists() or caller_path.is_symlink()
-    if plan is not None and caller_present:
+    declared = event.get("requirements_source")
+    if declared is not None and declared not in ("plan", "caller-requirements"):
+        block("source-contract-ambiguous", f"unknown requirements_source {declared}")
+    if declared == "plan":
+        if plan is None:
+            block("source-contract-missing", "requirements_source is plan but the ledger binds no plan")
+    elif declared == "caller-requirements":
+        if plan is not None:
+            block("source-contract-ambiguous", "requirements_source is caller-requirements but the ledger binds a plan")
+        if not caller_present:
+            block("source-contract-missing", "requirements_source is caller-requirements but the caller record is absent")
+        inventory = caller_inventory(repo, root, head, event, caller_relative)
+        digest = sha256_bytes(owned_bytes(repo, root, caller_relative, "caller-requirements-not-owned"))
+        return {"kind": "caller-requirements", "path": caller_relative, "selector": None, "sha256": digest}, inventory
+    elif plan is not None and caller_present:
         block("source-contract-ambiguous", "both a plan and caller requirements are bound")
     if plan is not None:
         try:
