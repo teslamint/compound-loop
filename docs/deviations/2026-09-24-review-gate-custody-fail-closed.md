@@ -41,3 +41,14 @@ No `review_gate` is persisted in U2.3, and `gate-absent` is unreachable.
 The USER directive in this session governs this deviation.
 The approved plan and work packet stay unchanged as historical authority.
 U2.3 records the fail-closed state; U4 carries the remaining T17 obligation.
+
+## Resolution in U4
+
+U4 adds `skills/implementing/scripts/evidence_store.py` and connects the gate to it.
+The gate reads the custody anchor from the live `refs/notes/compound-loop-evidence` ref only.
+It reads the durable bundle from the closed custody profile in local Git config only.
+With a matching anchor and restored generation, `set-gate` persists `review_gate {event_id, head}`.
+`verify-gate` requires that stored gate and writes nothing.
+Without an anchor, both commands still block with `custody-unproved` and write nothing.
+Ordinary publication can no longer write `reviews/authority/`; only `complete` publishes there.
+T17 now proves all six outcomes, including success and rerun, in `event-authority-matrix.test.py`.

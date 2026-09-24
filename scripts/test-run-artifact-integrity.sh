@@ -1699,7 +1699,7 @@ class ReviewFixture:
         keys = [str(event["result_path"])[len(self.root) + 1:]]
         keys += [str(event[key]) for key in ("manifest_path", "dispatch_receipt_path", "authority_path", "approval_path") if event.get(key)]
         for key in keys:
-            target = self.repo / self.root / dest / key
+            target = self.repo / self.root / dest / "members" / key
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes((self.repo / self.root / key).read_bytes())
         return dest

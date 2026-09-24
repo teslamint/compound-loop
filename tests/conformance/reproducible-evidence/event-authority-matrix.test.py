@@ -894,7 +894,7 @@ T16_STATES = {
 }
 
 
-# T17: the review gate is fail-closed on independent custody -----------------
+# T17: the review gate persists only over an anchored, restored generation ----
 
 T17_FAULT = "before-gate-replace"
 
@@ -916,175 +916,142 @@ def counting_replace(module):
         setattr(module, "replace_ledger", real)
 
 
-def human_fixture():
-    """A plan-phase fixture whose plan carries a USER-gated row."""
-    return ef.EventFixture(phase="plan", human=True)
-
-
-def human_clean_event(fx, observer, approve=True, restore=True):
-    """A completed human-class clean event; approval and restore are optional.
-
-    Approval, when requested, is consumed before completion so the event's
-    authority carries a consumed USER approval.
-    """
-    event_id, handle, _ = sealed_event(fx, observer, human=approve)
-    if restore:
-        fx.restore(event_id, RESTORED)
-    return event_id, handle
+def anchored_event(custody, observer, approve=True, restored=RESTORED):
+    """A completed human-class clean event with archived, anchored, exported, and restored custody."""
+    event_id = sealed_event(custody.fx, observer, human=approve)[0]
+    if approve:
+        custody.custody_chain(event_id, observer, restored)
+    return event_id
 
 
 def observe_t17(outcome):
+    import custody_fixture as cf
     record = {"outcome": outcome, "transition": "T17", "fault_name": T17_FAULT, "mechanism_fired": False}
-    fx = human_fixture()
+    custody = cf.CustodyFixture(human=True)
+    fx = custody.fx
     try:
         before_project = project_state(fx)
         before_scope = scope_state(fx)
         observer = ef.FixtureObserver()
         if outcome == "success":
-            event_id, _ = human_clean_event(fx, observer)
-            before_gate = gate_of(fx)
-            before_ledger = fx.ledger_bytes()
+            event_id = anchored_event(custody, observer)
             with counting_replace(ef.events) as calls:
                 set_code, set_envelope = gate_run(fx, "set-gate", event_id)
                 verify_code, verify_envelope = gate_run(fx, "verify-gate", event_id)
             record.update(
-                state="custody-unproved", operation="set-gate", event_id=event_id,
-                set_exit=set_code, set_diagnostic=set_envelope.get("diagnostic"),
-                set_detail=set_envelope.get("detail"),
-                verify_exit=verify_code, verify_diagnostic=verify_envelope.get("diagnostic"),
-                verify_detail=verify_envelope.get("detail"),
-                gate=gate_of(fx), gate_unchanged=gate_of(fx) == before_gate,
-                ledger_unchanged=fx.ledger_bytes() == before_ledger,
+                state="gate-persisted", operation="set-gate", event_id=event_id,
+                set_exit=set_code, set_reused=set_envelope.get("reused"),
+                verify_exit=verify_code, verify_reused=verify_envelope.get("reused"),
+                gate_is_event_head=gate_of(fx) == {"event_id": event_id, "head": fx.head},
                 replace_ledger_calls=len(calls),
                 approval_state=unbound(fx.event(event_id)["approval_state"]),
-                result_relative=result_relative(fx, event_id),
-                dispositions=dispositions_of(fx), counts=counts_of(fx),
             )
         elif outcome == "forced-failure":
-            event_id, _ = human_clean_event(fx, observer)
-            before_gate = gate_of(fx)
+            event_id = anchored_event(custody, observer)
             before_ledger = fx.ledger_bytes()
-            with counting_replace(ef.events) as calls:
-                try:
-                    with interrupting_before(ef.events, "replace_ledger"):
-                        code, envelope = gate_run(fx, "set-gate", event_id)
-                except ef.Cancelled as exc:
-                    record["cancelled"] = str(exc)
-                    code, envelope = None, {}
-                else:
-                    record["cancelled"] = None
+            try:
+                with interrupting_before(ef.events, "replace_ledger"):
+                    gate_run(fx, "set-gate", event_id)
+            except ef.Cancelled as exc:
+                record["mechanism_fired"] = True
+                record["cancelled"] = str(exc)
             record.update(
-                state="no-ledger-write", operation="set-gate", event_id=event_id,
-                exit_code=code, diagnostic=envelope.get("diagnostic"), detail=envelope.get("detail"),
-                fault_never_reached=record["cancelled"] is None,
-                gate=gate_of(fx), gate_unchanged=gate_of(fx) == before_gate,
-                ledger_unchanged=fx.ledger_bytes() == before_ledger,
-                replace_ledger_calls=len(calls),
+                state="interrupted-before-replace", operation="set-gate", event_id=event_id,
+                gate=gate_of(fx), ledger_unchanged=fx.ledger_bytes() == before_ledger,
             )
         elif outcome == "rerun":
-            event_id, _ = human_clean_event(fx, observer)
-            before_gate = gate_of(fx)
-            before_ledger = fx.ledger_bytes()
+            event_id = anchored_event(custody, observer)
+            try:
+                with interrupting_before(ef.events, "replace_ledger"):
+                    gate_run(fx, "set-gate", event_id)
+            except ef.Cancelled:
+                record["mechanism_fired"] = True
+            interrupted_gate = gate_of(fx)
             with counting_replace(ef.events) as calls:
-                set_code, set_envelope = gate_run(fx, "set-gate", event_id)
-                verify_code, verify_envelope = gate_run(fx, "verify-gate", event_id)
-                again_code, again_envelope = gate_run(fx, "set-gate", event_id)
+                first_code, first = gate_run(fx, "set-gate", event_id)
+                second_code, second = gate_run(fx, "set-gate", event_id)
+            ef.git(fx.repo, "commit", "-q", "--allow-empty", "-m", "later")
+            stale_code, stale = gate_run(fx, "verify-gate", event_id)
             record.update(
-                state="no-ledger-write", operation="set-gate", event_id=event_id,
-                set_exit=set_code, set_diagnostic=set_envelope.get("diagnostic"),
-                verify_exit=verify_code, verify_diagnostic=verify_envelope.get("diagnostic"),
-                again_exit=again_code, again_diagnostic=again_envelope.get("diagnostic"),
-                diagnostics_agree=len({
-                    set_envelope.get("diagnostic"), verify_envelope.get("diagnostic"),
-                    again_envelope.get("diagnostic"),
-                }) == 1,
-                reused=any(envelope.get("reused") for envelope in (set_envelope, verify_envelope, again_envelope)),
-                gate=gate_of(fx), gate_unchanged=gate_of(fx) == before_gate,
-                ledger_unchanged=fx.ledger_bytes() == before_ledger,
-                replace_ledger_calls=len(calls),
+                state="gate-persisted-once", operation="set-gate", event_id=event_id,
+                interrupted_gate=interrupted_gate, first_exit=first_code, first_reused=first.get("reused"),
+                second_exit=second_code, second_reused=second.get("reused"), replace_ledger_calls=len(calls),
+                gate_is_event_head=gate_of(fx) == {"event_id": event_id, "head": fx.head},
+                stale_diagnostic=stale.get("diagnostic"),
             )
         elif outcome == "compensation":
-            event_id, _ = human_clean_event(fx, observer)
-            before_gate = gate_of(fx)
+            first_event = anchored_event(custody, observer, restored="verification/first")
+            code, envelope = gate_run(fx, "set-gate", first_event, restored="verification/first")
+            if code:
+                raise AssertionError(envelope)
+            prior = gate_of(fx)
+            second_event = anchored_event(custody, observer, restored="verification/second")
             before_ledger = fx.ledger_bytes()
-            set_code, set_envelope = gate_run(fx, "set-gate", event_id)
-            with counting_replace(ef.events) as calls:
-                verify_code, verify_envelope = gate_run(fx, "verify-gate", event_id)
+            try:
+                with interrupting_before(ef.events, "replace_ledger"):
+                    gate_run(fx, "set-gate", second_event, restored="verification/second")
+            except ef.Cancelled:
+                record["mechanism_fired"] = True
+            retained_code, retained = gate_run(fx, "verify-gate", first_event, restored="verification/first")
             record.update(
-                state="prior-gate-retained", operation="set-gate", event_id=event_id,
-                set_exit=set_code, set_diagnostic=set_envelope.get("diagnostic"),
-                verify_exit=verify_code, verify_diagnostic=verify_envelope.get("diagnostic"),
-                diagnostics_agree=set_envelope.get("diagnostic") == verify_envelope.get("diagnostic"),
-                gate=gate_of(fx), gate_unchanged=gate_of(fx) == before_gate,
-                ledger_unchanged=fx.ledger_bytes() == before_ledger,
-                replace_ledger_calls=len(calls),
+                state="prior-gate-retained", operation="set-gate", event_id=second_event,
+                prior_is_first=prior == {"event_id": first_event, "head": fx.head},
+                gate_is_prior=gate_of(fx) == prior, ledger_unchanged=fx.ledger_bytes() == before_ledger,
+                retained_exit=retained_code, retained_generation=retained.get("result", {}).get("generation_sha256") is not None,
             )
         elif outcome == "headless":
-            event_id, _ = human_clean_event(fx, observer, approve=False, restore=False)
+            event_id = anchored_event(custody, observer, approve=False)
             row = fx.event(event_id)
-            before_gate = gate_of(fx)
             before_ledger = fx.ledger_bytes()
             with counting_replace(ef.events) as calls:
                 code, envelope = gate_run(fx, "set-gate", event_id, restored="verification/absent")
             record.update(
                 state="approval-required", operation="set-gate", event_id=event_id,
-                exit_code=code, diagnostic=envelope.get("diagnostic"), detail=envelope.get("detail"),
-                approval_state=unbound(row["approval_state"]),
-                approval_requests=unbound(row["approval_requests"]),
-                restored="verification/absent",
-                gate=gate_of(fx), gate_unchanged=gate_of(fx) == before_gate,
-                ledger_unchanged=fx.ledger_bytes() == before_ledger,
-                replace_ledger_calls=len(calls),
+                exit_code=code, diagnostic=envelope.get("diagnostic"),
+                approval_state=unbound(row["approval_state"]), gate=gate_of(fx),
+                ledger_unchanged=fx.ledger_bytes() == before_ledger, replace_ledger_calls=len(calls),
+                evidence_ref_absent=custody.ref_tip() is None,
             )
         elif outcome == "abort":
-            event_id, _ = human_clean_event(fx, observer)
-            before_gate = gate_of(fx)
-            before_ledger = fx.ledger_bytes()
-            with counting_replace(ef.events) as calls:
-                try:
-                    with interrupting_after(ef.events, "replace_ledger"):
-                        first_code, first = gate_run(fx, "set-gate", event_id)
-                except ef.Cancelled as exc:
-                    record["after_gate"] = str(exc)
-                    first_code, first = None, {}
-                else:
-                    record["after_gate"] = None
+            event_id = anchored_event(custody, observer)
+            try:
+                with interrupting_after(ef.events, "replace_ledger"):
+                    gate_run(fx, "set-gate", event_id)
+            except ef.Cancelled:
+                record["mechanism_fired"] = True
+            after = gate_of(fx)
+            verify_code, _ = gate_run(fx, "verify-gate", event_id)
             record.update(
-                state="no-ledger-write", operation="set-gate", event_id=event_id,
-                first_exit=first_code, first_diagnostic=first.get("diagnostic"),
-                fault_never_reached=record["after_gate"] is None,
-                gate=gate_of(fx), gate_unchanged=gate_of(fx) == before_gate,
-                ledger_unchanged=fx.ledger_bytes() == before_ledger,
-                replace_ledger_calls=len(calls),
-                dispositions=dispositions_of(fx), counts=counts_of(fx),
+                state="complete-new-gate", operation="set-gate", event_id=event_id,
+                gate_is_event_head=after == {"event_id": event_id, "head": fx.head},
+                never_partial=after in ({"event_id": None, "head": None}, {"event_id": event_id, "head": fx.head}),
+                verify_exit=verify_code,
             )
         else:
             raise AssertionError("unknown outcome " + outcome)
         return finish(record, fx, before_scope, before_project)
     finally:
-        fx.close()
+        custody.close()
 
 
 T17_OUTCOMES = ("success", "forced-failure", "rerun", "compensation", "headless", "abort")
 T17_STATES = {
-    "success": "custody-unproved",
-    "forced-failure": "no-ledger-write",
-    "rerun": "no-ledger-write",
+    "success": "gate-persisted",
+    "forced-failure": "interrupted-before-replace",
+    "rerun": "gate-persisted-once",
     "compensation": "prior-gate-retained",
     "headless": "approval-required",
-    "abort": "no-ledger-write",
+    "abort": "complete-new-gate",
 }
 
 
 # __REST__
 
-# T17 cannot fire its fault in U2.3: set-gate fails closed with custody-unproved
-# before any ledger replacement (docs/deviations/2026-09-24-review-gate-custody-fail-closed.md).
 ROWS = {
     "T8": (observe_t8, T8_OUTCOMES, T8_STATES, T8_FAULT, True),
     "T15": (observe_t15, T15_OUTCOMES, T15_STATES, T15_FAULT, True),
     "T16": (observe_t16, T16_OUTCOMES, T16_STATES, T16_FAULT, True),
-    "T17": (observe_t17, T17_OUTCOMES, T17_STATES, T17_FAULT, False),
+    "T17": (observe_t17, T17_OUTCOMES, T17_STATES, T17_FAULT, True),
 }
 
 
@@ -1129,17 +1096,19 @@ EXPECTED = {
         "abort": {"first_rows_absent": True, "first_resume_fixed": BOTH_FIXED, "second_rows": BOTH_FIXED},
     },
     "T17": {
-        "success": {"set_diagnostic": "custody-unproved", "verify_diagnostic": "custody-unproved",
-                    "approval_state": "consumed", "gate": NO_GATE},
-        "forced-failure": {"diagnostic": "custody-unproved", "fault_never_reached": True, "gate": NO_GATE},
-        "rerun": {"set_diagnostic": "custody-unproved", "again_diagnostic": "custody-unproved",
-                  "verify_diagnostic": "custody-unproved", "gate": NO_GATE},
-        "compensation": {"set_diagnostic": "custody-unproved", "verify_diagnostic": "custody-unproved", "gate": NO_GATE},
-        "headless": {"diagnostic": "approval-required", "approval_state": None, "gate": NO_GATE},
-        "abort": {"first_diagnostic": "custody-unproved", "fault_never_reached": True, "gate": NO_GATE},
+        "success": {"set_exit": 0, "set_reused": False, "verify_exit": 0, "verify_reused": True,
+                    "gate_is_event_head": True, "replace_ledger_calls": 1, "approval_state": "consumed"},
+        "forced-failure": {"gate": NO_GATE, "ledger_unchanged": True},
+        "rerun": {"interrupted_gate": NO_GATE, "first_exit": 0, "first_reused": False, "second_exit": 0,
+                  "second_reused": True, "replace_ledger_calls": 1, "gate_is_event_head": True,
+                  "stale_diagnostic": "stale-head"},
+        "compensation": {"prior_is_first": True, "gate_is_prior": True, "ledger_unchanged": True,
+                         "retained_exit": 0, "retained_generation": True},
+        "headless": {"exit_code": 1, "diagnostic": "approval-required", "approval_state": None, "gate": NO_GATE,
+                     "ledger_unchanged": True, "replace_ledger_calls": 0, "evidence_ref_absent": True},
+        "abort": {"gate_is_event_head": True, "never_partial": True, "verify_exit": 0},
     },
 }
-T17_EVERY_OUTCOME = {"gate_unchanged": True, "ledger_unchanged": True, "replace_ledger_calls": 0}
 
 class MatrixRow(unittest.TestCase):
     """Shared assertions for every matrix row."""
@@ -1156,8 +1125,6 @@ class MatrixRow(unittest.TestCase):
             self.assertEqual(record["fault_name"], fault, context)
             self.assertIn("operation", record, context)
             wanted = dict(EXPECTED[name][outcome])
-            if name == "T17":
-                wanted.update(T17_EVERY_OUTCOME)
             for key, value in wanted.items():
                 self.assertIn(key, record, context + " lacks " + key)
                 self.assertEqual(record[key], value, context + " " + key)

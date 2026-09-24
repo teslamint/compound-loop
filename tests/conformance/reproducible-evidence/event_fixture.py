@@ -321,13 +321,13 @@ class EventFixture:
         return event_id
 
     def restore(self, event_id, dest="verification/restored"):
-        """Copy the event's bound artifacts into a scope-relative restored directory (stand-in for U4 restore)."""
+        """Copy the event's bound artifacts into `dest/members/` (the restored-generation layout), without custody."""
         row = self.event(event_id)
         scope = self.repo / SCOPE
         paths = [row["result_path"][len(SCOPE) + 1:] if row["result_path"].startswith(SCOPE + "/") else row["result_path"]]
         paths += [row[key] for key in ("manifest_path", "dispatch_receipt_path", "authority_path", "approval_path") if row.get(key)]
         for relative in paths:
-            target = scope / dest / relative
+            target = scope / dest / "members" / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes((scope / relative).read_bytes())
         return dest

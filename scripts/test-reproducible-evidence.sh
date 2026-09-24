@@ -125,6 +125,18 @@ case "$mode:$case_name" in
   unit:event-authority)
     cd "$ROOT" && exec python3 "$HARNESS_DIR/event-authority.test.py"
     ;;
+  unit:custody)
+    cd "$ROOT" && exec python3 "$HARNESS_DIR/custody.test.py"
+    ;;
+  unit:custody-archive)
+    cd "$ROOT" && exec python3 "$HARNESS_DIR/custody.test.py" ArchiveTests
+    ;;
+  unit:custody-anchor)
+    cd "$ROOT" && exec python3 "$HARNESS_DIR/custody.test.py" AnchorTests
+    ;;
+  unit:publisher)
+    cd "$ROOT" && exec python3 "$HARNESS_DIR/publisher-hardening.test.py"
+    ;;
 esac
 
 case "$mode:$transition" in
@@ -204,6 +216,41 @@ case "$mode:$transition" in
       exit 2
     fi
     cd "$ROOT" && exec python3 "$HARNESS_DIR/event-authority-matrix.test.py" --matrix T16 --outcome "$outcome"
+    ;;
+  matrix:T4)
+    if [ "$outcome" = "forced-failure" ] && [ "$fault" != "publish-after-final" ]; then
+      echo "FAIL: [reproducible-evidence] T4 forced-failure requires --fault publish-after-final" >&2
+      exit 2
+    fi
+    cd "$ROOT" && exec python3 "$HARNESS_DIR/custody-matrix.test.py" --matrix T4 --outcome "$outcome"
+    ;;
+  matrix:T9)
+    if [ "$outcome" = "forced-failure" ] && [ "$fault" != "competing-ref-before-cas" ]; then
+      echo "FAIL: [reproducible-evidence] T9 forced-failure requires --fault competing-ref-before-cas" >&2
+      exit 2
+    fi
+    cd "$ROOT" && exec python3 "$HARNESS_DIR/custody-matrix.test.py" --matrix T9 --outcome "$outcome"
+    ;;
+  matrix:T10)
+    if [ "$outcome" = "forced-failure" ] && [ "$fault" != "before-bundle-publish" ]; then
+      echo "FAIL: [reproducible-evidence] T10 forced-failure requires --fault before-bundle-publish" >&2
+      exit 2
+    fi
+    cd "$ROOT" && exec python3 "$HARNESS_DIR/custody-matrix.test.py" --matrix T10 --outcome "$outcome"
+    ;;
+  matrix:T11)
+    if [ "$outcome" = "forced-failure" ] && [ "$fault" != "after-remote-push-before-ack" ]; then
+      echo "FAIL: [reproducible-evidence] T11 forced-failure requires --fault after-remote-push-before-ack" >&2
+      exit 2
+    fi
+    cd "$ROOT" && exec python3 "$HARNESS_DIR/custody-matrix.test.py" --matrix T11 --outcome "$outcome"
+    ;;
+  matrix:T20)
+    if [ "$outcome" = "forced-failure" ] && [ "$fault" != "competing-anchor-before-cas" ]; then
+      echo "FAIL: [reproducible-evidence] T20 forced-failure requires --fault competing-anchor-before-cas" >&2
+      exit 2
+    fi
+    cd "$ROOT" && exec python3 "$HARNESS_DIR/custody-matrix.test.py" --matrix T20 --outcome "$outcome"
     ;;
   matrix:T17)
     if [ "$outcome" = "forced-failure" ] && [ "$fault" != "before-gate-replace" ]; then

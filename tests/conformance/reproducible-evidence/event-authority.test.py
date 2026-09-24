@@ -305,27 +305,7 @@ class AuthorityCase(unittest.TestCase):
             ("manifest_path", "dispatch_receipt_path", "authority_path", "approval_path")
             if row.get(key)
         ]
-        return [dest + "/" + path for path in paths]
-
-    def generation_input(self, event_id):
-        """The canonical `{path, sha256}` list the generation digest covers.
-
-        Every checked path is scope-relative: the ledger's `result_path` keeps its
-        artifact-root prefix and the implementation strips it before hashing.
-        """
-        row = self.row(event_id)
-        pairs = [
-            (self.scope_of(row["result_path"]), row["result_sha256"]),
-            (row["manifest_path"], row["manifest_sha256"]),
-            (row["dispatch_receipt_path"], row["dispatch_receipt_sha256"]),
-            (row["authority_path"], row["authority_sha256"]),
-        ]
-        if row.get("approval_path"):
-            pairs.append((row["approval_path"], row["approval_sha256"]))
-        return [{"path": path, "sha256": digest} for path, digest in sorted(pairs)]
-
-    def expected_generation(self, event_id):
-        return ef.sha256(canonical(self.generation_input(event_id)).encode("utf-8"))
+        return [dest + "/members/" + path for path in paths]
 
     # Seams ----------------------------------------------------------------
 
@@ -852,7 +832,7 @@ class AuthorityDefer(AuthorityCase):
 
 
 class AuthorityGate(AuthorityCase):
-    """`set-gate`/`verify-gate`: every local check passes, then custody fails closed."""
+    """`set-gate`/`verify-gate`: every local check runs first; without an anchor, custody fails closed."""
 
     def gated(self, outcome="clean", inventory=(), kind="standalone", approve=None):
         """A complete event plus its restored generation directory."""
@@ -874,20 +854,15 @@ class AuthorityGate(AuthorityCase):
     def test_a_verified_generation_still_lacks_custody(self):
         event_id, dest = self.gated()
         envelope = self.assert_no_gate_write(event_id, dest)
-        self.assertIn("no independent custody anchor verifies generation", envelope["detail"], envelope)
+        self.assertIn("no independent custody anchor", envelope["detail"], envelope)
         envelope = self.assert_no_gate_write(event_id, dest, operation="verify-gate")
-        self.assertIn("no independent custody anchor verifies generation", envelope["detail"], envelope)
+        self.assertIn("no independent custody anchor", envelope["detail"], envelope)
 
     def test_a_custody_block_is_not_reused(self):
         event_id, dest = self.gated()
         code, envelope, _ = self.cli("set-gate", "--event", event_id, "--restored", dest)
         self.assert_blocked(code, envelope, "custody-unproved")
         self.assertFalse(envelope["reused"], envelope)
-
-    def test_the_generation_digest_covers_every_bound_artifact(self):
-        event_id, dest = self.gated()
-        envelope = self.assert_no_gate_write(event_id, dest)
-        self.assertIn(self.expected_generation(event_id), envelope["detail"], envelope)
 
     def test_an_incomplete_event_is_checked_first(self):
         code, envelope = self.fx.allocate("standalone")
@@ -950,7 +925,7 @@ class AuthorityGate(AuthorityCase):
     def test_an_altered_restored_copy_is_a_mismatch(self):
         event_id, dest = self.gated()
         row = self.row(event_id)
-        copy = self.scope_dir() / dest / row["authority_path"]
+        copy = self.scope_dir() / dest / "members" / row["authority_path"]
         copy.write_bytes(copy.read_bytes() + b"\n")
         self.assert_no_gate_write(event_id, dest, diagnostic="restored-mismatch")
 
@@ -1003,19 +978,117 @@ class AuthorityGateHuman(AuthorityGate):
         row = self.row(event_id)
         self.assertTrue(row["approval_path"], row)
         envelope = self.assert_no_gate_write(event_id, dest)
-        self.assertIn("no independent custody anchor verifies generation", envelope["detail"], envelope)
-
-    def test_the_generation_covers_the_approval_record(self):
-        event_id, dest = self.gated()
-        paths = [item["path"] for item in self.generation_input(event_id)]
-        self.assertIn(self.row(event_id)["approval_path"], paths)
-        self.assert_no_gate_write(event_id, dest)
+        self.assertIn("no independent custody anchor", envelope["detail"], envelope)
 
     def test_a_missing_restored_approval_is_a_mismatch(self):
         event_id, dest = self.gated()
         row = self.row(event_id)
-        (self.scope_dir() / dest / row["approval_path"]).unlink()
+        (self.scope_dir() / dest / "members" / row["approval_path"]).unlink()
         self.assert_no_gate_write(event_id, dest, diagnostic="restored-mismatch")
+
+
+class AnchoredGate(unittest.TestCase):
+    """`set-gate`/`verify-gate` with an anchored, exported, and freshly restored generation (U4)."""
+
+    human = False
+
+    def setUp(self):
+        import custody_fixture as cf
+        self.cf = cf
+        self.custody = cf.CustodyFixture(human=self.human)
+        self.addCleanup(self.custody.close)
+        self.fx = self.custody.fx
+        self.observer = ef.FixtureObserver()
+
+    def anchored(self, restored="verification/restored"):
+        event_id = self.custody.completed(self.observer, approve=self.human)
+        generation = self.custody.custody_chain(event_id, self.observer, restored)
+        return event_id, generation, restored
+
+    def gate(self, operation, event_id, restored):
+        return self.fx.run(operation, "--event", event_id, "--restored", restored)
+
+    def stored_gate(self):
+        text = self.fx.ledger_bytes().decode("utf-8").split("---", 2)[1]
+        block = text[text.index("review_gate:\n"):].splitlines()[1:3]
+        return dict(line.strip().split(": ", 1) for line in block)
+
+    def test_an_anchored_restored_generation_persists_the_gate(self):
+        event_id, generation, restored = self.anchored()
+        code, envelope = self.gate("set-gate", event_id, restored)
+        self.assertEqual(code, 0, envelope)
+        self.assertFalse(envelope["reused"], envelope)
+        self.assertEqual(envelope["result"], {"event_id": event_id, "head": self.fx.head, "generation_sha256": generation})
+        self.assertEqual(self.stored_gate(), {"event_id": event_id, "head": self.fx.head})
+        code, envelope = self.gate("verify-gate", event_id, restored)
+        self.assertEqual(code, 0, envelope)
+        self.assertEqual(envelope["result"]["generation_sha256"], generation)
+
+    def test_a_repeated_set_gate_reuses_without_a_write(self):
+        event_id, _, restored = self.anchored()
+        self.assertEqual(self.gate("set-gate", event_id, restored)[0], 0)
+        before = self.fx.ledger_bytes()
+        code, envelope = self.gate("set-gate", event_id, restored)
+        self.assertEqual(code, 0, envelope)
+        self.assertTrue(envelope["reused"], envelope)
+        self.assertEqual(self.fx.ledger_bytes(), before)
+
+    def test_verify_gate_without_a_persisted_gate_is_gate_absent(self):
+        event_id, _, restored = self.anchored()
+        before = self.fx.ledger_bytes()
+        code, envelope = self.gate("verify-gate", event_id, restored)
+        self.assertEqual((code, envelope["diagnostic"]), (1, "gate-absent"), envelope)
+        self.assertEqual(self.fx.ledger_bytes(), before)
+
+    def test_anchored_custody_survives_observer_exit(self):
+        event_id, generation, restored = self.anchored()
+        self.observer.kill(self.observer.last_handle())
+        code, envelope = self.gate("set-gate", event_id, restored)
+        self.assertEqual(code, 0, envelope)
+        self.assertEqual(envelope["result"]["generation_sha256"], generation)
+
+    def test_an_unanchored_archive_stays_custody_unproved(self):
+        event_id = self.custody.completed(self.observer, approve=self.human)
+        generation = self.custody.archive(event_id)["generation_sha256"]
+        self.custody.export(generation)
+        self.custody.restore(generation, self.fx.repo / ef.SCOPE / "verification/restored")
+        before = self.fx.ledger_bytes()
+        code, envelope = self.gate("set-gate", event_id, "verification/restored")
+        self.assertEqual((code, envelope["diagnostic"]), (1, "custody-unproved"), envelope)
+        self.assertEqual(self.fx.ledger_bytes(), before)
+
+    def test_a_missing_profile_bundle_blocks_acceptance(self):
+        event_id, generation, restored = self.anchored()
+        (self.custody.bundle_root / (generation + ".bundle")).unlink()
+        code, envelope = self.gate("set-gate", event_id, restored)
+        self.assertEqual((code, envelope["diagnostic"]), (1, "custody-unproved"), envelope)
+        self.assertEqual(self.stored_gate(), {"event_id": "null", "head": "null"})
+
+    def test_an_extra_restored_file_is_a_mismatch(self):
+        event_id, _, restored = self.anchored()
+        (self.fx.repo / ef.SCOPE / restored / "members" / "planted.txt").write_bytes(b"x\n")
+        code, envelope = self.gate("set-gate", event_id, restored)
+        self.assertEqual((code, envelope["diagnostic"]), (1, "restored-mismatch"), envelope)
+
+    def test_a_head_change_after_the_gate_fails_verification(self):
+        event_id, _, restored = self.anchored()
+        self.assertEqual(self.gate("set-gate", event_id, restored)[0], 0)
+        ef.git(self.fx.repo, "commit", "-q", "--allow-empty", "-m", "later")
+        code, envelope = self.gate("verify-gate", event_id, restored)
+        self.assertEqual((code, envelope["diagnostic"]), (1, "stale-head"), envelope)
+
+
+class AnchoredGateHuman(AnchoredGate):
+    """A human-class generation also carries its consumed USER approval."""
+
+    human = True
+
+    def test_the_generation_holds_the_approval_record(self):
+        event_id, generation, restored = self.anchored()
+        approval = self.fx.event(event_id)["approval_path"]
+        self.assertTrue((self.fx.repo / ef.SCOPE / restored / "members" / approval).is_file())
+        paths = [item["path"] for item in json.loads((self.fx.repo / ef.SCOPE / restored / "generation.json").read_bytes())["members"]]
+        self.assertIn(approval, paths)
 
 
 class SealingObserver(ef.FixtureObserver):
@@ -1073,11 +1146,11 @@ class AuthorityRegression(AuthorityCase):
         real = ef.events.publish
         failure_env = ef.phase_artifact_core.FAILURE_ENV
 
-        def publish(repo, progress_path, source, target):
+        def publish(repo, progress_path, source, target, **kwargs):
             if "/reviews/authority/" in target:
                 os.environ[failure_env] = "publish-after-final"
             try:
-                return real(repo, progress_path, source, target)
+                return real(repo, progress_path, source, target, **kwargs)
             finally:
                 os.environ.pop(failure_env, None)
 

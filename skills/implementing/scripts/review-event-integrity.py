@@ -29,8 +29,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import evidence_contract  # noqa: E402
+import evidence_store  # noqa: E402
 from evidence_contract import ContractBlocked, event_slug  # noqa: E402
-from phase_artifact_core import ArtifactBlocked  # noqa: E402
+from phase_artifact_core import AUTHORITY_PREFIX, ArtifactBlocked  # noqa: E402
 from phase_artifact_core import compensate  # noqa: E402
 from phase_artifact_core import guard  # noqa: E402
 from phase_artifact_core import publish  # noqa: E402
@@ -871,7 +872,8 @@ def _recover_pending_publish(repo, progress_path, root, diagnostic, source_key=N
             if source_exists and not target_exists:
                 compensate(repo, progress_path)
             elif target_exists and not source_exists:
-                publish(repo, progress_path, root + "/" + pending["source"], root + "/" + pending["target"])
+                publish(repo, progress_path, root + "/" + pending["source"], root + "/" + pending["target"],
+                        privileged=pending["target"].startswith(AUTHORITY_PREFIX))
             else:
                 reject(diagnostic, pending["target"] + ": inconsistent pending transaction")
         except ArtifactBlocked as exc:
@@ -894,7 +896,8 @@ def _publish_payload(repo, progress_path, root, payload, source_key, target_key,
     scratch.parent.mkdir(parents=True, exist_ok=True)
     scratch.write_bytes(payload)
     try:
-        _, digest, _ = publish(repo, progress_path, root + "/" + source_key, root + "/" + target_key)
+        _, digest, _ = publish(repo, progress_path, root + "/" + source_key, root + "/" + target_key,
+                               privileged=target_key.startswith(AUTHORITY_PREFIX))
     except ArtifactBlocked as exc:
         reject(diagnostic, target_key + ": " + str(exc))
     return digest
@@ -1912,34 +1915,63 @@ def _gate_checks(repo, progress_path, event_id, restored):
         bound.append((event["approval_path"], event["approval_sha256"]))
     for key, digest in bound:
         try:
-            copy = guard(repo, root + "/" + restored + "/" + key, root)
+            copy = guard(repo, root + "/" + restored + "/members/" + key, root)
         except ArtifactBlocked as exc:
             reject("restored-mismatch", str(exc))
         if copy.is_symlink() or not copy.is_file() or sha256_bytes(copy.read_bytes()) != digest:
-            reject("restored-mismatch", restored + "/" + key + " does not restore the bound bytes")
-    generation = sha256_bytes(canonical_json(sorted(({"path": key, "sha256": digest} for key, digest in bound), key=lambda item: item["path"])).encode("utf-8"))
-    return generation
+            reject("restored-mismatch", restored + "/members/" + key + " does not restore the bound bytes")
+    return root, event, head
 
 
-def _require_custody(event_id, generation):
-    """Acceptance needs an independent custody anchor for the restored generation.
+def _require_custody(repo, root, event, restored):
+    """Acceptance needs the independent custody anchor for the restored generation.
 
     Local restored copies and owned authority files are not their own trust root
-    (plan: Durable custody and invalidation). No anchor verifier exists yet (U4
-    owns it), so every gate fails closed here, after all local checks pass, and
-    no review_gate is persisted.
+    (plan: Durable custody and invalidation). evidence_store reads the anchor from
+    the live evidence ref and the closed custody profile only.
     """
-    reject("custody-unproved", event_id + ": no independent custody anchor verifies generation " + generation)
+    try:
+        return evidence_store.verify_custody(repo, event, repo / root / restored)
+    except evidence_store.StoreBlocked as exc:
+        reject(exc.diagnostic, str(exc).partition(": ")[2])
+
+
+def _stored_gate(text):
+    start, body_start, end = _block_span(text, "review_gate")
+    values = {}
+    for line in text[body_start:end].splitlines():
+        match = re.match(r"^  (event_id|head):\s*(.*?)\s*$", line)
+        if match:
+            values[match.group(1)] = None if match.group(2) == "null" else match.group(2)
+    if set(values) != {"event_id", "head"}:
+        reject("progress-invalid", "review_gate lacks event_id or head")
+    return values
+
+
+def _gate_text(text, event_id, head):
+    start, _, end = _block_span(text, "review_gate")
+    return text[:start] + "review_gate:\n  event_id: " + event_id + "\n  head: " + head + "\n" + text[end:]
 
 
 def set_gate(repo, progress_path, event_id, restored):
-    generation = _gate_checks(repo, progress_path, event_id, restored)
-    _require_custody(event_id, generation)
+    root, event, head = _gate_checks(repo, progress_path, event_id, restored)
+    generation = _require_custody(repo, root, event, restored)
+    result = {"event_id": event_id, "head": head, "generation_sha256": generation}
+    if _stored_gate(_ledger_text(repo, progress_path)) == {"event_id": event_id, "head": head}:
+        return result, True
+    _write_ledger(
+        repo, progress_path, lambda text: _gate_text(text, event_id, head),
+        "set-gate", event_id, head + " " + generation, now(),
+    )
+    return result, False
 
 
 def verify_gate(repo, progress_path, event_id, restored):
-    generation = _gate_checks(repo, progress_path, event_id, restored)
-    _require_custody(event_id, generation)
+    root, event, head = _gate_checks(repo, progress_path, event_id, restored)
+    generation = _require_custody(repo, root, event, restored)
+    if _stored_gate(_ledger_text(repo, progress_path)) != {"event_id": event_id, "head": head}:
+        reject("gate-absent", event_id + " is not the persisted review_gate for HEAD " + head)
+    return {"event_id": event_id, "head": head, "generation_sha256": generation}, True
 
 
 # CLI -----------------------------------------------------------------------
