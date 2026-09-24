@@ -158,6 +158,46 @@ class FixtureObserver:
     async def current_session(self):
         return self.session
 
+    # Completion protocol (fixture controls; never a real worker return) -----
+
+    bodies = None
+    runs = None
+
+    def return_body(self, worker_handle, body):
+        """Record the bytes the fixture 'worker' returned."""
+        if self.bodies is None:
+            self.bodies = {}
+        self.bodies[worker_handle] = body
+
+    def record_run(self, worker_handle, stage_results_sha256="ab" * 32):
+        if self.runs is None:
+            self.runs = {}
+        self.runs[worker_handle] = {"engine_invocation": "fixture-engine", "stage_results_sha256": stage_results_sha256}
+
+    def last_handle(self):
+        return "worker-" + str(self._next)
+
+    async def returned_body(self, worker_handle):
+        return (self.bodies or {}).get(worker_handle)
+
+    async def run_observation(self, worker_handle):
+        return (self.runs or {}).get(worker_handle)
+
+    async def seal_authority(self, binding):
+        record = dict(binding)
+        record.update({"schema": "observer-authority/v1", "native_profile": "fixture-profile", "sealed_at": "2026-09-24T00:00:00Z"})
+        return record
+
+
+def review_body(outcome="clean", inventory=(), tail=b"Reviewer notes.\n"):
+    """A review-body/v1 reviewer output: one manifest line, then verbatim bytes."""
+    manifest = {"finding_inventory": list(inventory), "outcome": outcome, "schema": "review-body/v1"}
+    return json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode() + b"\n" + tail
+
+
+def finding(fingerprint, severity="P1", source="review-body"):
+    return {"fingerprint": fingerprint, "severity": severity, "source": source}
+
 
 class EventFixture:
     """A git repo with an initialized scope ledger.
@@ -250,6 +290,47 @@ class EventFixture:
 
     def dispatch(self, event_id, observer):
         return self.run("dispatch", "--event", event_id, observer=observer)
+
+    def approve(self, event_id, observer):
+        """Issue, present, reserve, and consume one fixture USER approval."""
+        code, envelope = self.run("issue-approval", "--event", event_id, "--manifest", self.event(event_id)["manifest_path"])
+        assert code == 0, envelope
+        observer.script_answer(envelope["result"]["request_sha256"])
+        for operation in ("present-approval", "reserve-answer", "consume-answer"):
+            code, envelope = self.run(operation, "--event", event_id, observer=observer)
+            assert code == 0, envelope
+
+    def completed_event(self, observer, outcome="clean", inventory=(), kind="standalone", subject=FEATURE, re_review_of=None, approve=False):
+        """Allocate, bind, dispatch, optionally approve, and complete one event; returns its id."""
+        extra = ("--re-review-of", re_review_of) if re_review_of else ()
+        code, envelope = self.allocate(kind, subject, None, *extra)
+        assert code == 0, envelope
+        event_id = envelope["event_id"]
+        code, envelope = self.bind(event_id, self.collect(event_id)["manifest_path"])
+        assert code == 0, envelope
+        code, envelope = self.dispatch(event_id, observer)
+        assert code == 0, envelope
+        if approve:
+            self.approve(event_id, observer)
+        body = review_body(outcome, inventory)
+        source = self.write(SCOPE + "/.tmp/body-" + event_id.replace(":", "-") + ".md", body.decode("utf-8"))
+        observer.return_body(observer.last_handle(), body)
+        observer.record_run(observer.last_handle())
+        code, envelope = self.run("complete", "--event", event_id, "--body-source", source.relative_to(self.repo / SCOPE).as_posix(), observer=observer)
+        assert code == 0, envelope
+        return event_id
+
+    def restore(self, event_id, dest="verification/restored"):
+        """Copy the event's bound artifacts into a scope-relative restored directory (stand-in for U4 restore)."""
+        row = self.event(event_id)
+        scope = self.repo / SCOPE
+        paths = [row["result_path"][len(SCOPE) + 1:] if row["result_path"].startswith(SCOPE + "/") else row["result_path"]]
+        paths += [row[key] for key in ("manifest_path", "dispatch_receipt_path", "authority_path", "approval_path") if row.get(key)]
+        for relative in paths:
+            target = scope / dest / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes((scope / relative).read_bytes())
+        return dest
 
     # Observations ---------------------------------------------------------
 

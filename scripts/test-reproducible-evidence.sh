@@ -119,6 +119,9 @@ case "$mode:$case_name" in
   unit:event-binding)
     cd "$ROOT" && exec python3 "$HARNESS_DIR/event-binding.test.py"
     ;;
+  unit:event-approval)
+    cd "$ROOT" && exec python3 "$HARNESS_DIR/event-approval.test.py"
+    ;;
 esac
 
 case "$mode:$transition" in
@@ -156,6 +159,27 @@ case "$mode:$transition" in
       exit 2
     fi
     cd "$ROOT" && exec python3 "$HARNESS_DIR/event-matrix.test.py" --matrix T18 --outcome "$outcome"
+    ;;
+  matrix:T5)
+    if [ "$outcome" = "forced-failure" ] && [ "$fault" != "after-gate-issue" ]; then
+      echo "FAIL: [reproducible-evidence] T5 forced-failure requires --fault after-gate-issue" >&2
+      exit 2
+    fi
+    cd "$ROOT" && exec python3 "$HARNESS_DIR/event-approval-matrix.test.py" --matrix T5 --outcome "$outcome"
+    ;;
+  matrix:T6)
+    if [ "$outcome" = "forced-failure" ] && [ "$fault" != "after-answer-reservation" ]; then
+      echo "FAIL: [reproducible-evidence] T6 forced-failure requires --fault after-answer-reservation" >&2
+      exit 2
+    fi
+    cd "$ROOT" && exec python3 "$HARNESS_DIR/event-approval-matrix.test.py" --matrix T6 --outcome "$outcome"
+    ;;
+  matrix:T7)
+    if [ "$outcome" = "forced-failure" ] && [ "$fault" != "after-answer-consumption" ]; then
+      echo "FAIL: [reproducible-evidence] T7 forced-failure requires --fault after-answer-consumption" >&2
+      exit 2
+    fi
+    cd "$ROOT" && exec python3 "$HARNESS_DIR/event-approval-matrix.test.py" --matrix T7 --outcome "$outcome"
     ;;
 esac
 

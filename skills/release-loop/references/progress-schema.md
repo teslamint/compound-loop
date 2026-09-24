@@ -131,6 +131,14 @@ review_events:
     dispatch_attempts: <integer; 0 at allocation>
     dispatch_receipt_path: <scope-relative latest bound receipt path or null>
     dispatch_receipt_sha256: <64-char lowercase SHA-256 or null>
+    approval_state: null | issued | reserved | consumed | cancelled
+    approval_requests: <integer; 0 at allocation>
+    approval_request_path: <scope-relative path or null>
+    approval_request_sha256: <64-char lowercase SHA-256 or null>
+    approval_receipt_path: <scope-relative path or null>
+    approval_receipt_sha256: <64-char lowercase SHA-256 or null>
+    approval_path: <scope-relative path or null>
+    approval_sha256: <64-char lowercase SHA-256 or null>
 finding_dispositions:
   - fingerprint: <stable reviewing fingerprint>
     severity: P0 | P1 | P2 | P3
@@ -226,6 +234,12 @@ The CLI path is `skills/release-loop/scripts/run-artifact-integrity.py`.
 - A dispatch receipt is one immutable owned file. Never rewrite a published receipt.
 - A redispatch revokes the prior worker first. Retain every prior receipt.
 - Dispatch arms the scoped replay capability only. It never submits the task.
+- Approval applies only to a bound manifest whose `required_reviewer_class` is `human`.
+- Issuing one approval request binds the manifest, source inventory, reviewed head, nonce, and expiry.
+- Present, reserve, and consume require the live native observer. No caller supplies an answer or a session identity.
+- Reservation is at-most-once. A second reservation blocks as replay, and the observer must still observe the answer.
+- Consumption validates the owning digests, bindings, expiry, and session. It publishes the manifest `approval_reference` once.
+- Cancellation invalidates only an unaccepted request. It retains every file and never claims an answer.
 - Standalone initialization supports `phase: plan` and `phase: review`. Plan accepts a draft plan/v1; review takes a subject and writes `plan: null`.
 - `release-reservation` removes one scope only when it is a real empty directory without a ledger. Otherwise it blocks and changes nothing.
 - A historical fix-event migration uses one publisher-owned `review-fix-event-migration/v1` adoption. Validate it with `validate-fix-event-migration.py` before editing the ledger.
