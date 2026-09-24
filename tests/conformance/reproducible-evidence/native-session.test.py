@@ -78,9 +78,7 @@ def observed_run(challenge):
 
 
 def task_for(fx, event_id):
-    row = fx.event(event_id)
-    return {"schema": ef.events.TASK_SCHEMA, "event_id": event_id, "kind": row["kind"], "subject": row["subject"],
-            "reviewed_head": row["reviewed_head"], "manifest_path": row["manifest_path"], "manifest_sha256": row["manifest_sha256"]}
+    return ef.events.review_task(fx.event(event_id))
 
 
 class SessionCase(unittest.TestCase):

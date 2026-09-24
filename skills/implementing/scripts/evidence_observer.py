@@ -27,7 +27,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -186,6 +186,10 @@ class ObserverSession(object):
 
     async def run_replay(self, worker_handle, challenge):
         """Native callback: only the bound, started worker may run replay, once."""
+        return self.run_replay_now(worker_handle, challenge)
+
+    def run_replay_now(self, worker_handle, challenge):
+        """Synchronous core of run_replay for native tool callbacks inside a running loop."""
         worker = self._worker(worker_handle)
         if not worker.armed or not worker.started:
             refuse("replay-not-granted", worker_handle + " holds no armed, started replay capability")
@@ -305,3 +309,269 @@ class ObserverSession(object):
     async def current_session(self):
         self._live()
         return self._transport.session_ref()
+
+
+# Native OMP transport (U5B.2) -------------------------------------------------------
+
+NATIVE_PROFILE_SECTION = "compound-loop-native"
+NATIVE_PROFILE_KEYS = frozenset(("ompexecutable", "ompversion"))
+STEP_SCHEMA = "native-session-step/v1"
+WORKER_PROMPT = (
+    "You are a fresh independent reviewer. Your review task is not in this message.\n"
+    "1. Call your review assignment tool. While it returns state pending, call it again.\n"
+    "2. When it returns the task, review exactly that event: read its replay manifest and the reviewed commit.\n"
+    "3. Call your replay tool exactly once to run the manifest's replay.\n"
+    "4. Return only the review body. Its first line is the review-body/v1 manifest.\n"
+)
+
+
+def load_native_profile(repo):
+    """The closed operator-owned native profile from local Git config only."""
+    import subprocess
+    result = subprocess.run(
+        ("git", "config", "--local", "--null", "--get-regexp", "^" + NATIVE_PROFILE_SECTION + r"\."),
+        cwd=str(repo), stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+    )
+    values = {}
+    for item in result.stdout.split(b"\0"):
+        if item:
+            key, _, value = item.decode("utf-8").partition("\n")
+            name = key[len(NATIVE_PROFILE_SECTION) + 1:]
+            if name not in NATIVE_PROFILE_KEYS or name in values:
+                refuse("native-profile-invalid", "unexpected or repeated key " + key)
+            values[name] = value
+    if set(values) != NATIVE_PROFILE_KEYS:
+        refuse("native-runtime-unavailable", "no complete " + NATIVE_PROFILE_SECTION + " profile in local Git config")
+    executable = values["ompexecutable"]
+    if not Path(executable).is_absolute():
+        refuse("native-profile-invalid", "ompexecutable must be absolute")
+    try:
+        version = subprocess.run((executable, "--version"), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                 check=False, timeout=30).stdout.decode("utf-8", "replace").strip()
+    except (OSError, subprocess.TimeoutExpired):
+        refuse("native-runtime-unavailable", executable + " cannot report its version")
+    if version != values["ompversion"]:
+        refuse("native-runtime-unavailable", "omp reports " + repr(version) + ", the profile pins " + values["ompversion"])
+    return {"executable": executable, "version": version}
+
+
+def resolve_omp_bridge(main=None):
+    """Resolve the live agent/tool bindings from the pinned runner-owned kernel state.
+
+    These private names detect binding mistakes, not hostile same-process code
+    (plan: trusted-orchestrator assumption). Nothing is taken from the caller.
+    """
+    main = main if main is not None else sys.modules.get("__main__")
+    state = getattr(main, "_STATE", None)
+    user_ns = getattr(state, "user_ns", None)
+    if not isinstance(user_ns, dict) or user_ns.get("__omp_prelude_loaded__") is not True:
+        refuse("native-runtime-unavailable", "no loaded OMP prelude in this kernel")
+    gate = getattr(main, "_tool_binding_state", None)
+    if not callable(gate) or gate(user_ns) != "intact":
+        refuse("native-runtime-unavailable", "the runner reports the tool binding is not intact")
+    anchor = getattr(main, "_TRUSTED_TOOL_BRIDGE", None)
+    tool = user_ns.get("tool")
+    if not isinstance(anchor, dict) or anchor.get("bridge") is not tool or getattr(tool, "__omp_tool_bridge__", None) is not True:
+        refuse("native-runtime-unavailable", "the tool binding does not match the runner-owned anchor")
+    agent = user_ns.get("agent")
+    if not callable(agent) or not callable(getattr(tool, "ask", None)):
+        refuse("native-runtime-unavailable", "agent or ask is unavailable")
+    return {"agent": agent, "tool": tool}
+
+
+class OmpTransport(object):
+    """Fresh OMP agent() workers with worker-scoped eval-defined tools."""
+
+    def __init__(self, bridge, profile, session_ref):
+        self._agent = bridge["agent"]
+        self._tool = bridge["tool"]
+        self._profile = "omp " + profile["version"] + " " + profile["executable"]
+        self._session_ref = session_ref
+        self._handles = {}
+        self._tasks = {}
+        self._cancelled = set()
+        self._callbacks = {}
+        self.session = None
+
+    def _register(self, name, function, description):
+        return self._tool(function, name=name, description=description)
+
+    async def create_worker(self, binding):
+        index = len(self._handles) + 1
+        suffix = binding["task_sha256"][:12] + "_" + str(index)
+        assignment_name = "review_assignment_" + suffix
+        replay_name = "review_replay_" + suffix
+        slot = {"handle": None}
+
+        def assignment():
+            handle = slot["handle"]
+            if handle is None or handle in self._cancelled or handle not in self._tasks:
+                return {"state": "pending", "assignment": None}
+            return {"state": "assigned", "task": json.loads(self._tasks[handle].decode("utf-8"))}
+
+        def replay(challenge=None):
+            handle = slot["handle"]
+            if handle is None or handle in self._cancelled or self.session is None:
+                return {"state": "blocked", "diagnostic": "replay-not-granted"}
+            try:
+                return self.session.run_replay_now(handle, challenge or {})
+            except ObserverRefused as exc:
+                return {"state": "blocked", "diagnostic": exc.diagnostic}
+
+        self._register(assignment_name, assignment, "Return your review assignment, or pending while it is not released.")
+        self._register(replay_name, replay, "Run the bound replay once and return its candidate observation.")
+        native = self._agent(WORKER_PROMPT, agent="task", tools=[assignment_name, replay_name])
+        handle = "omp:" + str(native.id)
+        slot["handle"] = handle
+        self._handles[handle] = native
+        return {"handle": handle, "native_session_ref": "omp-agent:" + str(native.id), "fresh_context": True,
+                "producer_handles": ["omp-parent:" + self._session_ref]}
+
+    async def submit_task(self, handle, payload):
+        if handle in self._cancelled or handle in self._tasks:
+            raise RuntimeError("the task cannot be released twice")
+        self._tasks[handle] = payload
+
+    async def poll_worker(self, handle):
+        native = self._handles[handle]
+        if not native.done():
+            return None
+        output = native.wait(timeout=0)
+        text = output if isinstance(output, str) else json.dumps(output, sort_keys=True)
+        return text.encode("utf-8")
+
+    async def cancel(self, handle):
+        self._cancelled.add(handle)
+        native = self._handles.get(handle)
+        if native is not None and not native.done():
+            native.cancel()
+
+    async def alive(self, handle):
+        native = self._handles.get(handle)
+        return native is not None and handle not in self._cancelled and (native.done() or native.status not in ("failed", "cancelled"))
+
+    async def ask_user(self, payload):
+        request = json.loads(payload.decode("utf-8"))
+        question = {
+            "id": "semantic_review_" + sha256_bytes(payload)[:16],
+            "question": "Approve review event " + str(request.get("event_id")) + " for manifest " + str(request.get("manifest_sha256")) + "?",
+            "options": [{"label": "Approve"}, {"label": "Decline"}],
+        }
+        try:
+            response = await self._tool.ask({"questions": [question]})
+        except Exception:
+            return {"answer_state": "unavailable"}
+        text = json.dumps(response, sort_keys=True) if not isinstance(response, str) else response
+        chose_approve = '"Approve"' in text or text.strip() == "Approve"
+        chose_decline = '"Decline"' in text or text.strip() == "Decline"
+        if chose_approve == chose_decline:
+            return {"answer_state": "unknown", "observation_ref": question["id"]}
+        return {
+            "answer_state": "observed" if chose_approve else "declined",
+            "answer": "approve" if chose_approve else "decline",
+            "observation_ref": question["id"] + ":" + sha256_bytes(text.encode("utf-8"))[:16],
+            "session_ref": self._session_ref,
+            "observed_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+
+    def session_ref(self):
+        return self._session_ref
+
+    def profile(self):
+        return self._profile
+
+
+# Resumable OMP step (U5B.2; U5B.5 extends it with approval and custody) ---------------
+
+STEP_DEADLINE_SECONDS = 3600
+_OMP_SESSIONS = {}
+
+
+def _events_module():
+    import importlib.util
+    path = Path(__file__).resolve().parent / "review-event-integrity.py"
+    module = sys.modules.get("review_event_integrity")
+    if module is None:
+        spec = importlib.util.spec_from_file_location("review_event_integrity", str(path))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        sys.modules["review_event_integrity"] = module
+    return module
+
+
+def _replay_runner(repo, progress_path, manifest_path):
+    """The bound runner for one event; U5A's evidence_runner runs the real engines."""
+    import evidence_runner
+    return lambda challenge: evidence_runner.run_replay(repo, progress_path, manifest_path, challenge.get("engine", "podman"))
+
+
+def _step(event_id, state, entry, decision, clock):
+    deadline = entry["deadline"].strftime("%Y-%m-%dT%H:%M:%SZ") if entry else None
+    return {"schema": STEP_SCHEMA, "event_id": event_id, "state": state,
+            "native_session_ref": entry["session_ref"] if entry else None, "deadline_at": deadline, "decision": decision}
+
+
+async def _finish(key, entry, decision):
+    if entry is not None:
+        await entry["session"].close()
+        _OMP_SESSIONS.pop(key, None)
+    return decision
+
+
+async def step_omp_event(repo, progress_path, event_id, cancel_reason=None, _clock=None):
+    """Advance one OMP event by one non-blocking step inside native Eval.
+
+    Pending never advances a gate. The observer lives in this module between
+    steps; after kernel loss nothing reconstructs it and a fresh event is needed.
+    """
+    clock = _clock or (lambda: datetime.now(timezone.utc))
+    repo = Path(repo).resolve(strict=True)
+    key = (str(repo), progress_path, event_id)
+    entry = _OMP_SESSIONS.get(key)
+    events = _events_module()
+    if entry is None:
+        if cancel_reason is not None:
+            return _step(event_id, "finished", None, {"state": "blocked", "diagnostic": "cancelled", "detail": cancel_reason}, clock)
+        try:
+            bridge = resolve_omp_bridge()
+            profile = load_native_profile(repo)
+        except ObserverRefused as exc:
+            return _step(event_id, "finished", None, {"state": "blocked", "diagnostic": exc.diagnostic, "detail": str(exc)}, clock)
+        root, _, rows = events._load(repo, progress_path)
+        event = events._event(rows, event_id)
+        session_ref = "omp:" + profile["version"]
+        transport = OmpTransport(bridge, profile, session_ref)
+        session = ObserverSession(transport, _replay_runner(repo, progress_path, event.get("manifest_path")), clock)
+        transport.session = session
+        code, envelope = await events.invoke(["dispatch", "--repo", str(repo), "--progress-path", progress_path, "--event", event_id], observer=session)
+        if code:
+            await session.close()
+            return _step(event_id, "finished", None, {"state": "blocked", "diagnostic": envelope["diagnostic"], "detail": envelope["detail"]}, clock)
+        handle = list(session._workers)[-1]
+        entry = {"session": session, "handle": handle, "session_ref": envelope["result"]["native_session_ref"],
+                 "deadline": clock() + timedelta(seconds=STEP_DEADLINE_SECONDS)}
+        _OMP_SESSIONS[key] = entry
+        _, _, rows = events._load(repo, progress_path)
+        await session.start_worker(handle, events.review_task(events._event(rows, event_id)))
+        return _step(event_id, "pending", entry, None, clock)
+    if cancel_reason is not None or clock() >= entry["deadline"]:
+        reason = cancel_reason if cancel_reason is not None else "watchdog-expired"
+        decision = {"state": "blocked", "diagnostic": "cancelled" if cancel_reason is not None else "native-step-expired", "detail": reason}
+        return _step(event_id, "finished", entry, await _finish(key, entry, decision), clock)
+    returned = await entry["session"].wait_worker(entry["handle"])
+    if returned is None:
+        return _step(event_id, "pending", entry, None, clock)
+    root, _, _ = events._load(repo, progress_path)
+    source_key = ".tmp/review-bodies/" + events.event_slug(event_id) + ".md"
+    source = repo / root / source_key
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_bytes(returned["body"])
+    code, envelope = await events.invoke(
+        ["complete", "--repo", str(repo), "--progress-path", progress_path, "--event", event_id, "--body-source", source_key],
+        observer=entry["session"],
+    )
+    if code:
+        decision = {"state": "blocked", "diagnostic": envelope["diagnostic"], "detail": envelope["detail"]}
+        return _step(event_id, "finished", entry, await _finish(key, entry, decision), clock)
+    entry["completed"] = envelope["result"]
+    return _step(event_id, "finished", entry, {"state": "completed", "outcome": envelope["result"]["outcome"]}, clock)

@@ -601,6 +601,19 @@ async def _recover_scratch(repo, progress_path, root, observer, source_key, key)
         await _revoke_owned(observer, handle, task_sha256)
 
 
+def review_task(event):
+    """The event-derived task a dispatched reviewer receives; its digest binds the receipt."""
+    return {
+        "schema": TASK_SCHEMA,
+        "event_id": event["id"],
+        "kind": event.get("kind"),
+        "subject": event.get("subject"),
+        "reviewed_head": event["reviewed_head"],
+        "manifest_path": event["manifest_path"],
+        "manifest_sha256": event["manifest_sha256"],
+    }
+
+
 async def dispatch(repo, progress_path, event_id, observer):
     if observer is None:
         reject("observer-unavailable", "dispatch requires a worker observer")
@@ -616,16 +629,7 @@ async def dispatch(repo, progress_path, event_id, observer):
     manifest_path = event["manifest_path"]
     manifest_sha256 = event["manifest_sha256"]
     source_inventory_sha256 = event["source_inventory_sha256"]
-    task = {
-        "schema": TASK_SCHEMA,
-        "event_id": event_id,
-        "kind": event.get("kind"),
-        "subject": event.get("subject"),
-        "reviewed_head": event["reviewed_head"],
-        "manifest_path": manifest_path,
-        "manifest_sha256": manifest_sha256,
-    }
-    task_sha256 = sha256_bytes(canonical_json(task).encode("utf-8"))
+    task_sha256 = sha256_bytes(canonical_json(review_task(event)).encode("utf-8"))
     binding = {
         "event_id": event_id,
         "reviewed_head": event["reviewed_head"],

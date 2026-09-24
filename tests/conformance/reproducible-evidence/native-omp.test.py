@@ -1,0 +1,288 @@
+#!/usr/bin/env python3
+"""U5B.2 OMP transport: bridge resolution, profile pin, and resumable steps.
+
+`FakeRunner`, `FakeAgent`, and `FakeTool` are labeled protocol fixtures for the
+OMP runner, agent(), and eval-defined tool surfaces. They exercise ordering and
+rejection rules only; the live OMP chain is proven separately in U5B.5.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import datetime
+import os
+import stat
+import sys
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+import custody_fixture as cf  # noqa: E402
+import event_fixture as ef  # noqa: E402
+
+observer_module = ef.load("evidence_observer_omp", "evidence_observer.py")
+sys.modules["review_event_integrity"] = ef.events
+Refused = observer_module.ObserverRefused
+STAGES = {"setup": {"exit": 0}, "execution": {"exit": 0}, "predicate": {"exit": 0}, "cleanup": {"exit": 0}}
+
+
+def run(coroutine):
+    return asyncio.run(coroutine)
+
+
+class FakeProxy(object):
+    """Protocol fixture for the prelude tool proxy."""
+
+    __omp_tool_bridge__ = True
+
+    def __init__(self):
+        self.registered = {}
+        self.asked = []
+        self.reply = None
+
+    def __call__(self, function, name=None, description=None):
+        self.registered[name] = function
+        return function
+
+    async def ask(self, payload):
+        self.asked.append(payload)
+        return self.reply
+
+
+class FakeRunner(object):
+    """Protocol fixture for the runner module attributes the bridge reads."""
+
+    def __init__(self, proxy, agent, gate="intact", prelude=True, anchored=True):
+        namespace = {"__omp_prelude_loaded__": prelude, "tool": proxy, "agent": agent}
+        self._STATE = type("State", (), {"user_ns": namespace})()
+        self._TRUSTED_TOOL_BRIDGE = {"bridge": proxy} if anchored else {"bridge": FakeProxy()}
+        self._tool_binding_state = lambda user_ns: gate
+
+
+class FakeHandle(object):
+    def __init__(self, identifier):
+        self.id = identifier
+        self.status = "running"
+        self.output = None
+        self.cancelled = False
+
+    def done(self):
+        return self.output is not None or self.cancelled
+
+    def wait(self, timeout=None):
+        return self.output
+
+    def cancel(self):
+        self.cancelled = True
+        self.status = "cancelled"
+
+
+class FakeAgent(object):
+    """Protocol fixture for agent(): the child polls its assignment immediately."""
+
+    def __init__(self, proxy):
+        self.proxy = proxy
+        self.handles = []
+        self.early_assignments = []
+        self.calls = []
+
+    def __call__(self, prompt, agent=None, tools=None, **kwargs):
+        self.calls.append({"prompt": prompt, "agent": agent, "tools": list(tools or [])})
+        handle = FakeHandle("child-" + str(len(self.handles) + 1))
+        self.handles.append(handle)
+        self.early_assignments.append(self.proxy.registered[tools[0]]())
+        return handle
+
+
+class OmpBase(unittest.TestCase):
+    def setUp(self):
+        self.custody = cf.CustodyFixture()
+        self.addCleanup(self.custody.close)
+        self.fx = self.custody.fx
+        self.proxy = FakeProxy()
+        self.agent = FakeAgent(self.proxy)
+        self.runs = []
+        self.now = datetime.datetime(2099, 1, 1, tzinfo=datetime.timezone.utc)
+        self.patch("resolve_omp_bridge", lambda main=None: {"agent": self.agent, "tool": self.proxy})
+        self.patch("load_native_profile", lambda repo: {"executable": "/opt/omp", "version": "omp/18.3.0"})
+        self.patch("_replay_runner", lambda repo, progress, manifest: self.runner)
+        self.event_id = self.fx.bound_event()
+        self.addCleanup(observer_module._OMP_SESSIONS.clear)
+
+    def runner(self, challenge):
+        self.runs.append(challenge)
+        return {"state": "observed", "observations": STAGES, "provenance": {"executable": "/usr/bin/podman"}}
+
+    def patch(self, name, value):
+        real = getattr(observer_module, name)
+        setattr(observer_module, name, value)
+        self.addCleanup(setattr, observer_module, name, real)
+
+    def step(self, cancel_reason=None):
+        return run(observer_module.step_omp_event(self.fx.repo, ef.PROGRESS, self.event_id, cancel_reason, _clock=lambda: self.now))
+
+    def tools(self):
+        return self.agent.calls[-1]["tools"]
+
+
+class BridgeTests(unittest.TestCase):
+    def resolve(self, **kwargs):
+        proxy = FakeProxy()
+        return proxy, observer_module.resolve_omp_bridge(FakeRunner(proxy, lambda *a, **k: None, **kwargs))
+
+    def refused(self, **kwargs):
+        with self.assertRaises(Refused) as caught:
+            self.resolve(**kwargs)
+        self.assertEqual(caught.exception.diagnostic, "native-runtime-unavailable")
+
+    def test_an_intact_anchored_bridge_resolves(self):
+        proxy, bridge = self.resolve()
+        self.assertIs(bridge["tool"], proxy)
+
+    def test_an_unloaded_prelude_is_unavailable(self):
+        self.refused(prelude=False)
+
+    def test_a_broken_runner_gate_is_unavailable(self):
+        self.refused(gate="replaced")
+
+    def test_a_tool_that_is_not_the_anchored_bridge_is_unavailable(self):
+        self.refused(anchored=False)
+
+    def test_a_kernel_without_runner_state_is_unavailable(self):
+        with self.assertRaises(Refused) as caught:
+            observer_module.resolve_omp_bridge(type("Bare", (), {})())
+        self.assertEqual(caught.exception.diagnostic, "native-runtime-unavailable")
+
+
+class ProfileTests(unittest.TestCase):
+    def setUp(self):
+        self.custody = cf.CustodyFixture()
+        self.addCleanup(self.custody.close)
+        self.repo = self.custody.repo
+        self.omp = self.custody.custody / "omp"
+        self.omp.write_text("#!/bin/sh\necho omp/18.3.0\n")
+        self.omp.chmod(self.omp.stat().st_mode | stat.S_IEXEC)
+
+    def configure(self, **values):
+        for key, value in values.items():
+            ef.git(self.repo, "config", "--local", "compound-loop-native." + key, value)
+
+    def test_the_pinned_version_resolves(self):
+        self.configure(ompexecutable=str(self.omp), ompversion="omp/18.3.0")
+        self.assertEqual(observer_module.load_native_profile(self.repo)["version"], "omp/18.3.0")
+
+    def test_a_different_version_blocks(self):
+        self.configure(ompexecutable=str(self.omp), ompversion="omp/18.2.10")
+        with self.assertRaises(Refused) as caught:
+            observer_module.load_native_profile(self.repo)
+        self.assertEqual(caught.exception.diagnostic, "native-runtime-unavailable")
+
+    def test_a_missing_profile_blocks(self):
+        with self.assertRaises(Refused) as caught:
+            observer_module.load_native_profile(self.repo)
+        self.assertEqual(caught.exception.diagnostic, "native-runtime-unavailable")
+
+    def test_an_unknown_key_is_invalid(self):
+        self.configure(ompexecutable=str(self.omp), ompversion="omp/18.3.0", path="/usr/bin")
+        with self.assertRaises(Refused) as caught:
+            observer_module.load_native_profile(self.repo)
+        self.assertEqual(caught.exception.diagnostic, "native-profile-invalid")
+
+
+class StepTests(OmpBase):
+    def test_first_step_dispatches_binds_and_releases_once(self):
+        step = self.step()
+        self.assertEqual((step["schema"], step["state"], step["decision"]), ("native-session-step/v1", "pending", None))
+        self.assertEqual(self.agent.early_assignments, [{"state": "pending", "assignment": None}])
+        self.assertEqual(self.agent.calls[0]["agent"], "task")
+        self.assertNotIn(self.fx.event(self.event_id)["manifest_path"], self.agent.calls[0]["prompt"])
+        assignment = self.proxy.registered[self.tools()[0]]()
+        self.assertEqual(assignment["state"], "assigned")
+        self.assertEqual(assignment["task"], ef.events.review_task(self.fx.event(self.event_id)))
+        self.assertIsNotNone(self.fx.event(self.event_id)["dispatch_receipt_path"])
+
+    def test_pending_steps_never_resubmit_or_redispatch(self):
+        self.step()
+        for _ in range(3):
+            self.assertEqual(self.step()["state"], "pending")
+        self.assertEqual(len(self.agent.calls), 1)
+        self.assertEqual(self.fx.event(self.event_id)["dispatch_attempts"], "1")
+
+    def test_replay_runs_once_through_the_granted_tool(self):
+        self.step()
+        replay = self.proxy.registered[self.tools()[1]]
+        self.assertEqual(replay({"engine": "podman"})["state"], "observed")
+        self.assertEqual(replay({"engine": "podman"}), {"state": "blocked", "diagnostic": "replay-already-used"})
+        self.assertEqual(len(self.runs), 1)
+
+    def test_a_returned_body_completes_the_event(self):
+        self.step()
+        self.proxy.registered[self.tools()[1]]({})
+        self.agent.handles[0].output = ef.review_body("clean", []).decode("utf-8")
+        step = self.step()
+        self.assertEqual((step["state"], step["decision"]), ("finished", {"state": "completed", "outcome": "clean"}))
+        row = self.fx.event(self.event_id)
+        self.assertEqual(row["state"], "complete")
+        authority = ef.json.loads((self.fx.repo / ef.SCOPE / row["authority_path"]).read_bytes())
+        self.assertEqual(authority["native_profile"], "omp omp/18.3.0 /opt/omp")
+
+    def test_a_body_without_replay_blocks_completion(self):
+        self.step()
+        self.agent.handles[0].output = ef.review_body("clean", []).decode("utf-8")
+        step = self.step()
+        self.assertEqual((step["state"], step["decision"]["diagnostic"]), ("finished", "run-observation-missing"))
+        self.assertEqual(self.fx.event(self.event_id)["state"], "started")
+        self.assertTrue(self.agent.handles[0].done())
+
+    def test_cancellation_revokes_and_stops_the_worker(self):
+        self.step()
+        step = self.step(cancel_reason="user abort")
+        self.assertEqual(step["decision"], {"state": "blocked", "diagnostic": "cancelled", "detail": "user abort"})
+        self.assertTrue(self.agent.handles[0].cancelled)
+        self.assertEqual(self.proxy.registered[self.tools()[1]]({}), {"state": "blocked", "diagnostic": "replay-not-granted"})
+        self.assertEqual(self.proxy.registered[self.tools()[0]](), {"state": "pending", "assignment": None})
+        self.assertEqual(self.runs, [])
+
+    def test_the_watchdog_expires_a_pending_worker(self):
+        self.step()
+        self.now = self.now + datetime.timedelta(seconds=observer_module.STEP_DEADLINE_SECONDS)
+        step = self.step()
+        self.assertEqual(step["decision"]["diagnostic"], "native-step-expired")
+        self.assertTrue(self.agent.handles[0].cancelled)
+        self.assertEqual(self.fx.event(self.event_id)["state"], "started")
+
+    def test_an_unavailable_runtime_finishes_blocked_without_dispatch(self):
+        def unavailable(main=None):
+            raise Refused("native-runtime-unavailable", "no loaded OMP prelude in this kernel")
+        self.patch("resolve_omp_bridge", unavailable)
+        step = self.step()
+        self.assertEqual((step["state"], step["decision"]["diagnostic"]), ("finished", "native-runtime-unavailable"))
+        self.assertEqual(self.agent.calls, [])
+        self.assertIsNone(self.fx.event(self.event_id)["dispatch_receipt_path"])
+
+
+class AskTests(OmpBase):
+    def transport(self):
+        return observer_module.OmpTransport({"agent": self.agent, "tool": self.proxy}, {"executable": "/opt/omp", "version": "v"}, "s")
+
+    def ask(self, reply):
+        self.proxy.reply = reply
+        return run(self.transport().ask_user(b'{"event_id":"e","manifest_sha256":"m"}\n'))
+
+    def test_an_approve_selection_is_observed(self):
+        answer = self.ask({"answers": {"x": "Approve"}})
+        self.assertEqual((answer["answer_state"], answer["answer"]), ("observed", "approve"))
+
+    def test_a_decline_selection_is_declined(self):
+        self.assertEqual(self.ask({"answers": {"x": "Decline"}})["answer_state"], "declined")
+
+    def test_an_ambiguous_or_empty_reply_is_unknown(self):
+        self.assertEqual(self.ask({"answers": {"x": ["Approve", "Decline"]}})["answer_state"], "unknown")
+        self.assertEqual(self.ask(None)["answer_state"], "unknown")
+
+
+if __name__ == "__main__":
+    unittest.main()
