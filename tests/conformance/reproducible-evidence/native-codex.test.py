@@ -44,20 +44,32 @@ argv = sys.argv[1:]
 if argv == ["--version"]:
     print("codex-cli " + MODE["version"])
     sys.exit(0)
+def parse(args):
+    found, rest, index = {{}}, [], 0
+    while index < len(args):
+        if args[index] == "-c":
+            key, _, value = args[index + 1].partition("=")
+            found[key] = value
+            index += 2
+        else:
+            rest.append(args[index])
+            index += 1
+    return found, rest
+
+# Plugin-provided servers exist only while plugins are on; an override for one
+# creates a table without a transport, which real Codex rejects at startup.
+PLUGIN_SERVERS = MODE.get("plugin_servers", ["cloudflare"])
 if argv[:3] == ["mcp", "list", "--json"]:
-    print(json.dumps([{{"name": name, "enabled": True}} for name in MODE["servers"]]))
+    listed, _ = parse(argv[3:])
+    names = MODE["servers"] + ([] if listed.get("features.plugins") == "false" else PLUGIN_SERVERS)
+    print(json.dumps([{{"name": name, "enabled": True}} for name in names]))
     sys.exit(0)
 with open(os.path.join(HERE, "launches.jsonl"), "a") as log:
     log.write(json.dumps({{"argv": argv}}) + "\n")
-overrides, rest, index = {{}}, [], 0
-while index < len(argv):
-    if argv[index] == "-c":
-        key, _, value = argv[index + 1].partition("=")
-        overrides[key] = value
-        index += 2
-    else:
-        rest.append(argv[index])
-        index += 1
+overrides, rest = parse(argv)
+if any("mcp_servers." + name + "." in key for key in overrides for name in PLUGIN_SERVERS):
+    sys.stderr.write("Error: invalid transport\n")
+    sys.exit(1)
 
 def write(value):
     sys.stdout.write(json.dumps(value) + "\n"); sys.stdout.flush()

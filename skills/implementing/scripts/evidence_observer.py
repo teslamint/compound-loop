@@ -1069,18 +1069,24 @@ CODEX_UI_INSTRUCTIONS = ("Native review approval. Invoke only the approval serve
 
 
 def _codex_overrides(executable, keep=(), features=CODEX_DISABLED_FEATURES):
-    """Launch overrides that disable `features` and every configured MCP server not in `keep`."""
+    """Launch overrides that disable `features` and every configured MCP server not in `keep`.
+
+    The server list is read with the same feature overrides: plugin-provided
+    servers vanish with plugins off, and an override naming one would create a
+    table without a transport, which Codex rejects at startup (measured on 0.156.1).
+    """
+    feature_overrides = []
+    for feature in features:
+        feature_overrides += ["-c", "features." + feature + "=false"]
     try:
-        listed = subprocess.run((executable, "mcp", "list", "--json"), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                check=False, timeout=30, env=_client_env())
+        listed = subprocess.run([executable, "mcp", "list", "--json"] + feature_overrides, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, check=False, timeout=30, env=_client_env())
         servers = json.loads(listed.stdout.decode("utf-8"))
     except (OSError, ValueError, subprocess.TimeoutExpired):
         refuse("native-controls-unavailable", "codex cannot list its configured MCP servers")
     if listed.returncode != 0 or not isinstance(servers, list):
         refuse("native-controls-unavailable", "codex cannot list its configured MCP servers")
-    overrides = []
-    for feature in features:
-        overrides += ["-c", "features." + feature + "=false"]
+    overrides = list(feature_overrides)
     for server in servers:
         name = server.get("name") if isinstance(server, dict) else None
         if not isinstance(name, str) or not CODEX_SERVER_NAME.fullmatch(name):
