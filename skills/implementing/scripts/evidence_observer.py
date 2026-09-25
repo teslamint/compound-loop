@@ -927,7 +927,10 @@ class ClaudeTransport(_NativeCliTransport):
     """Fresh restricted Claude CLI workers and visible native USER forms (measured surfaces)."""
 
     HARNESS = "claude"
-    UI_INSTRUCTION = "Type " + CLAUDE_APPROVAL_COMMAND + " in the Claude client, then answer its form."
+    # A fresh folder opens on Claude's workspace-trust screen, and no MCP server starts
+    # until the USER answers it (found live). The form client has no tools.
+    UI_INSTRUCTION = ("If Claude asks whether you trust this folder, accept it (this form client has no tools). "
+                      "Then type " + CLAUDE_APPROVAL_COMMAND + " in the Claude client and answer its form.")
 
     # Worker ----------------------------------------------------------------------
 
