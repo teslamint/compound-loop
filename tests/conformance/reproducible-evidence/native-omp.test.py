@@ -247,6 +247,33 @@ class StepTests(OmpBase):
         self.assertEqual((step["state"], step["decision"]["state"]), ("finished", "blocked"))
         self.assertEqual(self.agent.calls, [])
 
+    def test_a_structured_task_result_yields_its_body_field(self):
+        # Measured live: the OMP task agent returns {"body": "<text>"} rather than bare text.
+        self.step()
+        self.proxy.registered[self.tools()[1]]({})
+        self.agent.handles[0].output = {"body": ef.review_body("clean", []).decode("utf-8")}
+        step = self.step()
+        self.assertEqual((step["decision"]["state"], step["decision"]["outcome"]), ("accepted", "clean"))
+
+    def test_a_structured_result_with_other_fields_is_not_unwrapped(self):
+        self.step()
+        self.proxy.registered[self.tools()[1]]({})
+        self.agent.handles[0].output = {"body": ef.review_body("clean", []).decode("utf-8"), "note": "x"}
+        self.assertEqual(self.step()["decision"]["diagnostic"], "review-body-invalid")
+
+    def test_an_expired_native_handle_finishes_blocked_and_revokes(self):
+        # Measured live: a delivered agent result expires, and the handle then raises.
+        self.step()
+
+        def expired():
+            raise RuntimeError("unknown agent handle child-1; result expired")
+
+        self.agent.handles[0].done = expired
+        step = self.step()
+        self.assertEqual((step["state"], step["decision"]["diagnostic"]), ("finished", "native-worker-unavailable"))
+        self.assertEqual(observer_module._OMP_SESSIONS, {})
+        self.assertEqual(self.proxy.registered[self.tools()[1]]({}), {"state": "blocked", "diagnostic": "replay-not-granted"})
+
     def test_a_body_without_replay_blocks_completion(self):
         self.step()
         self.agent.handles[0].output = ef.review_body("clean", []).decode("utf-8")

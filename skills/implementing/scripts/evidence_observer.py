@@ -340,7 +340,9 @@ BODY_FORMAT = (
     'schema, outcome, and finding_inventory, for example {"schema":"review-body/v1","outcome":"clean","finding_inventory":[]}. '
     "outcome is clean, actionable, or blocked. Each finding_inventory row is "
     '{"fingerprint":"<short stable id>","severity":"P0|P1|P2|P3","source":"review-body"}. '
-    "Write nothing before that line: no prose, no heading, no code fence. Put your review notes on the following lines.\n"
+    "Write nothing before that line: no prose, no heading, no code fence. Put your review notes on the following lines. "
+    "If the event requires a human reviewer, the controller collects that USER approval separately after your review; "
+    "review the event on its merits and do not block for the missing human approval.\n"
 )
 WORKER_PROMPT = (
     "You are a fresh independent reviewer. Your review task is not in this message.\n"
@@ -507,21 +509,38 @@ class OmpTransport(object):
 
     async def poll_worker(self, handle):
         native = self._handles[handle]
-        if not native.done():
-            return None
-        output = native.wait(timeout=0)
+        try:
+            if not native.done():
+                return None
+            output = native.wait(timeout=0)
+        except Exception as exc:
+            # A delivered agent result expires shortly after delivery (measured live on
+            # 18.3.0). Its bytes are then unobservable; a descriptive ref cannot replace them.
+            refuse("native-worker-unavailable", "the native handle no longer yields its result: " + str(exc))
+        # A task agent returns {"body": "<text>"} (measured live on 18.3.0); take that exact
+        # single field. Any other shape is kept whole, so it cannot pass as a review body.
+        if isinstance(output, dict) and set(output) == {"body"} and isinstance(output["body"], str):
+            output = output["body"]
         text = output if isinstance(output, str) else json.dumps(output, sort_keys=True)
         return text.encode("utf-8")
 
     async def cancel(self, handle):
         self._cancelled.add(handle)
         native = self._handles.get(handle)
-        if native is not None and not native.done():
-            native.cancel()
+        try:
+            if native is not None and not native.done():
+                native.cancel()
+        except Exception:
+            pass  # An expired handle has already finished; its callback is revoked above.
 
     async def alive(self, handle):
         native = self._handles.get(handle)
-        return native is not None and handle not in self._cancelled and (native.done() or native.status not in ("failed", "cancelled"))
+        if native is None or handle in self._cancelled:
+            return False
+        try:
+            return native.done() or native.status not in ("failed", "cancelled")
+        except Exception:
+            return False
 
     async def ask_user(self, payload):
         """Ask the USER through the native ask tool and read only its structured selection.
@@ -1083,7 +1102,7 @@ CODEX_UI_INSTRUCTIONS = ("Native review approval. Invoke only the approval serve
                          "Do not run commands, read files, or supply a USER answer.")
 
 
-def _codex_overrides(executable, keep=(), features=CODEX_DISABLED_FEATURES):
+def _codex_overrides(executable, repo, keep=(), features=CODEX_DISABLED_FEATURES):
     """Launch overrides that disable `features` and every configured MCP server not in `keep`.
 
     The server list is read with the same feature overrides: plugin-provided
@@ -1110,6 +1129,10 @@ def _codex_overrides(executable, keep=(), features=CODEX_DISABLED_FEATURES):
             overrides += ["-c", "mcp_servers." + name + ".enabled=false"]
     for setting in CODEX_FIXED_CONFIG:
         overrides += ["-c", setting]
+    # The repository is producer-writable: never load its project .codex layer. Marking
+    # it untrusted also keeps the visible client off the folder-trust screen, which
+    # blocked the first live Codex form before any MCP server started.
+    overrides += ["-c", "projects." + json.dumps(os.path.realpath(str(repo))) + '.trust_level="untrusted"']
     return overrides
 
 
@@ -1238,11 +1261,12 @@ class CodexTransport(_NativeCliTransport):
     """Fresh ephemeral Codex app-server threads with one dynamic replay tool, and visible USER forms."""
 
     HARNESS = "codex"
-    UI_INSTRUCTION = "Ask Codex to call the approval server's request_approval tool once, then answer its form."
+    UI_INSTRUCTION = ("If Codex asks whether to trust this folder, do not trust it. Then ask Codex to call the "
+                      "approval server's request_approval tool once, and answer its form.")
 
     async def create_worker(self, binding):
         """Start a fresh ephemeral thread; the task is released later by submit_task."""
-        overrides = _codex_overrides(self._data["executable"])
+        overrides = _codex_overrides(self._data["executable"], self._repo)
         self._allowance.take("a Codex worker")
         attempt = self._fresh_dir("worker")
         box = {}
@@ -1255,17 +1279,22 @@ class CodexTransport(_NativeCliTransport):
             initialized = server.request("initialize", {"clientInfo": {"name": "compound-loop-evidence", "version": "1"},
                                                         "capabilities": {"experimentalApi": True}}, 30)
             server.notify("initialized")
-            config = server.request("config/read", {"includeLayers": False, "cwd": str(self._repo)}, 30).get("config") or {}
+            read = server.request("config/read", {"includeLayers": True, "cwd": str(self._repo)}, 30)
+            config = read.get("config") or {}
+            active_project = [layer for layer in read.get("layers") or []
+                              if isinstance(layer, dict) and (layer.get("name") or {}).get("type") == "project"
+                              and not layer.get("disabledReason")]
             _write_json(attempt / "effective-config.json", {
                 "features": {name: (config.get("features") or {}).get(name) for name in CODEX_DISABLED_FEATURES},
                 "mcp_servers": {name: (entry or {}).get("enabled") for name, entry in (config.get("mcp_servers") or {}).items()},
                 "web_search": config.get("web_search"), "project_doc_max_bytes": config.get("project_doc_max_bytes"),
-                "skills": config.get("skills")})
+                "skills": config.get("skills"), "active_project_layers": len(active_project)})
             servers = config.get("mcp_servers") or {}
             if (any((config.get("features") or {}).get(name) is not False for name in CODEX_DISABLED_FEATURES)
                     or (config.get("skills") or {}).get("include_instructions") is not False
                     or any(not isinstance(entry, dict) or entry.get("enabled") is not False for entry in servers.values())
-                    or config.get("web_search") != "disabled" or config.get("project_doc_max_bytes") != 0):
+                    or config.get("web_search") != "disabled" or config.get("project_doc_max_bytes") != 0
+                    or active_project or not isinstance(read.get("layers"), list)):
                 refuse("native-controls-unavailable", "the effective Codex configuration keeps extra tools or context")
             started = server.request("thread/start", {
                 "cwd": str(self._repo), "sandbox": "read-only", "approvalPolicy": "never", "ephemeral": True,
@@ -1403,7 +1432,7 @@ class CodexTransport(_NativeCliTransport):
     def _ui_argv(self, attempt, relay):
         entry = _server_entry("approval", relay.path, attempt / "mcp")
         features = CODEX_DISABLED_FEATURES + CODEX_UI_DISABLED_FEATURES
-        return ([self._data["executable"]] + _codex_overrides(self._data["executable"], keep=("approval",), features=features) + [
+        return ([self._data["executable"]] + _codex_overrides(self._data["executable"], self._repo, keep=("approval",), features=features) + [
             "-c", 'approvals_reviewer="user"',
             "-c", "mcp_servers.approval.enabled=true",
             "-c", "mcp_servers.approval.command=" + json.dumps(entry["command"]),
@@ -1585,7 +1614,10 @@ async def step_omp_event(repo, progress_path, event_id, cancel_reason=None, _clo
         reason = cancel_reason if cancel_reason is not None else "watchdog-expired"
         decision = {"state": "blocked", "diagnostic": "cancelled" if cancel_reason is not None else "native-step-expired", "detail": reason}
         return _step(event_id, "finished", entry, await _finish(key, entry, decision), clock)
-    returned = await entry["session"].wait_worker(entry["handle"])
+    try:
+        returned = await entry["session"].wait_worker(entry["handle"])
+    except ArtifactBlocked as exc:
+        return _step(event_id, "finished", entry, await _finish(key, entry, _blocked_exc(exc)), clock)
     if returned is None:
         return _step(event_id, "pending", entry, None, clock)
     try:

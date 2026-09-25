@@ -104,7 +104,8 @@ def app_server():
                 "features": {{name: overrides.get("features." + name) != "false" for name in FEATURES}},
                 "skills": {{"include_instructions": overrides.get("skills.include_instructions") != "false" or MODE.get("keep_skills", False)}},
                 "mcp_servers": servers, "web_search": overrides.get("web_search", '"live"').strip('"'),
-                "project_doc_max_bytes": int(overrides.get("project_doc_max_bytes", "32768"))}}}}
+                "project_doc_max_bytes": int(overrides.get("project_doc_max_bytes", "32768"))}},
+                "layers": layers(params.get("cwd"))}}
         elif method == "thread/start":
             log("threads.jsonl", params)
             thread = str(uuid.uuid4())
@@ -124,6 +125,14 @@ def app_server():
         else:
             reply["error"] = {{"code": -32601, "message": "unsupported"}}
         write(reply)
+
+def layers(cwd):
+    """A project .codex layer loads unless this cwd is marked untrusted (or MODE ignores the mark)."""
+    trusted = overrides.get("projects." + json.dumps(cwd) + ".trust_level") != '"untrusted"' or MODE.get("ignore_trust")
+    project = {{"name": {{"type": "project", "dotCodexFolder": os.path.join(cwd or "", ".codex")}}, "version": "1", "config": {{}}}}
+    if not trusted:
+        project["disabledReason"] = "untrusted project"
+    return [{{"name": {{"type": "user", "file": "config.toml"}}, "version": "1", "config": {{}}}}, project]
 
 def item(thread, turn, value):
     write({{"jsonrpc": "2.0", "method": "item/completed", "params": {{"threadId": thread, "turnId": turn, "item": value}}}})
@@ -310,6 +319,11 @@ class WorkerTests(CodexBase):
         self.assertEqual(self.control()["diagnostic"], "native-worker-failed")
         self.assertLess(time.monotonic() - started, 30)
 
+    def test_a_trusted_project_config_layer_blocks(self):
+        self.mode(ignore_trust=True)
+        self.assertEqual(self.control()["diagnostic"], "native-controls-unavailable")
+        self.assertEqual(self.logged("threads.jsonl"), [])
+
     def test_a_failed_turn_blocks(self):
         self.mode(status="failed")
         self.assertEqual(self.control()["diagnostic"], "native-worker-failed")
@@ -391,6 +405,7 @@ class UserFormTests(CodexBase):
         self.assertEqual(argv[argv.index("--sandbox") + 1], "read-only")
         for feature in ("shell_tool", "unified_exec"):
             self.assertIn("features." + feature + "=false", overrides)
+        self.assertIn("projects." + json.dumps(str(self.repo)) + '.trust_level="untrusted"', overrides)
 
     def test_a_second_idle_connection_does_not_make_one_answer_ambiguous(self):
         answer = self.ask(connections=2, asking=1, response={"action": "accept", "content": {"approval": "approve"}})
