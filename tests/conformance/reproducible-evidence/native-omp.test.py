@@ -89,9 +89,11 @@ class FakeAgent(object):
         self.early_assignments = []
         self.calls = []
 
-    def __call__(self, prompt, agent=None, tools=None, **kwargs):
+    # Mirrors the live OMP 18.3.0 Python signature, so a wrong keyword fails here as it does live.
+    def __call__(self, prompt, *, agent=None, label=None, schema=None, schema_mode=None, isolated=None,
+                 apply=None, merge=None, tools=None):
         self.calls.append({"prompt": prompt, "agent": agent, "tools": list(tools or []),
-                           "schema": kwargs.get("schema"), "schemaMode": kwargs.get("schemaMode")})
+                           "schema": schema, "schema_mode": schema_mode})
         handle = FakeHandle("child-" + str(len(self.handles) + 1))
         self.handles.append(handle)
         self.early_assignments.append(self.proxy.registered[tools[0]]())
@@ -209,7 +211,7 @@ class StepTests(OmpBase):
         # Measured live: without a schema the task agent chose {"body": ...} once and {"review_body": ...} once.
         self.step()
         call = self.agent.calls[0]
-        self.assertEqual(call["schemaMode"], "strict")
+        self.assertEqual(call["schema_mode"], "strict")
         self.assertEqual(call["schema"], {"type": "object", "properties": {"body": {"type": "string"}},
                                           "required": ["body"], "additionalProperties": False})
 

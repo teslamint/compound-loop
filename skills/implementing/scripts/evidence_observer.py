@@ -502,7 +502,7 @@ class OmpTransport(object):
         # Without a schema the task agent picks its own wrapper key (measured live: "body" once,
         # "review_body" once); strict mode pins the one field poll_worker unwraps.
         native = self._agent(WORKER_PROMPT, agent="task", tools=[assignment_name, replay_name],
-                             schema=WORKER_RESULT_SCHEMA, schemaMode="strict")
+                             schema=WORKER_RESULT_SCHEMA, schema_mode="strict")
         handle = "omp:" + str(native.id)
         slot["handle"] = handle
         self._handles[handle] = native
