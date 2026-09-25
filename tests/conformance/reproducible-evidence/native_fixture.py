@@ -48,7 +48,7 @@ if "--print" in argv:
     tools = server.request("tools/list", {{}})["result"]["tools"]
     emit({{"type": "system", "subtype": "init", "session_id": MODE.get("init_session", sid), "claude_code_version": MODE["version"],
           "tools": MODE.get("tools", ["Read", "Grep", "Glob", "ToolSearch", "mcp__replay__run_replay"]),
-          "mcp_servers": [{{"name": "replay", "status": "connected"}}]}})
+          "mcp_servers": MODE.get("mcp_servers", [{{"name": "replay", "status": "connected", "source": "dynamic"}}])}})
     if MODE.get("hang"):
         time.sleep(120)
     for index in range(MODE.get("calls", 1)):

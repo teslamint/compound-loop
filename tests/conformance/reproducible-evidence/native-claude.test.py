@@ -163,6 +163,11 @@ class WorkerTests(ClaudeBase):
                   tools=["Read", "Grep", "Glob", "Bash", "mcp__replay__run_replay"])
         self.assertEqual(self.control()["diagnostic"], "native-controls-unavailable")
 
+    def test_a_second_mcp_server_blocks(self):
+        self.mode(body=ef.review_body("clean", []).decode("utf-8"),
+                  mcp_servers=[{"name": "replay", "status": "connected"}, {"name": "extra", "status": "connected"}])
+        self.assertEqual(self.control()["diagnostic"], "native-controls-unavailable")
+
     def test_a_failed_result_blocks(self):
         self.mode(body="partial", subtype="error_max_budget_usd", exit=1)
         self.assertEqual(self.control()["diagnostic"], "native-worker-failed")

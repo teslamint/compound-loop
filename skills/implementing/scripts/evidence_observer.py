@@ -333,12 +333,21 @@ NATIVE_HARNESS_KEYS = {
 PINNED_VERSION_LINES = {"claude": "{} (Claude Code)", "codex": "codex-cli {}"}
 NATIVE_PROFILE_KEYS = frozenset(key for keys in NATIVE_HARNESS_KEYS.values() for key in keys)
 STEP_SCHEMA = "native-session-step/v1"
+# The exact body shape review-event-integrity accepts (review-body/v1). The first live
+# worker wrote prose and a code fence before the manifest, so the shape is stated exactly.
+BODY_FORMAT = (
+    "Your final reply is the review body. Its first line must be exactly one compact JSON object with exactly the keys "
+    'schema, outcome, and finding_inventory, for example {"schema":"review-body/v1","outcome":"clean","finding_inventory":[]}. '
+    "outcome is clean, actionable, or blocked. Each finding_inventory row is "
+    '{"fingerprint":"<short stable id>","severity":"P0|P1|P2|P3","source":"review-body"}. '
+    "Write nothing before that line: no prose, no heading, no code fence. Put your review notes on the following lines.\n"
+)
 WORKER_PROMPT = (
     "You are a fresh independent reviewer. Your review task is not in this message.\n"
     "1. Call your review assignment tool. While it returns state pending, call it again.\n"
     "2. When it returns the task, review exactly that event: read its replay manifest and the reviewed commit.\n"
     "3. Call your replay tool exactly once to run the manifest's replay.\n"
-    "4. Return only the review body. Its first line is the review-body/v1 manifest.\n"
+    "4. " + BODY_FORMAT
 )
 
 
@@ -574,7 +583,7 @@ CLAUDE_WORKER_PROMPT = (
     "You are a fresh independent reviewer. Your review task is the JSON at the end of this message.\n"
     "1. Review exactly that event: read its replay manifest and the reviewed commit with Read, Grep, and Glob.\n"
     "2. Call " + CLAUDE_REPLAY_TOOL + " exactly once to run the manifest's replay.\n"
-    "3. Return only the review body. Its first line is the review-body/v1 manifest.\n\nTask:\n"
+    "3. " + BODY_FORMAT + "\nTask:\n"
 )
 APPROVAL_SCHEMA = {"type": "object", "properties": {"approval": {"type": "string", "enum": ["approve", "reject"]}},
                    "required": ["approval"]}
@@ -760,6 +769,12 @@ def _stop(process, group):
 
 def _visible_terminal():
     return os.isatty(0) and os.isatty(2)
+
+
+def _only_replay_server(servers):
+    """Exactly one connected MCP server named replay; descriptive keys such as source may vary."""
+    return (isinstance(servers, list) and len(servers) == 1 and isinstance(servers[0], dict)
+            and servers[0].get("name") == "replay" and servers[0].get("status") == "connected")
 
 
 def _tool_result_text(block):
@@ -984,7 +999,7 @@ class ClaudeTransport(_NativeCliTransport):
         tools = init.get("tools")
         if (init.get("session_id") != worker.uuid or init.get("claude_code_version") != self._data["version"]
                 or not isinstance(tools, list) or CLAUDE_REPLAY_TOOL not in tools or not set(tools) <= CLAUDE_ALLOWED_TOOLS
-                or init.get("mcp_servers") != [{"name": "replay", "status": "connected"}]):
+                or not _only_replay_server(init.get("mcp_servers"))):
             refuse("native-controls-unavailable", "the worker did not start with the pinned restricted controls")
         if any(event.get("session_id", worker.uuid) != worker.uuid for event in events):
             refuse("native-output-uncorrelated", "the stream carries another session")
@@ -1061,7 +1076,7 @@ CODEX_REPLAY_TOOL = {
 }
 CODEX_BASE_INSTRUCTIONS = (
     "You are a fresh independent code reviewer. Read files only with read-only shell commands. "
-    "Call run_replay exactly once. Return only the review body; its first line is the review-body/v1 manifest."
+    "Call run_replay exactly once. " + BODY_FORMAT
 )
 CODEX_DEVELOPER_INSTRUCTIONS = "No file changes, network access, external services, or tools other than read-only shell and run_replay."
 CODEX_UI_INSTRUCTIONS = ("Native review approval. Invoke only the approval server's request_approval tool. "
@@ -1416,9 +1431,18 @@ def _events_module():
 
 
 def _replay_runner(repo, progress_path, manifest_path):
-    """The bound runner for one event; U5A's evidence_runner runs the real engines."""
+    """The bound runner for one event; U5A's evidence_runner runs the real engines.
+
+    Event rows store the manifest relative to the ledger scope; the runner takes
+    it relative to the repository (found in the first live run).
+    """
     import evidence_runner
-    return lambda challenge: evidence_runner.run_replay(repo, progress_path, manifest_path, challenge.get("engine", "podman"))
+    from pathlib import PurePosixPath
+    root = PurePosixPath(str(progress_path)).parent.as_posix()
+    manifest = str(manifest_path)
+    if not manifest.startswith(root + "/"):
+        manifest = root + "/" + manifest
+    return lambda challenge: evidence_runner.run_replay(repo, progress_path, manifest, challenge.get("engine", "podman"))
 
 
 def _step(event_id, state, entry, decision, clock):

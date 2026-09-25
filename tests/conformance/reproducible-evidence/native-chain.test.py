@@ -29,6 +29,7 @@ observer_module = ef.load("evidence_observer", "evidence_observer.py")
 sys.modules["evidence_observer"] = observer_module
 sys.modules["review_event_integrity"] = ef.events
 session_module = ef.load("native_evidence_session", "native-evidence-session.py")
+REAL_REPLAY_RUNNER = observer_module._replay_runner
 from native_fixture import FAKE_CLAUDE  # noqa: E402
 
 VERSION = "2.1.278"
@@ -94,6 +95,21 @@ class IndependentChainTests(ChainBase):
         code, envelope = self.verify_gate(decision["restored"])
         self.assertEqual(code, 0, envelope)
         self.assertEqual(envelope["result"]["generation_sha256"], decision["generation_sha256"])
+
+    def test_the_bound_runner_receives_a_manifest_path_the_contract_accepts(self):
+        import evidence_runner
+        received = []
+
+        def run_replay(repo, progress_path, manifest_path, engine):
+            received.append(ef.contract.validate_contract(repo, progress_path, manifest_path)["manifest_path"])
+            return {"state": "observed", "observations": STAGES, "provenance": {"executable": "/usr/bin/podman"}}
+
+        real_run = evidence_runner.run_replay
+        evidence_runner.run_replay = run_replay
+        self.addCleanup(setattr, evidence_runner, "run_replay", real_run)
+        runner = REAL_REPLAY_RUNNER(self.repo, ef.PROGRESS, self.fx.event(self.event_id)["manifest_path"])
+        self.assertEqual(runner({"engine": "podman"})["state"], "observed")
+        self.assertEqual(len(received), 1)
 
     def test_an_actionable_body_keeps_custody_without_a_gate(self):
         self.mode(outcome="actionable")
