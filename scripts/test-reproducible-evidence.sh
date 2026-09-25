@@ -137,6 +137,9 @@ case "$mode:$case_name" in
   integration:native-claude)
     cd "$ROOT" && exec python3 "$HARNESS_DIR/native-claude.test.py"
     ;;
+  integration:native-codex)
+    cd "$ROOT" && exec python3 "$HARNESS_DIR/native-codex.test.py"
+    ;;
   unit:custody)
     cd "$ROOT" && exec python3 "$HARNESS_DIR/custody.test.py"
     ;;

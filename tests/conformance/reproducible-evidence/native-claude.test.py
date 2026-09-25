@@ -44,7 +44,7 @@ if argv == ["--version"]:
     print(MODE["version"] + " (Claude Code)")
     sys.exit(0)
 with open(os.path.join(HERE, "launches.jsonl"), "a") as log:
-    log.write(json.dumps({{"argv": argv, "env": sorted(os.environ)}}) + "\n")
+    log.write(json.dumps({{"argv": argv, "env": dict(os.environ)}}) + "\n")
 
 def flag(name):
     return argv[argv.index(name) + 1] if name in argv else None
@@ -205,6 +205,9 @@ class WorkerTests(ClaudeBase):
         self.assertEqual(argv[-2], "--mcp-config")
         self.assertEqual(authority["native_session_ref"], "claude-session:" + argv[argv.index("--session-id") + 1])
         self.assertNotIn("PYTHONPATH", launch["env"])
+        # Memory files (a repository CLAUDE.md is producer-writable) never reach a fresh reviewer.
+        self.assertEqual(launch["env"].get("CLAUDE_CODE_DISABLE_CLAUDE_MDS"), "1")
+        self.assertEqual(launch["env"].get("CLAUDE_CODE_DISABLE_AUTO_MEMORY"), "1")
 
     def test_a_body_without_a_replay_call_blocks_completion(self):
         self.mode(body=ef.review_body("clean", []).decode("utf-8"), calls=0)
@@ -260,12 +263,6 @@ class WorkerTests(ClaudeBase):
         decision = self.control()
         self.assertEqual(decision["diagnostic"], "native-controller-failed")
         self.assertIn("No space left", decision["detail"])
-
-    def test_codex_is_unavailable_until_its_transport_exists(self):
-        self.event_id = self.fx.bound_event()
-        decision = run(session_module.run_controller(self.repo, ef.PROGRESS, self.event_id, "codex", 1))
-        self.assertEqual(decision["diagnostic"], "native-runtime-unavailable")
-        self.assertEqual(self.launches(), [])
 
 
 class TransportTests(ClaudeBase):

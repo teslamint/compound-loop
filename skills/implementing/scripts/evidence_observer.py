@@ -28,6 +28,7 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -326,7 +327,10 @@ NATIVE_PROFILE_SECTION = "compound-loop-native"
 NATIVE_HARNESS_KEYS = {
     "omp": ("ompexecutable", "ompversion"),
     "claude": ("claudeexecutable", "claudeversion", "claudesha256"),
+    "codex": ("codexexecutable", "codexversion", "codexsha256"),
 }
+# Harnesses pinned by exact file digest, with the `--version` line each prints.
+PINNED_VERSION_LINES = {"claude": "{} (Claude Code)", "codex": "codex-cli {}"}
 NATIVE_PROFILE_KEYS = frozenset(key for keys in NATIVE_HARNESS_KEYS.values() for key in keys)
 STEP_SCHEMA = "native-session-step/v1"
 WORKER_PROMPT = (
@@ -372,18 +376,18 @@ def load_native_profile(repo, harness="omp"):
         refuse("native-profile-invalid", harness + "executable must be absolute")
     profile = {"harness": harness, "executable": executable, "version": pinned}
     expected_version = pinned
-    if harness == "claude":
+    if harness in PINNED_VERSION_LINES:
         # Pin the exact file: a symlink could be repointed after the digest check.
         if os.path.realpath(executable) != executable or not Path(executable).is_file():
-            refuse("native-profile-invalid", "claudeexecutable must be a regular file, not a link")
+            refuse("native-profile-invalid", harness + "executable must be a regular file, not a link")
         try:
             digest = _file_sha256(executable)
         except OSError as exc:
             refuse("native-runtime-unavailable", executable + " cannot be read: " + str(exc))
-        if digest != values["claudesha256"]:
+        if digest != values[harness + "sha256"]:
             refuse("native-runtime-unavailable", executable + " does not match the pinned digest")
-        profile["sha256"] = values["claudesha256"]
-        expected_version = pinned + " (Claude Code)"
+        profile["sha256"] = digest
+        expected_version = PINNED_VERSION_LINES[harness].format(pinned)
     try:
         version = subprocess.run((executable, "--version"), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                  check=False, timeout=30, env=_client_env()).stdout.decode("utf-8", "replace").strip()
@@ -562,6 +566,9 @@ CLAUDE_WORKER_FLAGS = (
     "--no-chrome",
 )
 CLAUDE_UI_SETTINGS = '{"disableAllHooks": true}'
+# A fresh reviewer loads no memory files or auto-memory; a repository CLAUDE.md is producer-writable.
+CLAUDE_WORKER_ENV = {"CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+                     "ENABLE_CLAUDEAI_MCP_SERVERS": "false"}
 CLAUDE_APPROVAL_COMMAND = "/mcp__approval__approval"
 CLAUDE_WORKER_PROMPT = (
     "You are a fresh independent reviewer. Your review task is the JSON at the end of this message.\n"
@@ -764,6 +771,111 @@ def _tool_result_text(block):
     return None
 
 
+class _NativeCliTransport(object):
+    """Shared parts of the Claude and Codex transports: attempt custody and visible USER forms.
+
+    Subclasses set HARNESS and UI_INSTRUCTION and build `_ui_argv(attempt, relay)`.
+    """
+
+    HARNESS = None
+    UI_INSTRUCTION = None
+
+    def __init__(self, profile, repo, attempt_root, allowance, terminal=None,
+                 worker_seconds=WORKER_SECONDS, ask_seconds=ASK_SECONDS):
+        self._data = profile
+        self._repo = Path(repo)
+        self._root = Path(attempt_root)
+        self._allowance = allowance
+        self._terminal = terminal or _visible_terminal
+        self._worker_seconds = worker_seconds
+        self._ask_seconds = ask_seconds
+        self._workers = {}
+        self._session_ref = self.HARNESS + "-ui:" + self._root.name
+        self.session = None
+
+    def _fresh_dir(self, prefix):
+        path = self._root / (prefix + "-" + uuid.uuid4().hex)
+        path.mkdir(parents=True, exist_ok=False)
+        return path
+
+    async def ask_user(self, payload):
+        """Present one native form in a visible client; never answer it for the USER."""
+        if not self._terminal():
+            return {"answer_state": "unavailable", "observation_ref": None}
+        self._allowance.take("a " + self.HARNESS + " USER form")
+        attempt = self._fresh_dir("user")
+        request = json.loads(payload.decode("utf-8"))
+        form = {"mode": "form", "requestedSchema": APPROVAL_SCHEMA, "message": (
+            "Semantic review approval. Approve only this exact request.\n"
+            "Event: " + str(request.get("event_id")) + "\nRequest SHA-256: " + sha256_bytes(payload) +
+            "\nChallenge: " + uuid.uuid4().hex + "\nRequest: " + payload.decode("utf-8").strip())}
+        answers = []
+
+        def handler(message):
+            if message.get("op") == "form":
+                return {"form": form}
+            if message.get("op") == "answer":
+                answers.append({"connection": message.get("connection"), "response": message.get("response")})
+                return {"ok": True}
+            return {"error": "unsupported"}
+
+        relay = _Relay(handler)
+        saved = None
+        process = None
+        try:
+            argv = self._ui_argv(attempt, relay)
+            env = _client_env()
+            _write_json(attempt / "launch.json", {"argv": argv, "cwd": str(self._repo), "env_keys": sorted(env)})
+            sys.stderr.write("\n" + self.UI_INSTRUCTION + "\n")
+            sys.stderr.flush()
+            if os.isatty(0):
+                import termios
+                saved = termios.tcgetattr(0)
+            try:
+                process = subprocess.Popen(argv, cwd=str(self._repo), env=env, stdout=sys.stderr.fileno())
+            except OSError:
+                return {"answer_state": "unavailable", "observation_ref": attempt.name}
+            relay.client_pid = process.pid
+            deadline = time.monotonic() + self._ask_seconds
+            while process.poll() is None and not answers and time.monotonic() < deadline:
+                await asyncio.sleep(0.1)
+            if answers:
+                await asyncio.sleep(1.0)  # A duplicate connection's answer makes the result ambiguous.
+        finally:
+            _stop(process, group=False)
+            relay.close()
+            if saved is not None:
+                import termios
+                termios.tcsetattr(0, termios.TCSADRAIN, saved)
+        _write_json(attempt / "responses.json", answers)
+        return self._answer(answers, attempt)
+
+    def _answer(self, answers, attempt):
+        if not answers:
+            return {"answer_state": "unavailable", "observation_ref": attempt.name}
+        response = answers[0]["response"]
+        reference = attempt.name + ":" + sha256_bytes(canonical_bytes(answers))[:16]
+        result = response.get("result") if isinstance(response, dict) and "error" not in response else None
+        state, answer = "unknown", None
+        if len(answers) == 1 and isinstance(result, dict) and set(result) <= {"action", "content"}:
+            action, content = result.get("action"), result.get("content")
+            if action == "accept" and content == {"approval": "approve"}:
+                state, answer = "observed", "approve"
+            elif (action == "accept" and content == {"approval": "reject"}) or (action == "decline" and not content):
+                state, answer = "declined", "decline"
+        out = {"answer_state": state, "observation_ref": reference}
+        if state in ("observed", "declined"):
+            out.update(answer=answer, session_ref=self._session_ref,
+                       observed_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+        return out
+
+    def session_ref(self):
+        return self._session_ref
+
+    def profile(self):
+        return self.HARNESS + " " + self._data["version"] + " " + self._data["executable"] + " sha256:" + self._data["sha256"]
+
+
 class _ClaudeWorker(object):
     def __init__(self, attempt, session_uuid):
         self.attempt = attempt
@@ -777,26 +889,11 @@ class _ClaudeWorker(object):
         self.streams = ()
 
 
-class ClaudeTransport(object):
+class ClaudeTransport(_NativeCliTransport):
     """Fresh restricted Claude CLI workers and visible native USER forms (measured surfaces)."""
 
-    def __init__(self, profile, repo, attempt_root, allowance, terminal=None,
-                 worker_seconds=WORKER_SECONDS, ask_seconds=ASK_SECONDS):
-        self._data = profile
-        self._repo = Path(repo)
-        self._root = Path(attempt_root)
-        self._allowance = allowance
-        self._terminal = terminal or _visible_terminal
-        self._worker_seconds = worker_seconds
-        self._ask_seconds = ask_seconds
-        self._workers = {}
-        self._session_ref = "claude-ui:" + self._root.name
-        self.session = None
-
-    def _fresh_dir(self, prefix):
-        path = self._root / (prefix + "-" + uuid.uuid4().hex)
-        path.mkdir(parents=True, exist_ok=False)
-        return path
+    HARNESS = "claude"
+    UI_INSTRUCTION = "Type " + CLAUDE_APPROVAL_COMMAND + " in the Claude client, then answer its form."
 
     # Worker ----------------------------------------------------------------------
 
@@ -823,6 +920,7 @@ class ClaudeTransport(object):
             "--settings", json.dumps(settings, sort_keys=True),
             CLAUDE_WORKER_PROMPT + payload.decode("utf-8"), "--mcp-config", str(config)]
         env = _client_env()
+        env.update(CLAUDE_WORKER_ENV)
         _write_json(worker.attempt / "launch.json", {"argv": argv, "cwd": str(self._repo), "env_keys": sorted(env)})
         stdout = open(str(worker.attempt / "stream.jsonl"), "wb")
         stderr = open(str(worker.attempt / "stderr.txt"), "wb")
@@ -938,87 +1036,359 @@ class ClaudeTransport(object):
 
     # USER ------------------------------------------------------------------------
 
-    async def ask_user(self, payload):
-        """Present one native form in a visible client; never answer it for the USER."""
-        if not self._terminal():
-            return {"answer_state": "unavailable", "observation_ref": None}
-        self._allowance.take("a Claude USER form")
-        attempt = self._fresh_dir("user")
-        request = json.loads(payload.decode("utf-8"))
-        form = {"mode": "form", "requestedSchema": APPROVAL_SCHEMA, "message": (
-            "Semantic review approval. Approve only this exact request.\n"
-            "Event: " + str(request.get("event_id")) + "\nRequest SHA-256: " + sha256_bytes(payload) +
-            "\nChallenge: " + uuid.uuid4().hex + "\nRequest: " + payload.decode("utf-8").strip())}
-        answers = []
-
-        def handler(message):
-            if message.get("op") == "form":
-                return {"form": form}
-            if message.get("op") == "answer":
-                answers.append({"connection": message.get("connection"), "response": message.get("response")})
-                return {"ok": True}
-            return {"error": "unsupported"}
-
-        relay = _Relay(handler)
+    def _ui_argv(self, attempt, relay):
         config = attempt / "mcp-config.json"
         _write_json(config, {"mcpServers": {"approval": _server_entry("approval", relay.path, attempt / "mcp")}})
-        argv = [self._data["executable"], "--restricted", "--tools", "", "--strict-mcp-config", "--mcp-config", str(config),
+        return [self._data["executable"], "--restricted", "--tools", "", "--strict-mcp-config", "--mcp-config", str(config),
                 "--setting-sources", "", "--settings", CLAUDE_UI_SETTINGS, "--permission-mode", "manual",
                 "--no-chrome", "--prompt-suggestions", "false", "--max-budget-usd", "1"]
-        env = _client_env()
-        _write_json(attempt / "launch.json", {"argv": argv, "cwd": str(self._repo), "env_keys": sorted(env)})
-        sys.stderr.write("\nType " + CLAUDE_APPROVAL_COMMAND + " in the Claude client, then answer its form.\n")
-        sys.stderr.flush()
-        saved = None
-        process = None
+
+
+# Native Codex transport (U5B.4) -------------------------------------------------------
+
+CODEX_DISABLED_FEATURES = ("hooks", "plugins", "memories", "multi_agent", "browser_use", "computer_use",
+                           "view_image", "image_generation", "skill_search", "apps", "js_repl")
+CODEX_FIXED_CONFIG = ("project_doc_max_bytes=0", 'web_search="disabled"', "skills.include_instructions=false")
+# The visible form client runs no commands at all (measured UI profile).
+CODEX_UI_DISABLED_FEATURES = ("shell_tool", "unified_exec")
+CODEX_SERVER_NAME = re.compile(r"[A-Za-z0-9_-]+")
+CODEX_READ_ONLY = {"type": "readOnly", "networkAccess": False}
+CODEX_REPLAY_TOOL = {
+    "type": "function", "name": "run_replay",
+    "description": "Run this review event's bound replay once on a real engine. Never fabricate its result.",
+    "inputSchema": {"type": "object", "properties": {"engine": {"type": "string", "enum": ["podman", "docker"]}},
+                    "additionalProperties": False},
+}
+CODEX_BASE_INSTRUCTIONS = (
+    "You are a fresh independent code reviewer. Read files only with read-only shell commands. "
+    "Call run_replay exactly once. Return only the review body; its first line is the review-body/v1 manifest."
+)
+CODEX_DEVELOPER_INSTRUCTIONS = "No file changes, network access, external services, or tools other than read-only shell and run_replay."
+CODEX_UI_INSTRUCTIONS = ("Native review approval. Invoke only the approval server's request_approval tool. "
+                         "Do not run commands, read files, or supply a USER answer.")
+
+
+def _codex_overrides(executable, keep=(), features=CODEX_DISABLED_FEATURES):
+    """Launch overrides that disable `features` and every configured MCP server not in `keep`."""
+    try:
+        listed = subprocess.run((executable, "mcp", "list", "--json"), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                check=False, timeout=30, env=_client_env())
+        servers = json.loads(listed.stdout.decode("utf-8"))
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        refuse("native-controls-unavailable", "codex cannot list its configured MCP servers")
+    if listed.returncode != 0 or not isinstance(servers, list):
+        refuse("native-controls-unavailable", "codex cannot list its configured MCP servers")
+    overrides = []
+    for feature in features:
+        overrides += ["-c", "features." + feature + "=false"]
+    for server in servers:
+        name = server.get("name") if isinstance(server, dict) else None
+        if not isinstance(name, str) or not CODEX_SERVER_NAME.fullmatch(name):
+            refuse("native-controls-unavailable", "an MCP server name cannot be disabled by override: " + repr(name))
+        if name not in keep:
+            overrides += ["-c", "mcp_servers." + name + ".enabled=false"]
+    for setting in CODEX_FIXED_CONFIG:
+        overrides += ["-c", setting]
+    return overrides
+
+
+class _AppServer(object):
+    """One `codex app-server` stdio JSON-RPC connection with an owned reader thread.
+
+    Server requests are answered on the reader thread by `handler(method, params)`,
+    which returns ("result", value) or ("error", message). Every line is kept.
+    """
+
+    def __init__(self, argv, cwd, env, attempt, handler):
+        self._handler = handler
+        self._condition = threading.Condition()
+        self._results = {}
+        self.notifications = []
+        self._next = 0
+        self._closed = False
+        self._raw = open(str(attempt / "app-server.jsonl"), "wb")
+        self._stderr = open(str(attempt / "stderr.txt"), "wb")
         try:
-            if os.isatty(0):
-                import termios
-                saved = termios.tcgetattr(0)
+            self.process = subprocess.Popen(argv, cwd=str(cwd), env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                            stderr=self._stderr, start_new_session=True)
+        except OSError as exc:
+            self._raw.close()
+            self._stderr.close()
+            refuse("native-worker-failed", "codex app-server did not start: " + str(exc))
+        self._reader = threading.Thread(target=self._read, daemon=True)
+        self._reader.start()
+
+    def _log(self, direction, message):
+        with self._condition:
+            if not self._raw.closed:
+                self._raw.write(canonical_bytes({"direction": direction, "message": message}))
+
+    def _write(self, message):
+        self._log("out", message)
+        try:
+            self.process.stdin.write((json.dumps(message, separators=(",", ":")) + "\n").encode("utf-8"))
+            self.process.stdin.flush()
+        except (OSError, ValueError):
+            pass
+
+    def _read(self):
+        for line in self.process.stdout:
             try:
-                process = subprocess.Popen(argv, cwd=str(self._repo), env=env, stdout=sys.stderr.fileno())
-            except OSError:
-                return {"answer_state": "unavailable", "observation_ref": attempt.name}
-            relay.client_pid = process.pid
-            deadline = time.monotonic() + self._ask_seconds
-            while process.poll() is None and not answers and time.monotonic() < deadline:
-                await asyncio.sleep(0.1)
-            if answers:
-                await asyncio.sleep(1.0)  # A duplicate connection's answer makes the result ambiguous.
-        finally:
-            _stop(process, group=False)
-            relay.close()
-            if saved is not None:
-                import termios
-                termios.tcsetattr(0, termios.TCSADRAIN, saved)
-        _write_json(attempt / "responses.json", answers)
-        return self._answer(answers, attempt)
+                message = json.loads(line)
+            except ValueError:
+                message = {"unparseable": line.decode("utf-8", "replace")}
+            self._log("in", message)
+            if not isinstance(message, dict):
+                continue
+            method = message.get("method")
+            if method is not None and "id" in message:
+                kind, value = self._handler(method, message.get("params") or {})
+                reply = {"jsonrpc": "2.0", "id": message["id"]}
+                reply.update({"result": value} if kind == "result" else {"error": {"code": -32601, "message": value}})
+                self._write(reply)
+            elif method is not None:
+                with self._condition:
+                    self.notifications.append((method, message.get("params") or {}))
+                    self._condition.notify_all()
+            elif "id" in message:
+                with self._condition:
+                    self._results[message["id"]] = message
+                    self._condition.notify_all()
+        with self._condition:
+            self._closed = True
+            self._condition.notify_all()
 
-    def _answer(self, answers, attempt):
-        if not answers:
-            return {"answer_state": "unavailable", "observation_ref": attempt.name}
-        response = answers[0]["response"]
-        reference = attempt.name + ":" + sha256_bytes(canonical_bytes(answers))[:16]
-        result = response.get("result") if isinstance(response, dict) and "error" not in response else None
-        state, answer = "unknown", None
-        if len(answers) == 1 and isinstance(result, dict) and set(result) <= {"action", "content"}:
-            action, content = result.get("action"), result.get("content")
-            if action == "accept" and content == {"approval": "approve"}:
-                state, answer = "observed", "approve"
-            elif (action == "accept" and content == {"approval": "reject"}) or (action == "decline" and not content):
-                state, answer = "declined", "decline"
-        out = {"answer_state": state, "observation_ref": reference}
-        if state in ("observed", "declined"):
-            out.update(answer=answer, session_ref=self._session_ref,
-                       observed_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
-        return out
+    def send(self, method, params):
+        """Send one request and return its id without waiting."""
+        with self._condition:
+            self._next += 1
+            request_id = self._next
+        self._write({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params})
+        return request_id
 
-    def session_ref(self):
-        return self._session_ref
+    def response(self, request_id):
+        with self._condition:
+            return self._results.get(request_id)
 
-    def profile(self):
-        return "claude " + self._data["version"] + " " + self._data["executable"] + " sha256:" + self._data["sha256"]
+    def request(self, method, params, seconds):
+        request_id = self.send(method, params)
+        deadline = time.monotonic() + seconds
+        with self._condition:
+            while request_id not in self._results and not self._closed and time.monotonic() < deadline:
+                self._condition.wait(0.1)
+            message = self._results.get(request_id)
+        if message is None or "result" not in message or not isinstance(message["result"], dict):
+            refuse("native-worker-failed", "codex app-server gave no " + method + " result")
+        return message["result"]
 
+    def notify(self, method):
+        self._write({"jsonrpc": "2.0", "method": method})
+
+    def close(self):
+        _stop(self.process, group=True)
+        self._reader.join()
+        with self._condition:
+            self._raw.close()
+        self._stderr.close()
+        for stream in (self.process.stdin, self.process.stdout):
+            stream.close()
+
+
+class _CodexWorker(object):
+    def __init__(self, attempt, server):
+        self.attempt = attempt
+        self.server = server
+        self.thread_id = None
+        self.turn_request = None
+        self.calls = []
+        self.unexpected = []
+        self.submitted = False
+        self.cancelled = False
+        self.finished = False
+        self.started_at = None
+
+    def turn_id(self):
+        reply = self.server.response(self.turn_request) if self.turn_request is not None else None
+        turn = ((reply or {}).get("result") or {}).get("turn") or {}
+        return turn.get("id")
+
+
+class CodexTransport(_NativeCliTransport):
+    """Fresh ephemeral Codex app-server threads with one dynamic replay tool, and visible USER forms."""
+
+    HARNESS = "codex"
+    UI_INSTRUCTION = "Ask Codex to call the approval server's request_approval tool once, then answer its form."
+
+    async def create_worker(self, binding):
+        """Start a fresh ephemeral thread; the task is released later by submit_task."""
+        overrides = _codex_overrides(self._data["executable"])
+        self._allowance.take("a Codex worker")
+        attempt = self._fresh_dir("worker")
+        box = {}
+        argv = [self._data["executable"], "app-server", "--listen", "stdio://"] + overrides
+        _write_json(attempt / "launch.json", {"argv": argv, "cwd": str(self._repo), "env_keys": sorted(_client_env())})
+        server = _AppServer(argv, self._repo, _client_env(), attempt, lambda method, params: self._serve(box, method, params))
+        worker = _CodexWorker(attempt, server)
+        box["worker"] = worker
+        try:
+            initialized = server.request("initialize", {"clientInfo": {"name": "compound-loop-evidence", "version": "1"},
+                                                        "capabilities": {"experimentalApi": True}}, 30)
+            server.notify("initialized")
+            config = server.request("config/read", {"includeLayers": False, "cwd": str(self._repo)}, 30).get("config") or {}
+            _write_json(attempt / "effective-config.json", {
+                "features": {name: (config.get("features") or {}).get(name) for name in CODEX_DISABLED_FEATURES},
+                "mcp_servers": {name: (entry or {}).get("enabled") for name, entry in (config.get("mcp_servers") or {}).items()},
+                "web_search": config.get("web_search"), "project_doc_max_bytes": config.get("project_doc_max_bytes"),
+                "skills": config.get("skills")})
+            servers = config.get("mcp_servers") or {}
+            if (any((config.get("features") or {}).get(name) is not False for name in CODEX_DISABLED_FEATURES)
+                    or (config.get("skills") or {}).get("include_instructions") is not False
+                    or any(not isinstance(entry, dict) or entry.get("enabled") is not False for entry in servers.values())
+                    or config.get("web_search") != "disabled" or config.get("project_doc_max_bytes") != 0):
+                refuse("native-controls-unavailable", "the effective Codex configuration keeps extra tools or context")
+            started = server.request("thread/start", {
+                "cwd": str(self._repo), "sandbox": "read-only", "approvalPolicy": "never", "ephemeral": True,
+                "baseInstructions": CODEX_BASE_INSTRUCTIONS, "developerInstructions": CODEX_DEVELOPER_INSTRUCTIONS,
+                "dynamicTools": [CODEX_REPLAY_TOOL]}, 60)
+            thread = started.get("thread") or {}
+            # Only the operator's own global instruction file may shape the reviewer; a
+            # repository AGENTS.md is producer-writable context and blocks.
+            home = initialized.get("codexHome")
+            sources = started.get("instructionSources")
+            allowed = {os.path.join(home, "AGENTS.md")} if isinstance(home, str) else set()
+            _write_json(attempt / "instruction-sources.json", {"codex_home": home, "instruction_sources": sources})
+            if not isinstance(sources, list) or not set(sources) <= allowed:
+                refuse("native-controls-unavailable", "the Codex thread loaded instructions beyond the operator's global file")
+            if (not isinstance(thread.get("id"), str) or thread.get("ephemeral") is not True
+                    or thread.get("cliVersion") != self._data["version"] or started.get("approvalPolicy") != "never"
+                    or started.get("sandbox") != CODEX_READ_ONLY or started.get("cwd") != str(self._repo)):
+                refuse("native-controls-unavailable", "the Codex thread did not start ephemeral, read-only, and unattended")
+        except BaseException:
+            server.close()
+            raise
+        worker.thread_id = thread["id"]
+        handle = "codex:" + worker.thread_id
+        self._workers[handle] = worker
+        return {"handle": handle, "native_session_ref": "codex-thread:" + worker.thread_id,
+                "fresh_context": True, "producer_handles": []}
+
+    def _serve(self, box, method, params):
+        """Answer one app-server request on its reader thread; never synthesize USER input."""
+        worker = box.get("worker")
+        if method == "item/tool/call":
+            return self._tool_call(worker, params)
+        if method == "currentTime/read":
+            return "result", {"currentTimeAt": int(time.time())}
+        if worker is not None:
+            worker.unexpected.append(method)
+        return "error", "not handled by the review controller"
+
+    def _tool_call(self, worker, params):
+        if (worker is None or worker.cancelled or self.session is None or worker.thread_id is None
+                or params.get("threadId") != worker.thread_id or params.get("turnId") != worker.turn_id()
+                or params.get("tool") != CODEX_REPLAY_TOOL["name"] or not isinstance(params.get("callId"), str)
+                or params["callId"] in [call for call, _ in worker.calls]):
+            return "error", "replay-not-granted"
+        arguments = params.get("arguments")
+        if not isinstance(arguments, dict) or set(arguments) - {"engine"} or arguments.get("engine", "podman") not in ("podman", "docker"):
+            result = {"state": "blocked", "diagnostic": "replay-arguments-invalid"}
+        else:
+            try:
+                result = self.session.run_replay_now("codex:" + worker.thread_id, {"engine": arguments.get("engine", "podman")})
+            except ObserverRefused as exc:
+                result = {"state": "blocked", "diagnostic": exc.diagnostic}
+        text = canonical_bytes(result).decode("utf-8").rstrip("\n")
+        worker.calls.append((params["callId"], text))
+        return "result", {"contentItems": [{"type": "inputText", "text": text}], "success": result.get("state") == "observed"}
+
+    async def submit_task(self, handle, payload):
+        worker = self._workers[handle]
+        if worker.submitted or worker.cancelled:
+            raise RuntimeError("the task cannot be released twice")
+        worker.submitted = True
+        worker.turn_request = worker.server.send("turn/start", {
+            "threadId": worker.thread_id, "input": [{"type": "text", "text": payload.decode("utf-8")}]})
+        worker.started_at = time.monotonic()
+
+    async def poll_worker(self, handle):
+        worker = self._workers[handle]
+        if worker.started_at is None:
+            return None
+        turn_id = worker.turn_id()
+        reply = worker.server.response(worker.turn_request)
+        if reply is not None and not turn_id:
+            worker.finished = True
+            worker.server.close()
+            refuse("native-worker-failed", "codex rejected turn/start: " + json.dumps(reply.get("error"), sort_keys=True))
+        completed = [params for method, params in list(worker.server.notifications)
+                     if method == "turn/completed" and ((params.get("turn") or {}).get("id")) == turn_id and turn_id]
+        if not completed:
+            if worker.server.process.poll() is not None:
+                worker.finished = True
+                worker.server.close()
+                refuse("native-worker-failed", "codex app-server exited before the turn completed")
+            if time.monotonic() - worker.started_at > self._worker_seconds:
+                await self.cancel(handle)
+                refuse("native-worker-timeout", handle + " exceeded " + str(self._worker_seconds) + " s")
+            return None
+        worker.finished = True
+        worker.server.close()
+        return self._verified_body(worker, turn_id, completed[0])
+
+    def _verified_body(self, worker, turn_id, completed):
+        if (completed.get("turn") or {}).get("status") != "completed":
+            refuse("native-worker-failed", "the Codex turn did not complete")
+        tool_items, messages = [], []
+        for method, params in worker.server.notifications:
+            if params.get("threadId") not in (None, worker.thread_id):
+                refuse("native-output-uncorrelated", "the stream carries another thread")
+            if method != "item/completed" or params.get("turnId") != turn_id:
+                continue
+            item = params.get("item") or {}
+            if item.get("type") == "dynamicToolCall":
+                tool_items.append(item)
+            elif item.get("type") == "agentMessage" and isinstance(item.get("text"), str):
+                messages.append(item["text"])
+        if len(tool_items) != len(worker.calls):
+            refuse("native-output-uncorrelated", "dynamic tool items differ from observed replay calls")
+        for item, (call_id, text) in zip(tool_items, worker.calls):
+            if (item.get("id") != call_id or item.get("tool") != CODEX_REPLAY_TOOL["name"]
+                    or item.get("contentItems") != [{"type": "inputText", "text": text}]):
+                refuse("native-output-uncorrelated", "a dynamic tool item differs from the observed return")
+        if not messages:
+            refuse("native-worker-failed", "the Codex turn returned no agent message")
+        body = messages[-1].encode("utf-8")
+        _write_json(worker.attempt / "observation.json", {
+            "thread_id": worker.thread_id, "turn_id": turn_id, "replay_call_ids": [call for call, _ in worker.calls],
+            "replay_returns_sha256": [sha256_bytes(text.encode("utf-8")) for _, text in worker.calls],
+            "unexpected_requests": worker.unexpected, "body_sha256": sha256_bytes(body)})
+        return body
+
+    async def cancel(self, handle):
+        worker = self._workers.get(handle)
+        if worker is None or worker.cancelled:
+            return
+        worker.cancelled = True
+        if not worker.finished:
+            worker.finished = True
+            worker.server.close()
+
+    async def alive(self, handle):
+        worker = self._workers.get(handle)
+        if worker is None or worker.cancelled:
+            return False
+        return worker.finished or worker.server.process.poll() is None
+
+    def _ui_argv(self, attempt, relay):
+        entry = _server_entry("approval", relay.path, attempt / "mcp")
+        features = CODEX_DISABLED_FEATURES + CODEX_UI_DISABLED_FEATURES
+        return ([self._data["executable"]] + _codex_overrides(self._data["executable"], keep=("approval",), features=features) + [
+            "-c", 'approvals_reviewer="user"',
+            "-c", "mcp_servers.approval.enabled=true",
+            "-c", "mcp_servers.approval.command=" + json.dumps(entry["command"]),
+            "-c", "mcp_servers.approval.args=" + json.dumps(entry["args"]),
+            "-c", "developer_instructions=" + json.dumps(CODEX_UI_INSTRUCTIONS),
+            "--sandbox", "read-only", "--ask-for-approval", "on-request", "--no-alt-screen"])
 
 
 # Resumable OMP step (U5B.2; U5B.5 extends it with approval and custody) ---------------

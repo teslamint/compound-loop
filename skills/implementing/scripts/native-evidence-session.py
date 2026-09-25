@@ -40,6 +40,14 @@ REPLAY_TOOL = {
     "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
 }
 APPROVAL_PROMPT = {"name": "approval", "description": "Show the bound semantic review approval form. Returns no model prompt."}
+# Codex reaches the same single-use form through a tool call (measured on 0.155.1).
+APPROVAL_TOOL = {
+    "name": "request_approval",
+    "description": "Ask the actual USER to approve or reject the bound review request. Never supply an answer as an argument.",
+    "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
+}
+APPROVAL_RECORDED = "The USER response went to the review controller."
 
 
 # MCP relay server -------------------------------------------------------------------
@@ -97,7 +105,10 @@ def serve_mcp(mode, socket_path, connection_root):
         if pending is not None and method is None and request_id == pending[0]:
             record("elicitation-response.json", message)
             ask({"op": "answer", "response": message})
-            result(pending[1], {"messages": []})
+            if pending[2] == "tools/call":
+                result(pending[1], {"content": [{"type": "text", "text": APPROVAL_RECORDED}], "isError": False})
+            else:
+                result(pending[1], {"messages": []})
             pending = None
         elif method == "initialize":
             params = message.get("params") or {}
@@ -108,7 +119,7 @@ def serve_mcp(mode, socket_path, connection_root):
             result(request_id, {"protocolVersion": requested if requested in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[-1],
                                 "capabilities": served, "serverInfo": {"name": "compound-loop-evidence", "version": "1"}})
         elif method == "tools/list":
-            result(request_id, {"tools": [REPLAY_TOOL] if mode == "replay" else []})
+            result(request_id, {"tools": [REPLAY_TOOL] if mode == "replay" else [APPROVAL_TOOL]})
         elif method == "prompts/list":
             result(request_id, {"prompts": [APPROVAL_PROMPT] if mode == "approval" else []})
         elif method == "tools/call" and mode == "replay":
@@ -122,9 +133,10 @@ def serve_mcp(mode, socket_path, connection_root):
                 result(request_id, {"content": [{"type": "text", "text": reply["text"]}], "isError": False})
             else:
                 result(request_id, {"content": [{"type": "text", "text": json.dumps(reply, sort_keys=True)}], "isError": True})
-        elif method == "prompts/get" and mode == "approval":
+        elif method in ("prompts/get", "tools/call") and mode == "approval":
             params = message.get("params") or {}
-            if used or params.get("name") != APPROVAL_PROMPT["name"] or (params.get("arguments") or {}) != {}:
+            expected = APPROVAL_PROMPT["name"] if method == "prompts/get" else APPROVAL_TOOL["name"]
+            if used or params.get("name") != expected or (params.get("arguments") or {}) != {}:
                 error(request_id, -32602, "unexpected or repeated approval request")
                 continue
             used = True
@@ -137,7 +149,7 @@ def serve_mcp(mode, socket_path, connection_root):
                 record("blocked.json", {"diagnostic": reply.get("error", "relay-closed")})
                 error(request_id, -32603, "no bound approval form")
                 continue
-            pending = ("evidence-user-" + secrets.token_hex(16), request_id)
+            pending = ("evidence-user-" + secrets.token_hex(16), request_id, method)
             record("elicitation-request.json", {"request_id": pending[0], "trigger": message, "params": reply["form"]})
             send({"jsonrpc": "2.0", "id": pending[0], "method": "elicitation/create", "params": reply["form"]})
         elif method == "ping":
@@ -165,11 +177,12 @@ async def run_controller(repo, progress_path, event_id, harness, client_allowanc
     """Advance one event through the ordered native chain; return its decision."""
     observer = _observer()
     repo = Path(repo).resolve(strict=True)
-    if harness != "claude":
-        return _blocked("native-runtime-unavailable", str(harness) + " has no native transport in this version")
+    transports = {"claude": observer.ClaudeTransport, "codex": observer.CodexTransport}
+    if harness not in transports:
+        return _blocked("native-runtime-unavailable", str(harness) + " has no native transport")
     try:
         allowance = observer.ClientAllowance(client_allowance)
-        profile = observer.load_native_profile(repo, "claude")
+        profile = observer.load_native_profile(repo, harness)
     except observer.ObserverRefused as exc:
         return _blocked(exc.diagnostic, str(exc))
     events = observer._events_module()
@@ -179,7 +192,7 @@ async def run_controller(repo, progress_path, event_id, harness, client_allowanc
         event = events._event(rows, event_id)
         attempt = repo / root / ".tmp" / "native" / events.event_slug(event_id) / ("attempt-" + uuid.uuid4().hex)
         attempt.mkdir(parents=True, exist_ok=False)
-        transport = observer.ClaudeTransport(profile, repo, attempt, allowance, terminal=terminal)
+        transport = transports[harness](profile, repo, attempt, allowance, terminal=terminal)
         session = observer.ObserverSession(transport, observer._replay_runner(repo, progress_path, event.get("manifest_path")))
         transport.session = session
         code, envelope = await events.invoke(
