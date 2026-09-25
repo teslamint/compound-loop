@@ -455,9 +455,20 @@ def _after_scratch_write(stage):
 RESOURCE_SUFFIX = re.compile(r"(?:[a-z]+-)?[0-9a-f]{32}")
 
 
-def _resource_prefix(event_id, engine):
-    """A fixed-length event digest keeps one event's prefix from covering another's names."""
-    return "compound-replay-" + hashlib.sha256(event_id.encode("utf-8")).hexdigest()[:16] + "-" + engine + "-"
+def _owner_key(scope, event_id):
+    """Bind ownership to the canonical scope path and the event id.
+
+    Event ids repeat across repositories and worktrees (every ledger starts at
+    the same sequence), while engines are machine-global. The resolved scope
+    path separates those owners; the NUL separator keeps the pair unambiguous.
+    """
+    owner = os.path.realpath(str(scope)) + "\0" + event_id
+    return hashlib.sha256(owner.encode("utf-8")).hexdigest()[:16]
+
+
+def _resource_prefix(scope, event_id, engine):
+    """A fixed-length owner digest keeps one owner's prefix from covering another's names."""
+    return "compound-replay-" + _owner_key(scope, event_id) + "-" + engine + "-"
 
 
 def _owned_filter(prefix, names):
@@ -469,7 +480,7 @@ def _event_lock(scope, event_id):
     """Hold one exclusive per-event lock so a concurrent run is never swept or raced."""
     directory = Path(scope) / ".tmp"
     directory.mkdir(parents=True, exist_ok=True)
-    path = directory / ("replay-" + hashlib.sha256(event_id.encode("utf-8")).hexdigest()[:16] + ".lock")
+    path = directory / ("replay-" + _owner_key(scope, event_id) + ".lock")
     handle = os.open(str(path), os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
     try:
         try:
@@ -482,10 +493,10 @@ def _event_lock(scope, event_id):
 
 
 class OwnedResources(object):
-    def __init__(self, resolved, event_id):
+    def __init__(self, resolved, scope, event_id):
         self.resolved = resolved
         self.event_id = event_id
-        self.prefix = _resource_prefix(event_id, resolved["engine"])
+        self.prefix = _resource_prefix(scope, event_id, resolved["engine"])
         self.containers = []
         self.volumes = []
 
@@ -941,12 +952,12 @@ def _run_replay_locked(repo, progress_path, manifest_path, engine, deadline_seco
         engines = resolve_engines(profile)
         resolved = engines[engine]
         for engine_name in ("podman", "docker"):
-            owned_by_engine[engine_name] = OwnedResources(engines[engine_name], validated["event_id"])
-        # Recover only names scoped to this event and engine. Never remove a general
-        # compound-replay-* resource from another event or caller.
+            owned_by_engine[engine_name] = OwnedResources(engines[engine_name], repo / scope, validated["event_id"])
+        # Recover only names owned by this scope, event, and engine. Never remove a
+        # general compound-replay-* resource from another scope, event, or caller.
         for engine_name in ("podman", "docker"):
             item = engines[engine_name]
-            stale_containers, stale_volumes = owned_names(_resource_prefix(validated["event_id"], engine_name),
+            stale_containers, stale_volumes = owned_names(_resource_prefix(repo / scope, validated["event_id"], engine_name),
                                                            item["executable"], engine_name, item["context"])
             stale = stale_containers + stale_volumes
             if stale:

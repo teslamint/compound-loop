@@ -59,7 +59,7 @@ def clean_event_resources(fixture):
     remaining = []
     for engine in boundary.ENGINES:
         resolved = runner.resolve_engine(profile, engine)
-        prefix = runner._resource_prefix(fixture.event_id, engine)
+        prefix = boundary.owned_prefix(fixture, engine)
         containers, volumes = matching_resources(engine, prefix)
         remaining.extend(runner.clean_owned(resolved["executable"], engine, resolved["context"],
                                             containers + volumes))
@@ -71,8 +71,9 @@ def observe(outcome, engine):
     # allowed, and nothing about the run consumes or implies that approval.
     fixture = boundary.ReplayFixture(human=(outcome == "headless"))
     record = base(outcome, fixture.event_id, engine)
+    record["owned_prefixes"] = [boundary.owned_prefix(fixture, name) for name in boundary.ENGINES]
     event_slug = fixture.event_id.replace(":", "-")
-    prefix = runner._resource_prefix(fixture.event_id, engine)
+    prefix = boundary.owned_prefix(fixture, engine)
     unrelated = "compound-replay-unrelated-" + uuid.uuid4().hex
     profile = runner.load_profile(fixture.repo)
     resolved = runner.resolve_engine(profile, engine)
@@ -177,7 +178,7 @@ class ReplayMatrixTests(unittest.TestCase):
         for engine in boundary.ENGINES:
             for outcome in outcomes:
                 record = observe(outcome, engine)
-                event_prefixes.update(runner._resource_prefix(record["event_id"], name) for name in boundary.ENGINES)
+                event_prefixes.update(record["owned_prefixes"])
                 context = "T3 " + engine + " " + outcome
                 self.assertEqual(record["outcome"], outcome, context)
                 self.assertEqual(record["transition"], "T3", context)

@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import uuid
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -41,6 +42,10 @@ def resources(engine):
     volumes = subprocess.run(engine_command(engine, "volume", "ls", "--format", "{{.Name}}"), text=True,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True).stdout.split()
     return containers, volumes
+
+
+def owned_prefix(fixture, engine):
+    return runner._resource_prefix(fixture.scope, fixture.event_id, engine)
 
 
 class ReplayFixture(object):
@@ -89,6 +94,10 @@ class ReplayFixture(object):
         return event_id
 
     @property
+    def scope(self):
+        return self.repo / ef.SCOPE
+
+    @property
     def manifest(self):
         return ef.SCOPE + "/" + self.fx.event(self.event_id)["manifest_path"]
 
@@ -107,10 +116,10 @@ class EngineBoundaryTests(unittest.TestCase):
         self.assertEqual(set(result), RESULT_KEYS | ({"diagnostic"} if result["state"] == "blocked" else set()))
         self.assertEqual(set(result["observations"]), {"setup", "execution", "predicate", "cleanup"})
 
-    def assert_no_run_resources(self, event_id):
+    def assert_no_run_resources(self, fixture):
         for engine in ENGINES:
             containers, volumes = resources(engine)
-            prefix = runner._resource_prefix(event_id, engine)
+            prefix = owned_prefix(fixture, engine)
             self.assertFalse([name for name in containers if name.startswith(prefix)], engine + " containers")
             self.assertFalse([name for name in volumes if name.startswith(prefix)], engine + " volumes")
 
@@ -141,7 +150,7 @@ class EngineBoundaryTests(unittest.TestCase):
                     self.assert_no_acceptance(first)
                     self.assert_no_acceptance(second)
                     self.assert_no_acceptance(changed)
-                    self.assert_no_run_resources(changed_fixture.event_id)
+                    self.assert_no_run_resources(changed_fixture)
                 finally:
                     changed_fixture.close()
             finally:
@@ -155,7 +164,7 @@ class EngineBoundaryTests(unittest.TestCase):
             self.assertEqual(result["state"], "blocked")
             self.assertEqual(result["diagnostic"], "engine-profile-invalid")
             self.assert_no_acceptance(result)
-            self.assert_no_run_resources(fixture.event_id)
+            self.assert_no_run_resources(fixture)
         finally:
             fixture.close()
 
@@ -168,7 +177,7 @@ class EngineBoundaryTests(unittest.TestCase):
             self.assertEqual(result["state"], "blocked")
             self.assertEqual(result["diagnostic"], "engine-unavailable")
             self.assert_no_acceptance(result)
-            self.assert_no_run_resources(fixture.event_id)
+            self.assert_no_run_resources(fixture)
         finally:
             fixture.close()
 
@@ -182,7 +191,7 @@ class EngineBoundaryTests(unittest.TestCase):
             self.assertEqual(result["diagnostic"], "stage-timeout")
             self.assertTrue(result["observations"]["execution"]["timed_out"])
             self.assert_no_acceptance(result)
-            self.assert_no_run_resources(fixture.event_id)
+            self.assert_no_run_resources(fixture)
         finally:
             runner.STAGE_DEADLINE_SECONDS = previous
             fixture.close()
@@ -196,7 +205,7 @@ class EngineBoundaryTests(unittest.TestCase):
             self.assertEqual(result["diagnostic"], "output-limit-exceeded")
             self.assertTrue(result["observations"]["execution"]["truncated"])
             self.assert_no_acceptance(result)
-            self.assert_no_run_resources(fixture.event_id)
+            self.assert_no_run_resources(fixture)
         finally:
             fixture.close()
 
@@ -210,7 +219,7 @@ class EngineBoundaryTests(unittest.TestCase):
             self.assertEqual(result["diagnostic"], "setup-failed")
             self.assertIsNone(result["observations"]["execution"]["exit"])
             self.assert_no_acceptance(result)
-            self.assert_no_run_resources(fixture.event_id)
+            self.assert_no_run_resources(fixture)
         finally:
             runner.SEED_SCRIPT = previous
             fixture.close()
@@ -261,8 +270,8 @@ class ReviewRegressionTests(unittest.TestCase):
         self.assertNotIn("accepted", result)
 
     def test_resource_names_of_a_prefix_overlapping_event_are_not_owned(self):
-        mine = runner._resource_prefix("unit:foo:1", "podman")
-        other = runner._resource_prefix("unit:foo-1-podman-x:1", "podman")
+        mine = runner._resource_prefix("/repo/scope", "unit:foo:1", "podman")
+        other = runner._resource_prefix("/repo/scope", "unit:foo-1-podman-x:1", "podman")
         names = [mine + "a" * 32, mine + "recipe-" + "b" * 32, other + "c" * 32,
                  mine + "c" * 32 + "-extra", "compound-replay-unit-foo-1-podman-" + "d" * 32]
         self.assertEqual(runner._owned_filter(mine, names), [mine + "a" * 32, mine + "recipe-" + "b" * 32])
@@ -302,6 +311,22 @@ class ReviewRegressionTests(unittest.TestCase):
         self.assertEqual(result["state"], "blocked")
         self.assertEqual(sorted(cleaned), ["docker", "podman"])
         self.assertEqual(result["observations"]["cleanup"]["exit"], 0)
+
+    def test_the_same_event_id_in_another_scope_keeps_its_own_lock_and_resources(self):
+        first = self.fixture()
+        second = self.fixture()
+        self.assertEqual(first.event_id, second.event_id)
+        planted = owned_prefix(first, "podman") + uuid.uuid4().hex
+        subprocess.run(engine_command("podman", "volume", "create", planted), stdout=subprocess.PIPE, check=True)
+        self.addCleanup(subprocess.run, engine_command("podman", "volume", "rm", "-f", planted),
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        with runner._event_lock(first.scope, first.event_id):
+            other = runner.run_replay(second.repo, ef.PROGRESS, second.manifest, "podman")
+        self.assertEqual(other["state"], "observed", other)
+        self.assertIn(planted, resources("podman")[1])
+        own = runner.run_replay(first.repo, ef.PROGRESS, first.manifest, "podman")
+        self.assertEqual(own["state"], "observed", own)
+        self.assertNotIn(planted, resources("podman")[1])
 
     def test_engine_config_redirection_variables_are_removed(self):
         keys = ("DOCKER_CONFIG", "CONTAINERS_CONF", "CONTAINERS_CONF_OVERRIDE", "PODMAN_CONNECTIONS_CONF", "DOCKER_HOST")
