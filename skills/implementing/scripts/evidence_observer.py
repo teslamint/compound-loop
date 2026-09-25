@@ -344,12 +344,15 @@ BODY_FORMAT = (
     "If the event requires a human reviewer, the controller collects that USER approval separately after your review; "
     "review the event on its merits and do not block for the missing human approval.\n"
 )
+WORKER_RESULT_SCHEMA = {"type": "object", "properties": {"body": {"type": "string"}},
+                        "required": ["body"], "additionalProperties": False}
 WORKER_PROMPT = (
     "You are a fresh independent reviewer. Your review task is not in this message.\n"
     "1. Call your review assignment tool. While it returns state pending, call it again.\n"
     "2. When it returns the task, review exactly that event: read its manifest_file and the reviewed commit in its repository.\n"
     "3. Call your replay tool exactly once to run the manifest's replay.\n"
     "4. " + BODY_FORMAT
+    + "5. Return that whole review body, first line included, as the body field of your result.\n"
 )
 
 
@@ -496,7 +499,10 @@ class OmpTransport(object):
 
         self._register(assignment_name, assignment, "Return your review assignment, or pending while it is not released.")
         self._register(replay_name, replay, "Run the bound replay once and return its candidate observation.")
-        native = self._agent(WORKER_PROMPT, agent="task", tools=[assignment_name, replay_name])
+        # Without a schema the task agent picks its own wrapper key (measured live: "body" once,
+        # "review_body" once); strict mode pins the one field poll_worker unwraps.
+        native = self._agent(WORKER_PROMPT, agent="task", tools=[assignment_name, replay_name],
+                             schema=WORKER_RESULT_SCHEMA, schemaMode="strict")
         handle = "omp:" + str(native.id)
         slot["handle"] = handle
         self._handles[handle] = native

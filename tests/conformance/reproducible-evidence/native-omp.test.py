@@ -90,7 +90,8 @@ class FakeAgent(object):
         self.calls = []
 
     def __call__(self, prompt, agent=None, tools=None, **kwargs):
-        self.calls.append({"prompt": prompt, "agent": agent, "tools": list(tools or [])})
+        self.calls.append({"prompt": prompt, "agent": agent, "tools": list(tools or []),
+                           "schema": kwargs.get("schema"), "schemaMode": kwargs.get("schemaMode")})
         handle = FakeHandle("child-" + str(len(self.handles) + 1))
         self.handles.append(handle)
         self.early_assignments.append(self.proxy.registered[tools[0]]())
@@ -203,6 +204,14 @@ class StepTests(OmpBase):
         self.assertEqual(assignment["state"], "assigned")
         self.assertEqual(assignment["task"], ef.events.review_task(self.fx.event(self.event_id), self.fx.repo, ef.SCOPE))
         self.assertIsNotNone(self.fx.event(self.event_id)["dispatch_receipt_path"])
+
+    def test_the_worker_result_shape_is_pinned_to_one_body_string(self):
+        # Measured live: without a schema the task agent chose {"body": ...} once and {"review_body": ...} once.
+        self.step()
+        call = self.agent.calls[0]
+        self.assertEqual(call["schemaMode"], "strict")
+        self.assertEqual(call["schema"], {"type": "object", "properties": {"body": {"type": "string"}},
+                                          "required": ["body"], "additionalProperties": False})
 
     def test_the_assigned_task_locates_the_manifest_from_any_working_directory(self):
         # Measured live: the OMP worker runs outside the event repo and read the scope-relative
