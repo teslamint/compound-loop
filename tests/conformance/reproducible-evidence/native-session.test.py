@@ -78,7 +78,7 @@ def observed_run(challenge):
 
 
 def task_for(fx, event_id):
-    return ef.events.review_task(fx.event(event_id))
+    return ef.events.review_task(fx.event(event_id), fx.repo, ef.SCOPE)
 
 
 class SessionCase(unittest.TestCase):

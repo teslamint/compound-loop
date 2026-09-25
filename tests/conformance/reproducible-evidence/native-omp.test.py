@@ -201,8 +201,18 @@ class StepTests(OmpBase):
         self.assertNotIn(self.fx.event(self.event_id)["manifest_path"], self.agent.calls[0]["prompt"])
         assignment = self.proxy.registered[self.tools()[0]]()
         self.assertEqual(assignment["state"], "assigned")
-        self.assertEqual(assignment["task"], ef.events.review_task(self.fx.event(self.event_id)))
+        self.assertEqual(assignment["task"], ef.events.review_task(self.fx.event(self.event_id), self.fx.repo, ef.SCOPE))
         self.assertIsNotNone(self.fx.event(self.event_id)["dispatch_receipt_path"])
+
+    def test_the_assigned_task_locates_the_manifest_from_any_working_directory(self):
+        # Measured live: the OMP worker runs outside the event repo and read the scope-relative
+        # manifest_path against the wrong base, so it reviewed blocked.
+        self.step()
+        task = self.proxy.registered[self.tools()[0]]()["task"]
+        self.assertEqual(task["repository"], str(self.fx.repo.resolve()))
+        manifest = ef.Path(task["manifest_file"])
+        self.assertTrue(manifest.is_absolute())
+        self.assertEqual(ef.hashlib.sha256(manifest.read_bytes()).hexdigest(), task["manifest_sha256"])
 
     def test_pending_steps_never_resubmit_or_redispatch(self):
         self.step()

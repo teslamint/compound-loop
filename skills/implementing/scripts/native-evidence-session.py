@@ -208,7 +208,7 @@ async def run_controller(repo, progress_path, event_id, harness, client_allowanc
             return _blocked(envelope["diagnostic"], envelope["detail"])
         handle = list(session._workers)[-1]
         _, _, rows = events._load(repo, progress_path)
-        await session.start_worker(handle, events.review_task(events._event(rows, event_id)))
+        await session.start_worker(handle, events.review_task(events._event(rows, event_id), repo, root))
         returned = await session.wait_worker(handle)
         while returned is None:
             await asyncio.sleep(POLL_SECONDS)

@@ -116,7 +116,7 @@ class Harness(object):
         return list(self.session._workers)[-1]
 
     def task(self):
-        return ef.events.review_task(self.fx.event(self.event_id))
+        return ef.events.review_task(self.fx.event(self.event_id), self.fx.repo, ef.SCOPE)
 
     async def returned(self, handle, seconds=30):
         deadline = time.monotonic() + seconds

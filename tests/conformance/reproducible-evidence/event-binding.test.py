@@ -636,7 +636,9 @@ class EventDispatch(EventCase):
             "kind": row["kind"],
             "subject": row["subject"],
             "reviewed_head": row["reviewed_head"],
+            "repository": str(self.fx.repo.resolve()),
             "manifest_path": row["manifest_path"],
+            "manifest_file": str(self.fx.repo.resolve() / SCOPE / row["manifest_path"]),
             "manifest_sha256": row["manifest_sha256"],
         }
         receipt = {

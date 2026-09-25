@@ -347,7 +347,7 @@ BODY_FORMAT = (
 WORKER_PROMPT = (
     "You are a fresh independent reviewer. Your review task is not in this message.\n"
     "1. Call your review assignment tool. While it returns state pending, call it again.\n"
-    "2. When it returns the task, review exactly that event: read its replay manifest and the reviewed commit.\n"
+    "2. When it returns the task, review exactly that event: read its manifest_file and the reviewed commit in its repository.\n"
     "3. Call your replay tool exactly once to run the manifest's replay.\n"
     "4. " + BODY_FORMAT
 )
@@ -606,7 +606,7 @@ CLAUDE_WORKER_ENV = {"CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1", "CLAUDE_CODE_DISABLE
 CLAUDE_APPROVAL_COMMAND = "/mcp__approval__approval"
 CLAUDE_WORKER_PROMPT = (
     "You are a fresh independent reviewer. Your review task is the JSON at the end of this message.\n"
-    "1. Review exactly that event: read its replay manifest and the reviewed commit with Read, Grep, and Glob.\n"
+    "1. Review exactly that event: read its manifest_file and the reviewed commit in its repository with Read, Grep, and Glob.\n"
     "2. Call " + CLAUDE_REPLAY_TOOL + " exactly once to run the manifest's replay.\n"
     "3. " + BODY_FORMAT + "\nTask:\n"
 )
@@ -1617,7 +1617,7 @@ async def step_omp_event(repo, progress_path, event_id, cancel_reason=None, _clo
                  "deadline": clock() + timedelta(seconds=STEP_DEADLINE_SECONDS)}
         _OMP_SESSIONS[key] = entry
         _, _, rows = events._load(repo, progress_path)
-        await session.start_worker(handle, events.review_task(events._event(rows, event_id)))
+        await session.start_worker(handle, events.review_task(events._event(rows, event_id), repo, root))
         return _step(event_id, "pending", entry, None, clock)
     if cancel_reason is not None or clock() >= entry["deadline"]:
         reason = cancel_reason if cancel_reason is not None else "watchdog-expired"

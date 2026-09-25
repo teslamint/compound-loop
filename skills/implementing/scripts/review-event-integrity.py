@@ -601,15 +601,22 @@ async def _recover_scratch(repo, progress_path, root, observer, source_key, key)
         await _revoke_owned(observer, handle, task_sha256)
 
 
-def review_task(event):
-    """The event-derived task a dispatched reviewer receives; its digest binds the receipt."""
+def review_task(event, repo, root):
+    """The event-derived task a dispatched reviewer receives; its digest binds the receipt.
+
+    manifest_path stays scope-relative (the ledger contract); a native worker may run
+    outside the event repository, so the task also names both absolute locations.
+    """
+    repository = Path(repo).resolve()
     return {
         "schema": TASK_SCHEMA,
         "event_id": event["id"],
         "kind": event.get("kind"),
         "subject": event.get("subject"),
         "reviewed_head": event["reviewed_head"],
+        "repository": str(repository),
         "manifest_path": event["manifest_path"],
+        "manifest_file": str(repository / root / event["manifest_path"]),
         "manifest_sha256": event["manifest_sha256"],
     }
 
@@ -629,7 +636,7 @@ async def dispatch(repo, progress_path, event_id, observer):
     manifest_path = event["manifest_path"]
     manifest_sha256 = event["manifest_sha256"]
     source_inventory_sha256 = event["source_inventory_sha256"]
-    task_sha256 = sha256_bytes(canonical_json(review_task(event)).encode("utf-8"))
+    task_sha256 = sha256_bytes(canonical_json(review_task(event, repo, root)).encode("utf-8"))
     binding = {
         "event_id": event_id,
         "reviewed_head": event["reviewed_head"],
