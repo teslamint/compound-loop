@@ -274,6 +274,26 @@ class StepTests(OmpBase):
         self.assertEqual(observer_module._OMP_SESSIONS, {})
         self.assertEqual(self.proxy.registered[self.tools()[1]]({}), {"state": "blocked", "diagnostic": "replay-not-granted"})
 
+    def test_a_handle_that_expires_after_its_result_was_read_still_completes(self):
+        # Measured live: a USER form outlasted result expiry, and completion then found no live worker.
+        self.step()
+        self.proxy.registered[self.tools()[1]]({})
+        handle = self.agent.handles[0]
+        handle.output = ef.review_body("clean", []).decode("utf-8")
+        body = handle.output
+
+        def expired():
+            raise RuntimeError("unknown agent handle child-1; result expired")
+
+        def wait_once(timeout=None):
+            handle.done = expired
+            return body
+
+        handle.wait = wait_once
+        step = self.step()
+        self.assertEqual((step["state"], step["decision"]["state"], step["decision"]["outcome"]), ("finished", "accepted", "clean"))
+        self.assertEqual(self.fx.event(self.event_id)["state"], "complete")
+
     def test_a_body_without_replay_blocks_completion(self):
         self.step()
         self.agent.handles[0].output = ef.review_body("clean", []).decode("utf-8")

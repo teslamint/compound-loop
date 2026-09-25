@@ -465,6 +465,7 @@ class OmpTransport(object):
         self._handles = {}
         self._tasks = {}
         self._cancelled = set()
+        self._returned = set()
         self._callbacks = {}
         self.session = None
 
@@ -522,6 +523,7 @@ class OmpTransport(object):
         if isinstance(output, dict) and set(output) == {"body"} and isinstance(output["body"], str):
             output = output["body"]
         text = output if isinstance(output, str) else json.dumps(output, sort_keys=True)
+        self._returned.add(handle)
         return text.encode("utf-8")
 
     async def cancel(self, handle):
@@ -537,6 +539,10 @@ class OmpTransport(object):
         native = self._handles.get(handle)
         if native is None or handle in self._cancelled:
             return False
+        if handle in self._returned:
+            # The result was read, so the worker finished; its handle may expire during a
+            # long USER form (measured live), which is not a lost worker.
+            return True
         try:
             return native.done() or native.status not in ("failed", "cancelled")
         except Exception:
