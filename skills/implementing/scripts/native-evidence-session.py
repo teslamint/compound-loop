@@ -5,7 +5,9 @@ Controller:
     native-evidence-session.py --repo R --progress-path P --event E --harness claude|codex --client-allowance N
 
 It advances one explicit ordered chain for event E with one live observer:
-dispatch (dispatch, bind, activate_replay) -> start_worker once -> wait_worker -> complete.
+dispatch (dispatch, bind, activate_replay) -> start_worker once -> wait_worker ->
+USER approval when required -> complete -> archive -> anchor -> export -> fresh
+restore -> set-gate (clean final/standalone) or custody verification.
 It prints one `native-controller/v1` JSON line. N is the orchestrator's first-hand
 grant of native client launches; every launch consumes one, including failed starts.
 
@@ -180,12 +182,17 @@ async def run_controller(repo, progress_path, event_id, harness, client_allowanc
     transports = {"claude": observer.ClaudeTransport, "codex": observer.CodexTransport}
     if harness not in transports:
         return _blocked("native-runtime-unavailable", str(harness) + " has no native transport")
+    events = observer._events_module()
+    visible = terminal or observer._visible_terminal
     try:
         allowance = observer.ClientAllowance(client_allowance)
         profile = observer.load_native_profile(repo, harness)
-    except observer.ObserverRefused as exc:
-        return _blocked(exc.diagnostic, str(exc))
-    events = observer._events_module()
+        observer._custody_profile(repo)
+        human = observer.required_class(events, repo, progress_path, event_id) == "human"
+    except (observer.ArtifactBlocked, events.Blocked) as exc:
+        return observer._blocked_exc(exc)
+    if human and not visible():
+        return _blocked("native-ui-unavailable", "the event needs a USER approval and no visible terminal is attached")
     session = None
     try:
         root, _, rows = events._load(repo, progress_path)
@@ -206,10 +213,7 @@ async def run_controller(repo, progress_path, event_id, harness, client_allowanc
         while returned is None:
             await asyncio.sleep(POLL_SECONDS)
             returned = await session.wait_worker(handle)
-        code, envelope = await observer._complete_body(events, repo, progress_path, event_id, session, returned["body"])
-        if code:
-            return _blocked(envelope["diagnostic"], envelope["detail"])
-        return {"state": "completed", "outcome": envelope["result"]["outcome"]}
+        return await observer.finish_event(events, repo, progress_path, event_id, session, returned["body"])
     except observer.ArtifactBlocked as exc:
         return _blocked(getattr(exc, "diagnostic", None) or str(exc).partition(": ")[0], str(exc))
     except Exception as exc:  # A client may already have launched; still name the outcome.
@@ -239,7 +243,7 @@ def main(argv=None):
     decision = asyncio.run(run_controller(args.repo, args.progress_path, args.event, args.harness, args.client_allowance))
     print(json.dumps({"schema": CONTROLLER_SCHEMA, "event_id": args.event, "harness": args.harness, "decision": decision},
                      sort_keys=True, separators=(",", ":")))
-    return 0 if decision["state"] == "completed" else 1
+    return 0 if decision["state"] in ("completed", "accepted") else 1
 
 
 if __name__ == "__main__":

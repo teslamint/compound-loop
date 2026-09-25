@@ -140,6 +140,9 @@ case "$mode:$case_name" in
   integration:native-codex)
     cd "$ROOT" && exec python3 "$HARNESS_DIR/native-codex.test.py"
     ;;
+  integration:native-chain)
+    cd "$ROOT" && exec python3 "$HARNESS_DIR/native-chain.test.py"
+    ;;
   unit:custody)
     cd "$ROOT" && exec python3 "$HARNESS_DIR/custody.test.py"
     ;;
@@ -231,6 +234,13 @@ case "$mode:$transition" in
       exit 2
     fi
     cd "$ROOT" && exec python3 "$HARNESS_DIR/event-authority-matrix.test.py" --matrix T16 --outcome "$outcome"
+    ;;
+  matrix:T19)
+    if [ "$outcome" = "forced-failure" ] && [ "$fault" != "before-native-task-submit" ]; then
+      echo "FAIL: [reproducible-evidence] T19 forced-failure requires --fault before-native-task-submit" >&2
+      exit 2
+    fi
+    cd "$ROOT" && exec python3 "$HARNESS_DIR/native-matrix.test.py" --matrix T19 --outcome "$outcome" --fault "$fault"
     ;;
   matrix:T3)
     if [ "$outcome" = "forced-failure" ] && [ "$fault" != "after-scratch-write" ]; then

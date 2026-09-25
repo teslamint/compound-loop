@@ -234,7 +234,7 @@ class ProfileTests(CodexBase):
 class WorkerTests(CodexBase):
     def test_an_observed_replay_and_agent_message_complete_the_event(self):
         decision = self.control()
-        self.assertEqual(decision, {"state": "completed", "outcome": "clean"})
+        self.assertEqual((decision["state"], decision["outcome"]), ("accepted", "clean"))
         self.assertEqual(self.runs, [{"engine": "podman"}])
         row = self.fx.event(self.event_id)
         authority = json.loads((self.repo / ef.SCOPE / row["authority_path"]).read_bytes())
@@ -285,7 +285,7 @@ class WorkerTests(CodexBase):
 
     def test_the_operator_global_instruction_file_is_allowed(self):
         self.mode(sources=[str(self.client_dir / "home" / "AGENTS.md")])
-        self.assertEqual(self.control()["state"], "completed")
+        self.assertEqual(self.control()["state"], "accepted")
 
     def test_loaded_skill_instructions_block(self):
         self.mode(keep_skills=True)

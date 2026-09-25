@@ -223,11 +223,29 @@ class StepTests(OmpBase):
         self.proxy.registered[self.tools()[1]]({})
         self.agent.handles[0].output = ef.review_body("clean", []).decode("utf-8")
         step = self.step()
-        self.assertEqual((step["state"], step["decision"]), ("finished", {"state": "completed", "outcome": "clean"}))
+        self.assertEqual((step["state"], step["decision"]["state"], step["decision"]["outcome"]), ("finished", "accepted", "clean"))
         row = self.fx.event(self.event_id)
         self.assertEqual(row["state"], "complete")
         authority = ef.json.loads((self.fx.repo / ef.SCOPE / row["authority_path"]).read_bytes())
         self.assertEqual(authority["native_profile"], "omp omp/18.3.0 /opt/omp")
+
+    def test_an_unloadable_event_at_finish_still_finishes_and_revokes(self):
+        self.step()
+        self.proxy.registered[self.tools()[1]]({})
+        self.agent.handles[0].output = ef.review_body("clean", []).decode("utf-8")
+        manifest = self.fx.repo / ef.SCOPE / self.fx.event(self.event_id)["manifest_path"]
+        manifest.write_bytes(manifest.read_bytes() + b" ")
+        step = self.step()
+        self.assertEqual((step["state"], step["decision"]["state"]), ("finished", "blocked"))
+        self.assertEqual(observer_module._OMP_SESSIONS, {})
+        # The worker already returned, so revocation shows as a disabled callback.
+        self.assertEqual(self.proxy.registered[self.tools()[1]]({}), {"state": "blocked", "diagnostic": "replay-not-granted"})
+
+    def test_invalid_custody_blocks_before_dispatch(self):
+        self.custody.configure(bundleroot="/tmp/compound-loop-not-durable")
+        step = self.step()
+        self.assertEqual((step["state"], step["decision"]["state"]), ("finished", "blocked"))
+        self.assertEqual(self.agent.calls, [])
 
     def test_a_body_without_replay_blocks_completion(self):
         self.step()

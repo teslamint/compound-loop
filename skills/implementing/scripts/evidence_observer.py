@@ -1441,6 +1441,79 @@ async def _complete_body(events, repo, progress_path, event_id, session, body):
     )
 
 
+def _blocked_by(envelope):
+    return {"state": "blocked", "diagnostic": envelope["diagnostic"], "detail": envelope["detail"]}
+
+
+def _blocked_exc(exc):
+    return {"state": "blocked", "diagnostic": getattr(exc, "diagnostic", None) or str(exc).partition(": ")[0],
+            "detail": str(exc)}
+
+
+def _custody_profile(repo):
+    """Invalid or temporary custody destinations block before any client or replay."""
+    import evidence_store
+    return evidence_store.load_profile(repo)
+
+
+def required_class(events, repo, progress_path, event_id):
+    root, _, rows = events._load(repo, progress_path)
+    event = events._event(rows, event_id)
+    return events._manifest_checked(repo, progress_path, root, event)["required_reviewer_class"]
+
+
+async def finish_event(events, repo, progress_path, event_id, session, body):
+    """Approve (when required), complete, keep custody, and gate one observed body.
+
+    Order: issue/present/reserve/consume approval -> complete -> archive -> anchor
+    (live observer) -> export -> fresh restore -> set-gate for a clean final or
+    standalone event, otherwise custody verification. Returns the decision.
+    """
+    import evidence_store
+    base = ["--repo", str(repo), "--progress-path", progress_path, "--event", event_id]
+    try:
+        root, _, rows = events._load(repo, progress_path)
+        event = events._event(rows, event_id)
+        if required_class(events, repo, progress_path, event_id) == "human":
+            code, envelope = await events.invoke(["issue-approval"] + base + ["--manifest", event["manifest_path"]])
+            if code:
+                return _blocked_by(envelope)
+            code, envelope = await events.invoke(["present-approval"] + base, observer=session)
+            if code:
+                return _blocked_by(envelope)
+            answer_state = envelope["result"]["answer_state"]
+            if answer_state != "observed":
+                return {"state": "blocked", "diagnostic": "approval-" + answer_state,
+                        "detail": "the USER answer was " + answer_state + "; no approval exists"}
+            for operation in ("reserve-answer", "consume-answer"):
+                code, envelope = await events.invoke([operation] + base, observer=session)
+                if code:
+                    return _blocked_by(envelope)
+        code, envelope = await _complete_body(events, repo, progress_path, event_id, session, body)
+        if code:
+            return _blocked_by(envelope)
+        outcome = envelope["result"]["outcome"]
+        _, _, rows = events._load(repo, progress_path)
+        event = events._event(rows, event_id)
+        generation = evidence_store.archive_generation(repo, progress_path, event["manifest_path"])["generation_sha256"]
+        await evidence_store.anchor_generation(repo, progress_path, generation, session)
+        evidence_store.export_generation(repo, generation)
+        restored = "verification/native-" + uuid.uuid4().hex
+        (repo / root / "verification").mkdir(parents=True, exist_ok=True)
+        evidence_store.restore_generation(repo, generation, repo / root / restored)
+        decision = {"state": "completed", "outcome": outcome, "generation_sha256": generation, "restored": restored}
+        if event.get("kind") in ("final", "standalone") and outcome == "clean":
+            code, envelope = await events.invoke(["set-gate"] + base + ["--restored", restored])
+            if code:
+                return _blocked_by(envelope)
+            decision.update(state="accepted", gate={"event_id": event_id, "head": envelope["result"]["head"]})
+        else:
+            evidence_store.verify_custody(repo, event, repo / root / restored)
+        return decision
+    except (ArtifactBlocked, events.Blocked) as exc:
+        return _blocked_exc(exc)
+
+
 async def step_omp_event(repo, progress_path, event_id, cancel_reason=None, _clock=None):
     """Advance one OMP event by one non-blocking step inside native Eval.
 
@@ -1458,8 +1531,9 @@ async def step_omp_event(repo, progress_path, event_id, cancel_reason=None, _clo
         try:
             bridge = resolve_omp_bridge()
             profile = load_native_profile(repo)
-        except ObserverRefused as exc:
-            return _step(event_id, "finished", None, {"state": "blocked", "diagnostic": exc.diagnostic, "detail": str(exc)}, clock)
+            _custody_profile(repo)
+        except ArtifactBlocked as exc:
+            return _step(event_id, "finished", None, _blocked_exc(exc), clock)
         root, _, rows = events._load(repo, progress_path)
         event = events._event(rows, event_id)
         session_ref = "omp:" + profile["version"]
@@ -1484,9 +1558,9 @@ async def step_omp_event(repo, progress_path, event_id, cancel_reason=None, _clo
     returned = await entry["session"].wait_worker(entry["handle"])
     if returned is None:
         return _step(event_id, "pending", entry, None, clock)
-    code, envelope = await _complete_body(events, repo, progress_path, event_id, entry["session"], returned["body"])
-    if code:
-        decision = {"state": "blocked", "diagnostic": envelope["diagnostic"], "detail": envelope["detail"]}
-        return _step(event_id, "finished", entry, await _finish(key, entry, decision), clock)
-    entry["completed"] = envelope["result"]
-    return _step(event_id, "finished", entry, {"state": "completed", "outcome": envelope["result"]["outcome"]}, clock)
+    try:
+        decision = await finish_event(events, repo, progress_path, event_id, entry["session"], returned["body"])
+    except BaseException:
+        await _finish(key, entry, None)  # Never leave a live worker behind an escaped error.
+        raise
+    return _step(event_id, "finished", entry, await _finish(key, entry, decision), clock)

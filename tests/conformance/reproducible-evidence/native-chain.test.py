@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""U5B.5 ordered native chain through the packaged controller.
+
+The controller runs dispatch -> start once -> wait -> USER approval (when the
+event requires it) -> complete -> archive -> anchor -> export -> fresh restore ->
+gate, with real custody and a labeled protocol-fixture Claude client
+(`native_fixture.FAKE_CLAUDE`) and a labeled fixture runner. The live chain
+with real clients runs separately under a USER grant.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+import custody_fixture as cf  # noqa: E402
+import event_fixture as ef  # noqa: E402
+
+observer_module = ef.load("evidence_observer", "evidence_observer.py")
+sys.modules["evidence_observer"] = observer_module
+sys.modules["review_event_integrity"] = ef.events
+session_module = ef.load("native_evidence_session", "native-evidence-session.py")
+from native_fixture import FAKE_CLAUDE  # noqa: E402
+
+VERSION = "2.1.278"
+STAGES = {"setup": {"exit": 0}, "execution": {"exit": 0}, "predicate": {"exit": 0}, "cleanup": {"exit": 0}}
+APPROVE = {"action": "accept", "content": {"approval": "approve"}}
+
+
+class ChainBase(unittest.TestCase):
+    human = False
+
+    def setUp(self):
+        self.custody = cf.CustodyFixture(human=self.human)
+        self.addCleanup(self.custody.close)
+        self.fx = self.custody.fx
+        self.repo = self.custody.repo
+        self.client_dir = self.custody.custody / "claude"
+        self.client_dir.mkdir()
+        claude = self.client_dir / "claude"
+        claude.write_text(FAKE_CLAUDE.format(python=sys.executable))
+        claude.chmod(0o755)
+        self.mode()
+        for key, value in (("claudeexecutable", str(claude)), ("claudeversion", VERSION),
+                           ("claudesha256", hashlib.sha256(claude.read_bytes()).hexdigest())):
+            ef.git(self.repo, "config", "--local", "compound-loop-native." + key, value)
+        self.runs = []
+        real = observer_module._replay_runner
+        observer_module._replay_runner = lambda repo, progress, manifest: self.runner
+        self.addCleanup(setattr, observer_module, "_replay_runner", real)
+        self.event_id = self.fx.bound_event()
+
+    def runner(self, challenge):
+        self.runs.append(challenge)
+        return {"state": "observed", "observations": STAGES, "provenance": {"executable": "/usr/bin/podman"}}
+
+    def mode(self, outcome="clean", **values):
+        values.setdefault("version", VERSION)
+        values.setdefault("body", ef.review_body(outcome, [ef.finding("fp-1")] if outcome == "actionable" else []).decode("utf-8"))
+        values.setdefault("exit_after", True)
+        (self.client_dir / "mode.json").write_text(json.dumps(values))
+
+    def launches(self):
+        path = self.client_dir / "launches.jsonl"
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def control(self, allowance=2, terminal=True):
+        return asyncio.run(session_module.run_controller(self.repo, ef.PROGRESS, self.event_id, "claude", allowance,
+                                                          terminal=lambda: terminal))
+
+    def verify_gate(self, restored):
+        result = subprocess.run([sys.executable, str(ef.EVENTS_CLI), "verify-gate", "--repo", str(self.repo),
+                                 "--progress-path", ef.PROGRESS, "--event", self.event_id, "--restored", restored],
+                                text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+        return result.returncode, json.loads(result.stdout)
+
+
+class IndependentChainTests(ChainBase):
+    def test_the_chain_is_accepted_and_verifies_after_the_controller_exits(self):
+        decision = self.control(allowance=1)
+        self.assertEqual((decision["state"], decision["outcome"]), ("accepted", "clean"))
+        self.assertEqual(decision["gate"], {"event_id": self.event_id, "head": self.custody.head()})
+        self.assertEqual([anchor["event_id"] for anchor in self.custody.anchors()], [self.event_id])
+        self.assertEqual(len(self.launches()), 1)
+        code, envelope = self.verify_gate(decision["restored"])
+        self.assertEqual(code, 0, envelope)
+        self.assertEqual(envelope["result"]["generation_sha256"], decision["generation_sha256"])
+
+    def test_an_actionable_body_keeps_custody_without_a_gate(self):
+        self.mode(outcome="actionable")
+        decision = self.control(allowance=1)
+        self.assertEqual((decision["state"], decision["outcome"]), ("completed", "actionable"))
+        self.assertNotIn("gate", decision)
+        self.assertEqual([anchor["event_id"] for anchor in self.custody.anchors()], [self.event_id])
+
+    def test_an_unknown_event_returns_a_named_decision(self):
+        self.event_id = "standalone:absent:9"
+        decision = self.control(allowance=1)
+        self.assertEqual((decision["state"], decision["diagnostic"]), ("blocked", "event-unknown"))
+        self.assertEqual(self.launches(), [])
+
+    def test_invalid_custody_blocks_before_any_client(self):
+        self.custody.configure(bundleroot="/tmp/compound-loop-not-durable")
+        decision = self.control(allowance=1)
+        self.assertEqual(decision["state"], "blocked")
+        self.assertEqual(self.launches(), [])
+        self.assertIsNone(self.fx.event(self.event_id)["dispatch_receipt_path"])
+
+
+class HumanChainTests(ChainBase):
+    human = True
+
+    def test_an_observed_approval_is_consumed_before_acceptance(self):
+        self.mode(response=APPROVE)
+        decision = self.control(allowance=2)
+        self.assertEqual(decision["state"], "accepted")
+        self.assertEqual(self.fx.event(self.event_id)["approval_state"], "consumed")
+        self.assertEqual(["--print" in launch["argv"] for launch in self.launches()], [True, False])
+
+    def test_a_declined_form_blocks_before_completion(self):
+        self.mode(response={"action": "decline"})
+        decision = self.control(allowance=2)
+        self.assertEqual(decision["diagnostic"], "approval-declined")
+        self.assertEqual(self.fx.event(self.event_id)["state"], "started")
+        self.assertEqual(self.custody.anchors(), [])
+
+    def test_no_visible_terminal_blocks_before_any_client(self):
+        self.mode(response=APPROVE)
+        decision = self.control(allowance=2, terminal=False)
+        self.assertEqual(decision["diagnostic"], "native-ui-unavailable")
+        self.assertEqual(self.launches(), [])
+
+    def test_a_grant_for_the_worker_only_blocks_the_form(self):
+        self.mode(response=APPROVE)
+        decision = self.control(allowance=1)
+        self.assertEqual(decision["diagnostic"], "native-grant-exhausted")
+        self.assertEqual(len(self.launches()), 1)
+        self.assertEqual(self.fx.event(self.event_id)["state"], "started")
+
+
+if __name__ == "__main__":
+    unittest.main()
