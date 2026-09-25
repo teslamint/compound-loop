@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+"""Bounded native review controller for Claude/Codex, and its stdio MCP relay server.
+
+Controller:
+    native-evidence-session.py --repo R --progress-path P --event E --harness claude|codex --client-allowance N
+
+It advances one explicit ordered chain for event E with one live observer:
+dispatch (dispatch, bind, activate_replay) -> start_worker once -> wait_worker -> complete.
+It prints one `native-controller/v1` JSON line. N is the orchestrator's first-hand
+grant of native client launches; every launch consumes one, including failed starts.
+
+MCP relay server (launched by the native client from the controller's MCP config):
+    native-evidence-session.py serve-mcp --mode replay|approval --socket S --connection-root D
+
+It relays tool calls and form responses to the controller over a private socket.
+It holds no authority: the controller accepts only its own client's descendants
+and binds every relayed return to the client's observed stream.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import secrets
+import socket
+import sys
+import uuid
+from pathlib import Path
+
+CONTROLLER_SCHEMA = "native-controller/v1"
+POLL_SECONDS = 0.5
+LINE_LIMIT = 1 << 20
+PROTOCOL_VERSIONS = ("2025-06-18", "2025-11-25")
+REPLAY_TOOL = {
+    "name": "run_replay",
+    "description": "Run this review event's bound replay once on a real engine and return its candidate observation.",
+    "inputSchema": {"type": "object", "properties": {"engine": {"type": "string", "enum": ["podman", "docker"]}},
+                    "additionalProperties": False},
+    "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
+}
+APPROVAL_PROMPT = {"name": "approval", "description": "Show the bound semantic review approval form. Returns no model prompt."}
+
+
+# MCP relay server -------------------------------------------------------------------
+
+
+def serve_mcp(mode, socket_path, connection_root):
+    connection = "connection-" + secrets.token_hex(16)
+    directory = Path(connection_root) / connection
+    directory.mkdir(parents=True, exist_ok=False)
+    relay = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    relay.connect(socket_path)
+    replies = relay.makefile("rb")
+
+    def ask(message):
+        message["connection"] = connection
+        relay.sendall((json.dumps(message, sort_keys=True) + "\n").encode("utf-8"))
+        line = replies.readline(LINE_LIMIT + 1)
+        try:
+            reply = json.loads(line) if line else None
+        except ValueError:
+            reply = None
+        return reply if isinstance(reply, dict) else {"error": "relay-closed"}
+
+    def record(name, value):
+        (directory / name).write_text(json.dumps(value, indent=2, sort_keys=True) + "\n")
+
+    def send(value):
+        sys.stdout.write(json.dumps(value, separators=(",", ":")) + "\n")
+        sys.stdout.flush()
+
+    def result(request_id, value):
+        send({"jsonrpc": "2.0", "id": request_id, "result": value})
+
+    def error(request_id, code, text):
+        send({"jsonrpc": "2.0", "id": request_id, "error": {"code": code, "message": text}})
+
+    capabilities = {}
+    pending = None
+    used = False
+    while True:
+        raw = sys.stdin.buffer.readline(LINE_LIMIT + 1)
+        if not raw:
+            break
+        if len(raw) > LINE_LIMIT:
+            record("blocked.json", {"diagnostic": "oversized-native-message"})
+            break
+        try:
+            message = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(message, dict):
+            continue
+        method = message.get("method")
+        request_id = message.get("id")
+        if pending is not None and method is None and request_id == pending[0]:
+            record("elicitation-response.json", message)
+            ask({"op": "answer", "response": message})
+            result(pending[1], {"messages": []})
+            pending = None
+        elif method == "initialize":
+            params = message.get("params") or {}
+            capabilities = params.get("capabilities") or {}
+            record("initialize.json", params)
+            requested = params.get("protocolVersion")
+            served = {"tools": {}, "prompts": {}} if mode == "approval" else {"tools": {}}
+            result(request_id, {"protocolVersion": requested if requested in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[-1],
+                                "capabilities": served, "serverInfo": {"name": "compound-loop-evidence", "version": "1"}})
+        elif method == "tools/list":
+            result(request_id, {"tools": [REPLAY_TOOL] if mode == "replay" else []})
+        elif method == "prompts/list":
+            result(request_id, {"prompts": [APPROVAL_PROMPT] if mode == "approval" else []})
+        elif method == "tools/call" and mode == "replay":
+            params = message.get("params") or {}
+            if params.get("name") != REPLAY_TOOL["name"]:
+                error(request_id, -32602, "unknown tool")
+                continue
+            reply = ask({"op": "replay", "arguments": params.get("arguments") if params.get("arguments") is not None else {}})
+            record("tool-call-" + str(request_id) + ".json", {"request": message, "reply": reply})
+            if "text" in reply:
+                result(request_id, {"content": [{"type": "text", "text": reply["text"]}], "isError": False})
+            else:
+                result(request_id, {"content": [{"type": "text", "text": json.dumps(reply, sort_keys=True)}], "isError": True})
+        elif method == "prompts/get" and mode == "approval":
+            params = message.get("params") or {}
+            if used or params.get("name") != APPROVAL_PROMPT["name"] or (params.get("arguments") or {}) != {}:
+                error(request_id, -32602, "unexpected or repeated approval request")
+                continue
+            used = True
+            if "elicitation" not in capabilities:
+                record("blocked.json", {"diagnostic": "native-elicitation-unavailable"})
+                error(request_id, -32601, "native USER form unavailable")
+                continue
+            reply = ask({"op": "form"})
+            if "form" not in reply:
+                record("blocked.json", {"diagnostic": reply.get("error", "relay-closed")})
+                error(request_id, -32603, "no bound approval form")
+                continue
+            pending = ("evidence-user-" + secrets.token_hex(16), request_id)
+            record("elicitation-request.json", {"request_id": pending[0], "trigger": message, "params": reply["form"]})
+            send({"jsonrpc": "2.0", "id": pending[0], "method": "elicitation/create", "params": reply["form"]})
+        elif method == "ping":
+            result(request_id, {})
+        elif method is not None and request_id is not None and not method.startswith("notifications/"):
+            error(request_id, -32601, "unsupported method")
+    if pending is not None:
+        record("blocked.json", {"diagnostic": "native-user-response-missing"})
+
+
+# Controller ---------------------------------------------------------------------
+
+
+def _observer():
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import evidence_observer
+    return evidence_observer
+
+
+def _blocked(diagnostic, detail):
+    return {"state": "blocked", "diagnostic": diagnostic, "detail": detail}
+
+
+async def run_controller(repo, progress_path, event_id, harness, client_allowance, terminal=None):
+    """Advance one event through the ordered native chain; return its decision."""
+    observer = _observer()
+    repo = Path(repo).resolve(strict=True)
+    if harness != "claude":
+        return _blocked("native-runtime-unavailable", str(harness) + " has no native transport in this version")
+    try:
+        allowance = observer.ClientAllowance(client_allowance)
+        profile = observer.load_native_profile(repo, "claude")
+    except observer.ObserverRefused as exc:
+        return _blocked(exc.diagnostic, str(exc))
+    events = observer._events_module()
+    session = None
+    try:
+        root, _, rows = events._load(repo, progress_path)
+        event = events._event(rows, event_id)
+        attempt = repo / root / ".tmp" / "native" / events.event_slug(event_id) / ("attempt-" + uuid.uuid4().hex)
+        attempt.mkdir(parents=True, exist_ok=False)
+        transport = observer.ClaudeTransport(profile, repo, attempt, allowance, terminal=terminal)
+        session = observer.ObserverSession(transport, observer._replay_runner(repo, progress_path, event.get("manifest_path")))
+        transport.session = session
+        code, envelope = await events.invoke(
+            ["dispatch", "--repo", str(repo), "--progress-path", progress_path, "--event", event_id], observer=session)
+        if code:
+            return _blocked(envelope["diagnostic"], envelope["detail"])
+        handle = list(session._workers)[-1]
+        _, _, rows = events._load(repo, progress_path)
+        await session.start_worker(handle, events.review_task(events._event(rows, event_id)))
+        returned = await session.wait_worker(handle)
+        while returned is None:
+            await asyncio.sleep(POLL_SECONDS)
+            returned = await session.wait_worker(handle)
+        code, envelope = await observer._complete_body(events, repo, progress_path, event_id, session, returned["body"])
+        if code:
+            return _blocked(envelope["diagnostic"], envelope["detail"])
+        return {"state": "completed", "outcome": envelope["result"]["outcome"]}
+    except observer.ArtifactBlocked as exc:
+        return _blocked(getattr(exc, "diagnostic", None) or str(exc).partition(": ")[0], str(exc))
+    except Exception as exc:  # A client may already have launched; still name the outcome.
+        return _blocked("native-controller-failed", type(exc).__name__ + ": " + str(exc))
+    finally:
+        if session is not None:
+            await session.close()
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["serve-mcp"]:
+        parser = argparse.ArgumentParser(prog="native-evidence-session.py serve-mcp")
+        parser.add_argument("--mode", choices=("replay", "approval"), required=True)
+        parser.add_argument("--socket", required=True)
+        parser.add_argument("--connection-root", required=True)
+        args = parser.parse_args(argv[1:])
+        serve_mcp(args.mode, args.socket, args.connection_root)
+        return 0
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--repo", required=True)
+    parser.add_argument("--progress-path", required=True)
+    parser.add_argument("--event", required=True)
+    parser.add_argument("--harness", choices=("claude", "codex"), required=True)
+    parser.add_argument("--client-allowance", type=int, default=0)
+    args = parser.parse_args(argv)
+    decision = asyncio.run(run_controller(args.repo, args.progress_path, args.event, args.harness, args.client_allowance))
+    print(json.dumps({"schema": CONTROLLER_SCHEMA, "event_id": args.event, "harness": args.harness, "decision": decision},
+                     sort_keys=True, separators=(",", ":")))
+    return 0 if decision["state"] == "completed" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

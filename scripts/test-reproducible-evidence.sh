@@ -134,6 +134,9 @@ case "$mode:$case_name" in
   integration:native-omp)
     cd "$ROOT" && exec python3 "$HARNESS_DIR/native-omp.test.py"
     ;;
+  integration:native-claude)
+    cd "$ROOT" && exec python3 "$HARNESS_DIR/native-claude.test.py"
+    ;;
   unit:custody)
     cd "$ROOT" && exec python3 "$HARNESS_DIR/custody.test.py"
     ;;
