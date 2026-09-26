@@ -412,13 +412,16 @@ class ReviewCausalPair(ScenarioHarness, unittest.TestCase):
         decision = self.assert_decision(fixture.repo, event_id, "blocked", "event-not-complete")
         self.assertEqual(decision["state"], "blocked")
 
-    def test_always_true_predicate_does_not_certify_either_source(self):
-        """Rule 2 ("Relevant predicate") belongs to the independent reviewer, not the decision.
+    def test_constant_predicate_pair_is_observed_and_a_blocked_verdict_propagates(self):
+        """What this proves, and what it does not.
 
-        The real replay shows the evidence the reviewer judges: the same predicate exits 0
-        for the defective and the corrected source. The decision never reads predicate
-        exits, so the reviewer's `blocked` verdict is what stops certification; U7's
-        semantic gate measures how often the reviewer policy catches this.
+        Proven: the real replay of a constant predicate exits 0 for both the defective
+        and the corrected source, and a sealed `blocked` verdict for that pair stops the
+        decision and the gate. The decision never reads predicate exits.
+
+        Not proven: that a real reviewer rejects this pair. The `blocked` body is scripted
+        through FixtureObserver, so detection of the constant predicate (Rule 2) is still
+        open for S2. It needs a real reviewer run or the U7 semantic gate on this pair.
         """
         predicate = "#!/bin/sh\nset -eu\nexit 0\n"
         exits = {}
