@@ -1167,9 +1167,9 @@ def _codex_overrides(executable, repo, keep=(), features=CODEX_DISABLED_FEATURES
             overrides += ["-c", "mcp_servers." + name + ".enabled=false"]
     for setting in CODEX_FIXED_CONFIG:
         overrides += ["-c", setting]
-    # The repository is producer-writable: never load its project .codex layer. Marking
-    # it untrusted also keeps the visible client off the folder-trust screen, which
-    # blocked the first live Codex form before any MCP server started.
+    # The repository is producer-writable: never load its project .codex layer. This does
+    # not keep a TUI off the folder-trust screen: live on 0.157.0 an untrusted folder still
+    # showed it, so visible form clients start in the operator's empty form folder instead.
     overrides += ["-c", "projects." + json.dumps(os.path.realpath(str(repo))) + '.trust_level="untrusted"']
     return overrides
 
@@ -1471,6 +1471,9 @@ class CodexTransport(_NativeCliTransport):
         entry = _server_entry("approval", relay.path, attempt / "mcp")
         features = CODEX_DISABLED_FEATURES + CODEX_UI_DISABLED_FEATURES
         return ([self._data["executable"]] + _codex_overrides(self._data["executable"], self._repo, keep=("approval",), features=features) + [
+            # The empty operator folder holds no project layer; trusting it per launch skips
+            # the trust screen without writing the USER's config.
+            "-c", "projects." + json.dumps(self._data["form_directory"]) + '.trust_level="trusted"',
             "-c", 'approvals_reviewer="user"',
             "-c", "mcp_servers.approval.enabled=true",
             "-c", "mcp_servers.approval.command=" + json.dumps(entry["command"]),
