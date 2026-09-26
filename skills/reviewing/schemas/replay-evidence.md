@@ -131,6 +131,7 @@ The producer cannot write, select, or import this record.
 - **Materials.** Captured bytes are content-addressed under `evidence/materials/<sha256>` in the event scope. Committed source is a `git` material with a selector.
   A plan source is bound as exactly one `git` `input` material at the reviewed head. At least one `recipe` or `predicate` material is required.
   Exactly one `environment` material holds `replay-environment/v1`: dimensions `{name, value, prerequisite_check}` and exclusions `{name, reason}`.
+  `replay-evidence.py run` executes every `prerequisite_check` with `/bin/sh -c` in the replay image after setup and before the recipe. A nonzero exit blocks the run as `environment-unsupported`, and the recipe never runs.
   A repeated `(kind, path, role)` entry blocks.
 - **Verification section.** `replay-verification/v1` holds `baseline`, `head`, `verification_assets`, `requirements`, and `result_refs`.
   `verification_assets` lists every path in the actual baseline-to-head diff, each with its RED and GREEN observation references.

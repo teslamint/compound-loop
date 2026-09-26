@@ -820,6 +820,38 @@ def _run_setup(engines, selected, owned_by_engine, staging, results_dir, deadlin
 # --- recipe and predicate ---------------------------------------------------
 
 
+def environment_dimensions(repo, scope_path, manifest, head):
+    """The declared replay-environment/v1 dimensions, read from the bound environment material."""
+    for material in manifest["materials"]["materials"]:
+        if material["role"] == "environment":
+            try:
+                return json.loads(material_bytes(repo, scope_path, material, head).decode("utf-8"))["dimensions"]
+            except (UnicodeError, ValueError, KeyError, TypeError):
+                block("environment-invalid", material["path"])
+    block("environment-missing", "no environment material")
+
+
+def _run_prerequisites(resolved, owned, volume, dimensions, results_dir, deadline, records):
+    """Run every declared prerequisite check in the replay image; any failure blocks.
+
+    The environment contract is fail-closed: a dimension whose check does not exit 0
+    inside the selected image is unsupported, so the recipe never runs. Each check
+    is appended to `records` before its exit is judged, so a failure stays observed.
+    """
+    for index, dimension in enumerate(dimensions):
+        name = owned.new_container("prerequisite-" + str(index))
+        argv = resolved["prefix"] + _strict_args(resolved) + ["--name", name,
+                "--mount=type=volume,source=" + volume + ",target=/inputs,readonly",
+                resolved["image_id"]] + CONTAINER_ENV + ["/bin/sh", "-c", dimension["prerequisite_check"]]
+        record = run_stage(argv, "prerequisite-" + str(index), results_dir, deadline)
+        _validate_limits(record, "prerequisite", deadline)
+        record["dimension"] = dimension["name"]
+        records.append(record)
+        if record["exit"] != 0:
+            block("environment-unsupported", dimension["name"] + "=" + dimension["value"]
+                  + ": prerequisite check exited " + str(record["exit"]))
+
+
 def _run_recipe(resolved, owned, volume, recipe, results_dir, deadline):
     name = owned.new_container("execution")
     argv = resolved["prefix"] + _strict_args(resolved) + ["--name", name,
@@ -978,6 +1010,10 @@ def _run_replay_locked(repo, progress_path, manifest_path, engine, deadline_seco
         try:
             setup, volumes = _run_setup(engines, engine, owned_by_engine, staging, results_dir, deadline)
             observations["setup"] = setup
+            setup["prerequisites"] = []
+            dimensions = environment_dimensions(repo, repo / scope, manifest, manifest["head"])
+            _run_prerequisites(resolved, owned_by_engine[engine], volumes[engine],
+                               dimensions, results_dir, deadline, setup["prerequisites"])
             execution = _run_recipe(resolved, owned_by_engine[engine], volumes[engine], recipe,
                                     results_dir, deadline)
             observations["execution"] = execution
