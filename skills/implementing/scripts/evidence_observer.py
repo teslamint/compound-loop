@@ -1471,9 +1471,6 @@ class CodexTransport(_NativeCliTransport):
         entry = _server_entry("approval", relay.path, attempt / "mcp")
         features = CODEX_DISABLED_FEATURES + CODEX_UI_DISABLED_FEATURES
         return ([self._data["executable"]] + _codex_overrides(self._data["executable"], self._repo, keep=("approval",), features=features) + [
-            # The empty operator folder holds no project layer; trusting it per launch skips
-            # the trust screen without writing the USER's config.
-            "-c", "projects." + json.dumps(self._data["form_directory"]) + '.trust_level="trusted"',
             "-c", 'approvals_reviewer="user"',
             "-c", "mcp_servers.approval.enabled=true",
             "-c", "mcp_servers.approval.command=" + json.dumps(entry["command"]),

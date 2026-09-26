@@ -414,9 +414,6 @@ class UserFormTests(CodexBase):
         self.assertEqual(self.ask(response={"action": "accept", "content": {"approval": "approve"}})["answer_state"], "observed")
         [launch] = [entry for entry in self.logged("launches.jsonl") if "app-server" not in entry["argv"]]
         self.assertEqual(launch["cwd"], str(self.form))
-        # The empty operator folder holds no project layer; trusting it by override skips the
-        # screen without writing the USER's config.
-        self.assertIn("projects." + json.dumps(str(self.form)) + '.trust_level="trusted"', self.overrides(launch["argv"]))
 
     def test_a_second_idle_connection_does_not_make_one_answer_ambiguous(self):
         answer = self.ask(connections=2, asking=1, response={"action": "accept", "content": {"approval": "approve"}})
