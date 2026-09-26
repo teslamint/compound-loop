@@ -139,6 +139,7 @@ The producer cannot write, select, or import this record.
 - **Placement.** The manifest is `evidence/manifests/<event>.json`, where `<event>` is the event ID with `:` replaced by `-`.
   When a human is required, `approval_reference` is the reserved path `reviews/approvals/<event>.json`; otherwise it is null.
   Serialization is canonical JSON with sorted keys and sorted lists. A changed digest needs a new event, never a rebinding.
+  Replay stage outputs are published under `evidence/replay/<event>/<engine>/`. The event's generation archives every journal-owned file there, so a fresh restore holds the raw observations without the author's scope.
 
 ## Derived clauses
 

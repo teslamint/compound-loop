@@ -118,6 +118,25 @@ class CustodyCase(unittest.TestCase):
 
 
 class ArchiveTests(CustodyCase):
+    def test_archive_holds_only_this_events_replay_outputs(self):
+        """Replay outputs travel with their own event; a prefix-sharing event's outputs never do."""
+        fx = self.fixture()
+        observer = ef.FixtureObserver()
+        event_id = fx.completed(observer)
+        slug = event_id.replace(":", "-")
+        keys = []
+        for owner in (slug, slug + "0"):
+            name = owner + "-predicate.stdout"
+            source = fx.repo / ef.SCOPE / ".tmp" / name
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.write_bytes(owner.encode("utf-8") + b"\n")
+            key = "evidence/replay/" + owner + "/podman/predicate.stdout"
+            ef.phase_artifact_core.publish(fx.repo, ef.PROGRESS, ef.SCOPE + "/.tmp/" + name, ef.SCOPE + "/" + key)
+            keys.append(key)
+        paths = {member["path"] for member in fx.archive(event_id)["members"]}
+        self.assertIn(keys[0], paths)
+        self.assertNotIn(keys[1], paths)
+
     def test_archive_complete_generation_state(self):
         fx = self.fixture()
         observer = ef.FixtureObserver()

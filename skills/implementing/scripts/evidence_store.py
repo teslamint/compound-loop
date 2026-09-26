@@ -298,8 +298,16 @@ def _scope_key(root, value):
     return value[len(root) + 1:] if value.startswith(root + "/") else value
 
 
-def _member_keys(root, event, manifest):
+def _member_keys(root, event, manifest, owned):
+    """Every scope artifact a fresh restore needs for this event.
+
+    Besides the bound records and materials, this includes the journal-owned replay
+    stage outputs under evidence/replay/<event>/. They are raw observations of the
+    event; without them a fresh clone cannot hold the bytes the journal claims.
+    """
     keys = set()
+    replay_prefix = "evidence/replay/" + event_slug(str(event["id"])) + "/"
+    keys.update(key for key in owned if key.startswith(replay_prefix))
     for field in EVENT_MEMBER_FIELDS:
         value = event.get(field)
         if value:
@@ -378,7 +386,7 @@ def archive_generation(repo, progress_path, manifest_path):
     owned = state["owned"]
     members = []
     payloads = {}
-    for key in _member_keys(root, event, manifest):
+    for key in _member_keys(root, event, manifest, owned):
         digest = owned.get(key)
         if digest is None:
             reject("generation-member-invalid", key + " is not publisher-owned")

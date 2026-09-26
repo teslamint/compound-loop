@@ -185,7 +185,7 @@ class ScenarioHarness(object):
                              (member["sha256"], member["size"]), member["path"])
         return restored
 
-    def clone_with_state(self, fixture, name, delete_original_scope=False, generation=None, transfer_scope=False):
+    def clone_with_state(self, fixture, name, delete_original_scope=False, generation=None):
         clone = fixture.custody / name
         result = subprocess.run(
             ["git", "clone", "--no-hardlinks", str(fixture.repo), str(clone)],
@@ -203,24 +203,10 @@ class ScenarioHarness(object):
         clone_scope = clone / ef.SCOPE
         clone_scope.mkdir(parents=True, exist_ok=True)
         journal_name = ef.phase_artifact_core.JOURNAL_NAME
-        if transfer_scope:
-            # The ledger and journal are gitignored runtime state that handoff transfers as
-            # the active scope. Evidence generations do not hold replay stage outputs, so the
-            # journal-owned outputs travel with the scope. Temporaries, restored copies, and
-            # every generation member stay behind; the members come back only from custody.
-            record = json.loads((source_scope / RESTORED / "generation.json").read_text(encoding="utf-8"))
-            members = {member["path"] for member in record["members"]}
-            for path in sorted(source_scope.rglob("*")):
-                key = path.relative_to(source_scope).as_posix()
-                if (not path.is_file() or key in members or key.split("/", 1)[0] == ".tmp"
-                        or key.startswith("verification/")):
-                    continue
-                target = clone_scope / key
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(path, target)
-        else:
-            for name_in_scope in ("progress.md", journal_name):
-                shutil.copyfile(source_scope / name_in_scope, clone_scope / name_in_scope)
+        # Only the ledger and the ownership journal cross to the clone. Every other
+        # scope byte, including replay stage outputs, must come back from custody.
+        for name_in_scope in ("progress.md", journal_name):
+            shutil.copyfile(source_scope / name_in_scope, clone_scope / name_in_scope)
         if delete_original_scope:
             shutil.rmtree(source_scope)
             self.assertFalse(source_scope.exists())
@@ -478,7 +464,7 @@ class CustodyAfterAuthorRemoval(ScenarioHarness, unittest.TestCase):
         original_scope = fixture.repo / ef.SCOPE
         self.assertTrue((original_scope / ".tmp").is_dir())
         clone, clone_scope, bundle_root = self.clone_with_state(
-            fixture, "fresh-s3", delete_original_scope=True, generation=generation, transfer_scope=True,
+            fixture, "fresh-s3", delete_original_scope=True, generation=generation,
         )
         destination = self.fetch_restore_and_materialize(fixture, clone, clone_scope, generation, bundle_root)
         original_path = str(fixture.repo).encode("utf-8")
