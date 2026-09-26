@@ -146,6 +146,15 @@ case "$mode:$case_name" in
   integration:consumer-gates)
     cd "$ROOT" && exec python3 "$HARNESS_DIR/consumer-gates.test.py"
     ;;
+  integration:envelope-consumers)
+    cd "$ROOT" && exec python3 "$HARNESS_DIR/envelope-consumers.test.py"
+    ;;
+  integration:issue37)
+    cd "$ROOT" && exec python3 "$HARNESS_DIR/issue37.test.py"
+    ;;
+  integration:scenario-chains)
+    cd "$ROOT" && exec python3 "$HARNESS_DIR/scenario-chains.test.py"
+    ;;
   unit:custody)
     cd "$ROOT" && exec python3 "$HARNESS_DIR/custody.test.py"
     ;;
