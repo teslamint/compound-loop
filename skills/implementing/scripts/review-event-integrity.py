@@ -1877,11 +1877,13 @@ def defer(repo, progress_path, event_id, fingerprint, reason):
     return result, False
 
 
-def _acceptance_checks(repo, progress_path, event_id, restored):
+def _acceptance_checks(repo, progress_path, event_id, restored, head=None):
     """Every current prerequisite for accepting one exact event, except custody.
 
     Final and standalone events also need an unchanged reviewed HEAD; a unit or fix
-    event reviewed an earlier head by design and never becomes a phase gate.
+    event reviewed an earlier head by design and never becomes a phase gate. `head`
+    replaces the current HEAD only for a caller that proved HEAD is the verified
+    approval commit of that reviewed head.
     """
     parts = restored.split("/")
     if not restored or restored.startswith("/") or ".." in parts or "." in parts or "" in parts:
@@ -1893,7 +1895,7 @@ def _acceptance_checks(repo, progress_path, event_id, restored):
     metadata, body, _ = _verify_result(repo, root, event)
     if metadata["outcome"] != "clean":
         reject("gate-not-clean", event_id + " sealed " + metadata["outcome"])
-    head = git_head(repo)
+    head = git_head(repo) if head is None else head
     if event.get("kind") in ("final", "standalone") and event["reviewed_head"] != head:
         reject("stale-head", event_id + " reviewed " + event["reviewed_head"] + ", HEAD is " + head)
     dispositions = _dispositions_of(_ledger_text(repo, progress_path))
@@ -1946,12 +1948,12 @@ def _gate_checks(repo, progress_path, event_id, restored):
     return _acceptance_checks(repo, progress_path, event_id, restored)
 
 
-def decide(repo, progress_path, event_id, restored):
+def decide(repo, progress_path, event_id, restored, head=None):
     """The consumer decision for one exact event: every current prerequisite plus custody.
 
     Returns the accepted result; any failure raises Blocked with its named diagnostic.
     """
-    root, event, head = _acceptance_checks(repo, progress_path, event_id, restored)
+    root, event, _ = _acceptance_checks(repo, progress_path, event_id, restored, head)
     generation = _require_custody(repo, root, event, restored)
     return {"event_id": event_id, "generation_sha256": generation, "reviewed_head": event["reviewed_head"]}
 
@@ -2014,17 +2016,19 @@ def approve_plan(repo, progress_path, event_id, restored):
     seal = _body_seal(draft)
     approved = _approved_text(draft, seal)
     head = git_head(repo)
+    committed = False
     if head != reviewed:
         parent = subprocess.run(("git", "rev-parse", "--verify", "-q", head + "^"), cwd=str(repo),
                                 stdout=subprocess.PIPE, check=False).stdout.decode().strip()
         changed = subprocess.run(("git", "diff", "--name-only", reviewed, head), cwd=str(repo),
                                  stdout=subprocess.PIPE, check=False).stdout.decode().split()
-        if (parent == reviewed and changed == [plan]
-                and evidence_contract.blob_bytes(repo, head, plan) == approved.encode("utf-8")):
-            return {"event_id": event_id, "plan": plan, "commit": head, "body_seal": seal}, True
+        committed = (parent == reviewed and changed == [plan]
+                     and evidence_contract.blob_bytes(repo, head, plan) == approved.encode("utf-8"))
     if event.get("kind") != "standalone":
         reject("plan-approval-kind", event_id + " is a " + str(event.get("kind")) + " event")
-    decide(repo, progress_path, event_id, restored)
+    # A committed transition is reused only after the reviewed draft passes the full
+    # decision again; the HEAD exception covers only that verified approval commit.
+    decide(repo, progress_path, event_id, restored, reviewed if committed else None)
     key = event["manifest_path"]
     checked = evidence_contract.validate_contract(repo, progress_path, key if key.startswith(root + "/") else root + "/" + key)
     if checked["required_reviewer_class"] != "human":
@@ -2032,6 +2036,8 @@ def approve_plan(repo, progress_path, event_id, restored):
     if event.get("requirements_source") != "plan":
         # validate_contract proved the manifest source is the ledger's plan at the reviewed head.
         reject("plan-approval-unbound", event_id + " does not bind the reviewed draft of " + plan)
+    if committed:
+        return {"event_id": event_id, "plan": plan, "commit": head, "body_seal": seal}, True
     target = repo / plan
     current = target.read_bytes()
     if current == draft_bytes:

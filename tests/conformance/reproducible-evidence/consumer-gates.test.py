@@ -19,6 +19,7 @@ Ways a consumer gate could wrongly pass, listed before the production change:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 import sys
@@ -145,6 +146,32 @@ class ConsumerGates(unittest.TestCase):
         self.assertEqual((self.fx.repo / ef.PLAN).read_bytes(), before)
         self.assertEqual(ef.git(self.fx.repo, "rev-parse", "HEAD"), self.fx.head)
 
+    def hand_approval_commit(self):
+        """Commit the exact status/body_seal transition by hand, outside approve-plan."""
+        path = self.fx.repo / ef.PLAN
+        draft = path.read_text(encoding="utf-8")
+        seal = hashlib.sha256(draft.split("---", 2)[2].encode("utf-8")).hexdigest()
+        path.write_text(draft.replace("status: draft", "status: approved\nbody_seal: " + seal, 1), encoding="utf-8")
+        ef.git(self.fx.repo, "commit", "-q", "-m", "hand approval", "--", ef.PLAN)
+        return ef.git(self.fx.repo, "rev-parse", "HEAD")
+
+    def assert_hand_commit_not_reused(self, event_id, diagnostic):
+        head = self.hand_approval_commit()
+        code, envelope, _ = self.fx.cli("approve-plan", "--event", event_id, "--restored", RESTORED)
+        self.assertEqual((code, envelope.get("diagnostic"), envelope["reused"]), (1, diagnostic, False), envelope)
+        self.assertEqual(ef.git(self.fx.repo, "rev-parse", "HEAD"), head)
+
+    def test_a_hand_made_approval_commit_is_not_reused_for_a_started_event(self):
+        code, envelope = self.fx.allocate()
+        self.assertEqual(code, 0, envelope)
+        self.assert_hand_commit_not_reused(envelope["event_id"], "event-not-complete")
+
+    def test_a_hand_made_approval_commit_is_not_reused_for_an_agent_class_review(self):
+        if self.human:
+            self.skipTest("the human class needs a consumed approval instead")
+        event_id, _ = self.anchored()
+        self.assert_hand_commit_not_reused(event_id, "plan-approval-required")
+
 
 class HumanConsumerGates(ConsumerGates):
     human = True
@@ -154,6 +181,15 @@ class HumanConsumerGates(ConsumerGates):
         self.assert_decision(event_id, "blocked", "approval-required")
         code, diagnostic, envelope = self.gate("set-gate", event_id)
         self.assertEqual((code, diagnostic), (1, "approval-required"), envelope)
+
+    def test_a_hand_made_approval_commit_is_not_reused_without_user_approval(self):
+        event_id, _ = self.anchored(approve=False)
+        self.assert_hand_commit_not_reused(event_id, "approval-required")
+
+    def test_a_hand_made_approval_commit_is_not_reused_without_custody(self):
+        event_id = self.fx.completed_event(self.observer, approve=True)
+        self.fx.restore(event_id, RESTORED)
+        self.assert_hand_commit_not_reused(event_id, "custody-unproved")
 
 
 if __name__ == "__main__":
