@@ -30,7 +30,7 @@ sys.modules["evidence_observer"] = observer_module
 sys.modules["review_event_integrity"] = ef.events
 session_module = ef.load("native_evidence_session", "native-evidence-session.py")
 REAL_REPLAY_RUNNER = observer_module._replay_runner
-from native_fixture import FAKE_CLAUDE  # noqa: E402
+from native_fixture import FAKE_CLAUDE, configure_form_directory  # noqa: E402
 
 VERSION = "2.1.278"
 STAGES = {"setup": {"exit": 0}, "execution": {"exit": 0}, "predicate": {"exit": 0}, "cleanup": {"exit": 0}}
@@ -54,6 +54,7 @@ class ChainBase(unittest.TestCase):
         for key, value in (("claudeexecutable", str(claude)), ("claudeversion", VERSION),
                            ("claudesha256", hashlib.sha256(claude.read_bytes()).hexdigest())):
             ef.git(self.repo, "config", "--local", "compound-loop-native." + key, value)
+        configure_form_directory(ef.git, self.repo, self.custody.custody)
         self.runs = []
         real = observer_module._replay_runner
         observer_module._replay_runner = lambda repo, progress, manifest: self.runner

@@ -15,7 +15,7 @@ if argv == ["--version"]:
     print(MODE["version"] + " (Claude Code)")
     sys.exit(0)
 with open(os.path.join(HERE, "launches.jsonl"), "a") as log:
-    log.write(json.dumps({{"argv": argv, "env": dict(os.environ)}}) + "\n")
+    log.write(json.dumps({{"argv": argv, "env": dict(os.environ), "cwd": os.getcwd()}}) + "\n")
 
 def flag(name):
     return argv[argv.index(name) + 1] if name in argv else None
@@ -78,3 +78,11 @@ if MODE.get("exit_after"):
     sys.exit(0)
 time.sleep(120)
 '''
+
+
+def configure_form_directory(git, repo, custody):
+    """Point the native profile at an empty form directory outside the repository."""
+    form = custody / "form"
+    form.mkdir(exist_ok=True)
+    git(repo, "config", "--local", "compound-loop-native.formdirectory", str(form))
+    return form

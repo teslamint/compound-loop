@@ -32,7 +32,7 @@ import event_fixture as ef  # noqa: E402
 observer_module = ef.load("evidence_observer", "evidence_observer.py")
 sys.modules["evidence_observer"] = observer_module
 sys.modules["review_event_integrity"] = ef.events
-from native_fixture import FAKE_CLAUDE  # noqa: E402
+from native_fixture import FAKE_CLAUDE, configure_form_directory  # noqa: E402
 
 FAULT = "before-native-task-submit"
 OUTCOMES = ("success", "forced-failure", "rerun", "compensation", "headless", "abort")
@@ -87,6 +87,7 @@ class Harness(object):
         for key, value in (("claudeexecutable", str(claude)), ("claudeversion", VERSION),
                            ("claudesha256", hashlib.sha256(claude.read_bytes()).hexdigest())):
             ef.git(self.repo, "config", "--local", "compound-loop-native." + key, value)
+        configure_form_directory(ef.git, self.repo, self.custody.custody)
         self.event_id = self.fx.bound_event()
         self.runs = []
         self.asks = []

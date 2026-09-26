@@ -30,7 +30,7 @@ observer_module = ef.load("evidence_observer", "evidence_observer.py")
 sys.modules["evidence_observer"] = observer_module
 sys.modules["review_event_integrity"] = ef.events
 session_module = ef.load("native_evidence_session", "native-evidence-session.py")
-from native_fixture import FAKE_CLAUDE  # noqa: E402
+from native_fixture import FAKE_CLAUDE, configure_form_directory  # noqa: E402
 Refused = observer_module.ObserverRefused
 VERSION = "2.1.278"
 STAGES = {"setup": {"exit": 0}, "execution": {"exit": 0}, "predicate": {"exit": 0}, "cleanup": {"exit": 0}}
@@ -74,6 +74,8 @@ class ClaudeBase(unittest.TestCase):
         values.update(overrides)
         for key, value in values.items():
             ef.git(self.repo, "config", "--local", "compound-loop-native." + key, value)
+        if "formdirectory" not in overrides:
+            self.form = configure_form_directory(ef.git, self.repo, self.custody.custody)
 
     def launches(self):
         path = self.client_dir / "launches.jsonl"
@@ -106,6 +108,32 @@ class ProfileTests(ClaudeBase):
         link = self.client_dir / "claude-link"
         link.symlink_to(self.claude)
         self.configure(claudeexecutable=str(link))
+        self.refused("native-profile-invalid")
+
+    def test_a_form_directory_inside_the_repository_is_invalid(self):
+        inside = self.repo / "form"
+        inside.mkdir()
+        self.configure(formdirectory=str(inside))
+        self.refused("native-profile-invalid")
+
+    def test_a_form_directory_under_any_git_worktree_is_invalid(self):
+        # Codex treats the nearest .git ancestor as the project and would load its .codex layer.
+        worktree = self.custody.custody / "worktree"
+        (worktree / ".git").mkdir(parents=True)
+        (worktree / "form").mkdir()
+        self.configure(formdirectory=str(worktree / "form"))
+        self.refused("native-profile-invalid")
+
+    def test_a_form_directory_that_is_not_empty_is_invalid(self):
+        (self.form / ".codex").mkdir()
+        self.refused("native-profile-invalid")
+
+    def test_a_relative_or_linked_form_directory_is_invalid(self):
+        self.configure(formdirectory="form")
+        self.refused("native-profile-invalid")
+        link = self.custody.custody / "form-link"
+        link.symlink_to(self.form)
+        self.configure(formdirectory=str(link))
         self.refused("native-profile-invalid")
 
     def test_an_omp_only_profile_does_not_select_claude(self):
@@ -306,6 +334,25 @@ class UserFormTests(ClaudeBase):
         argv = self.launches()[0]["argv"]
         self.assertNotIn("--print", argv)
         self.assertEqual(argv[argv.index("--tools") + 1], "")
+
+    def test_the_form_client_runs_in_the_empty_form_directory(self):
+        # Measured live: a client started in the repository showed a trust screen for every fresh repo.
+        answer, _ = self.ask(response={"action": "accept", "content": {"approval": "approve"}})
+        self.assertEqual(answer["answer_state"], "observed")
+        self.assertEqual(self.launches()[0]["cwd"], str(self.form))
+
+    def test_a_form_directory_changed_after_load_blocks_before_launch(self):
+        self.mode(body="x", exit_after=True, response={"action": "accept", "content": {"approval": "approve"}})
+        profile = observer_module.load_native_profile(self.repo, "claude")
+        (self.form / "CLAUDE.md").write_text("x")
+        attempt = self.custody.custody / "attempt"
+        attempt.mkdir(exist_ok=True)
+        allowance = observer_module.ClientAllowance(1)
+        transport = observer_module.ClaudeTransport(profile, self.repo, attempt, allowance, terminal=lambda: True, ask_seconds=20)
+        with self.assertRaises(Refused) as caught:
+            run(transport.ask_user(self.REQUEST))
+        self.assertEqual(caught.exception.diagnostic, "native-profile-invalid")
+        self.assertEqual((self.launches(), allowance.remaining), ([], 1))
 
     def test_a_rejected_or_declined_form_is_declined(self):
         self.assertEqual(self.ask(response={"action": "accept", "content": {"approval": "reject"}})[0]["answer_state"], "declined")

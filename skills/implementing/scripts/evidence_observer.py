@@ -326,8 +326,8 @@ class ObserverSession(object):
 NATIVE_PROFILE_SECTION = "compound-loop-native"
 NATIVE_HARNESS_KEYS = {
     "omp": ("ompexecutable", "ompversion"),
-    "claude": ("claudeexecutable", "claudeversion", "claudesha256"),
-    "codex": ("codexexecutable", "codexversion", "codexsha256"),
+    "claude": ("claudeexecutable", "claudeversion", "claudesha256", "formdirectory"),
+    "codex": ("codexexecutable", "codexversion", "codexsha256", "formdirectory"),
 }
 # Harnesses pinned by exact file digest, with the `--version` line each prints.
 PINNED_VERSION_LINES = {"claude": "{} (Claude Code)", "codex": "codex-cli {}"}
@@ -409,7 +409,28 @@ def load_native_profile(repo, harness="omp"):
         refuse("native-runtime-unavailable", executable + " cannot report its version")
     if version != expected_version:
         refuse("native-runtime-unavailable", harness + " reports " + repr(version) + ", the profile pins " + pinned)
+    if "formdirectory" in required:
+        profile["form_directory"] = form_directory(values["formdirectory"])
     return profile
+
+
+def form_directory(value):
+    """The operator's empty folder where visible form clients start (they need no repository).
+
+    Measured live: a client started in a fresh repository shows a folder-trust screen
+    (Codex 0.157.0 ignores the untrusted-project override there), and a trusted
+    repository would let producer-writable client config load. One empty folder,
+    trusted once, avoids both. Codex treats the nearest .git ancestor as the project, so
+    no Git worktree (the repository included) may contain the folder.
+    """
+    path = Path(value)
+    if not path.is_absolute() or os.path.realpath(value) != value or not path.is_dir():
+        refuse("native-profile-invalid", "formdirectory must be an absolute directory, not a link")
+    if any((parent / ".git").exists() for parent in [path] + list(path.parents)):
+        refuse("native-profile-invalid", "formdirectory must not be inside a Git worktree")
+    if any(path.iterdir()):
+        refuse("native-profile-invalid", "formdirectory must be empty")
+    return value
 
 
 def resolve_omp_bridge(main=None):
@@ -848,6 +869,8 @@ class _NativeCliTransport(object):
         """Present one native form in a visible client; never answer it for the USER."""
         if not self._terminal():
             return {"answer_state": "unavailable", "observation_ref": None}
+        # Recheck at launch: the folder may have gained files since the profile loaded.
+        cwd = form_directory(self._data["form_directory"])
         self._allowance.take("a " + self.HARNESS + " USER form")
         attempt = self._fresh_dir("user")
         request = json.loads(payload.decode("utf-8"))
@@ -871,14 +894,14 @@ class _NativeCliTransport(object):
         try:
             argv = self._ui_argv(attempt, relay)
             env = _client_env()
-            _write_json(attempt / "launch.json", {"argv": argv, "cwd": str(self._repo), "env_keys": sorted(env)})
+            _write_json(attempt / "launch.json", {"argv": argv, "cwd": cwd, "env_keys": sorted(env)})
             sys.stderr.write("\n" + self.UI_INSTRUCTION + "\n")
             sys.stderr.flush()
             if os.isatty(0):
                 import termios
                 saved = termios.tcgetattr(0)
             try:
-                process = subprocess.Popen(argv, cwd=str(self._repo), env=env, stdout=sys.stderr.fileno())
+                process = subprocess.Popen(argv, cwd=cwd, env=env, stdout=sys.stderr.fileno())
             except OSError:
                 return {"answer_state": "unavailable", "observation_ref": attempt.name}
             relay.client_pid = process.pid
@@ -941,8 +964,8 @@ class ClaudeTransport(_NativeCliTransport):
     HARNESS = "claude"
     # A fresh folder opens on Claude's workspace-trust screen, and no MCP server starts
     # until the USER answers it (found live). The form client has no tools.
-    UI_INSTRUCTION = ("If Claude asks whether you trust this folder, accept it (this form client has no tools). "
-                      "Then type " + CLAUDE_APPROVAL_COMMAND + " in the Claude client and answer its form.")
+    UI_INSTRUCTION = ("If Claude asks whether you trust this folder, accept it: it is the empty form folder, and this "
+                      "form client has no tools. Then type " + CLAUDE_APPROVAL_COMMAND + " in the Claude client and answer its form.")
 
     # Worker ----------------------------------------------------------------------
 
@@ -1276,8 +1299,8 @@ class CodexTransport(_NativeCliTransport):
     """Fresh ephemeral Codex app-server threads with one dynamic replay tool, and visible USER forms."""
 
     HARNESS = "codex"
-    UI_INSTRUCTION = ("If Codex asks whether to trust this folder, do not trust it. Then ask Codex to call the "
-                      "approval server's request_approval tool once, and answer its form.")
+    UI_INSTRUCTION = ("If Codex asks whether to trust this folder, choose Trust and continue: it is the empty form folder. "
+                      "Then ask Codex to call the approval server's request_approval tool once, and answer its form.")
 
     async def create_worker(self, binding):
         """Start a fresh ephemeral thread; the task is released later by submit_task."""

@@ -25,6 +25,7 @@ if str(HERE) not in sys.path:
 
 import custody_fixture as cf  # noqa: E402
 import event_fixture as ef  # noqa: E402
+from native_fixture import configure_form_directory  # noqa: E402
 
 observer_module = ef.load("evidence_observer", "evidence_observer.py")
 sys.modules["evidence_observer"] = observer_module
@@ -65,7 +66,7 @@ if argv[:3] == ["mcp", "list", "--json"]:
     print(json.dumps([{{"name": name, "enabled": True}} for name in names]))
     sys.exit(0)
 with open(os.path.join(HERE, "launches.jsonl"), "a") as log:
-    log.write(json.dumps({{"argv": argv}}) + "\n")
+    log.write(json.dumps({{"argv": argv, "cwd": os.getcwd()}}) + "\n")
 overrides, rest = parse(argv)
 if any("mcp_servers." + name + "." in key for key in overrides for name in PLUGIN_SERVERS):
     sys.stderr.write("Error: invalid transport\n")
@@ -213,6 +214,7 @@ class CodexBase(unittest.TestCase):
         for key, value in (("codexexecutable", str(self.codex)), ("codexversion", VERSION),
                            ("codexsha256", hashlib.sha256(self.codex.read_bytes()).hexdigest())):
             ef.git(self.repo, "config", "--local", "compound-loop-native." + key, value)
+        self.form = configure_form_directory(ef.git, self.repo, self.custody.custody)
         self.runs = []
         real = observer_module._replay_runner
         observer_module._replay_runner = lambda repo, progress, manifest: self.runner
@@ -406,6 +408,12 @@ class UserFormTests(CodexBase):
         for feature in ("shell_tool", "unified_exec"):
             self.assertIn("features." + feature + "=false", overrides)
         self.assertIn("projects." + json.dumps(str(self.repo)) + '.trust_level="untrusted"', overrides)
+
+    def test_the_form_client_runs_in_the_empty_form_directory(self):
+        # Measured live on 0.157.0: the untrusted-project override did not stop the trust screen in the repository.
+        self.assertEqual(self.ask(response={"action": "accept", "content": {"approval": "approve"}})["answer_state"], "observed")
+        [launch] = [entry for entry in self.logged("launches.jsonl") if "app-server" not in entry["argv"]]
+        self.assertEqual(launch["cwd"], str(self.form))
 
     def test_a_second_idle_connection_does_not_make_one_answer_ambiguous(self):
         answer = self.ask(connections=2, asking=1, response={"action": "accept", "content": {"approval": "approve"}})
