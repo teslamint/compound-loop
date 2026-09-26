@@ -7,7 +7,7 @@
       "path": "skills/release-loop/SKILL.md",
       "heading": "# Release Loop",
       "text": "| 1 | Design | `designing` | **USER** — always human, never auto-skip |",
-      "sha256": "6f638235acd2dd113c1ba7d7b48527ca0c974f0750efefa28196318aadcb89df"
+      "sha256": "505205108c86eb6417ef9f14f8b64577f7aa33278683ca7b2f522b78a13d3cf1"
     },
     {
       "id": "resume-after-merge",
@@ -70,14 +70,14 @@
       "path": "skills/release-loop/references/transition-hooks.md",
       "heading": "## Approved-plan transition hooks",
       "text": "The `recovery-authority/` and `recovery-backups/` are persistent siblings too.",
-      "sha256": "1cc4539f3d5580aa14fee102d43c922fcb498af55f9ff8fdec951bc2442b1704"
+      "sha256": "71ed29e94cd82c55a55819dc74cc70a4f9353617ad706c6cc9529d4c0132591b"
     },
     {
       "id": "pre-merge-verification-v1",
       "path": "skills/release-loop/references/transition-hooks.md",
       "heading": "## Release-loop pre-merge verification V1: Produce the approved generation",
       "text": "After Review returns `clean`, the first-hand release-loop orchestrator runs the approved plan's V1 section before invoking `shipping`.",
-      "sha256": "edff2a9eaeccbc104a0303c2ea818e6c976b142a55a40ef333bd450d7438a195"
+      "sha256": "95f868a0666b63ad6648d22148791dae1e032c6d3dfedbefdf45b0121afbe5ee"
     },
     {
       "id": "pre-archive-verification-v2",

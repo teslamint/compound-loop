@@ -41,13 +41,15 @@ Before every phase dispatch, persist and send one invocation packet containing t
 | # | Phase | Invokes | Gate |
 |---|-------|---------|------|
 | 1 | Design | `designing` | **USER** — always human, never auto-skip |
-| 2 | Plan | `planning` | AUTO (plan committed, or skip recorded in progress.md) |
-| 3 | Implement | `implementing` | AUTO (all units complete, tests pass) |
-| 4 | Review | `reviewing` (phase-gate caller shape, pipeline verification path) | AUTO when verdict `clean`; escalate to user when P0/P1 survive the capped re-review loop |
-| 5 | Ship | `shipping` | **USER**; with `--auto`: CI green + no open P0 |
+| 2 | Plan | `planning` | AUTO (plan committed through `approve-plan` when a plan review event exists, or skip recorded in progress.md) |
+| 3 | Implement | `implementing` | AUTO (all units complete, tests pass, final event `accepted` by `replay-evidence.py verify`) |
+| 4 | Review | `reviewing` (phase-gate caller shape, pipeline verification path) | AUTO when verdict `clean` and `set-gate` succeeds; escalate to user when P0/P1 survive the capped re-review loop |
+| 5 | Ship | `shipping` | **USER** after `verify-gate` succeeds; with `--auto`: CI green + no open P0 + `verify-gate` succeeds |
 | 6 | Retro | `retrospective` (`mode:headless` unless the user asks to run it interactively) | AUTO (retro committed) |
 
 Phase transitions fire only when the invoked skill's exit condition holds — read its terminal state (commit, `mode:agent` envelope, or terminal signal line per `schemas/headless-contract.md`), never assume success from silence. `enforces: P3`
+
+Evidence-bearing transitions read only the packaged decision, never ledger text or a phase skill's own verdict. The commands are implementing's `scripts/replay-evidence.py verify`, and `scripts/review-event-integrity.py` `set-gate`, `verify-gate`, and `approve-plan`, each for the exact event and a fresh scope-relative restore. A transition advances only on exit 0 with state `accepted` or `ok`. `blocked` and `historical-uncertified` pause the loop with the named diagnostic recorded in progress.md.
 
 After Review is clean and before `shipping` starts, run the approved plan's `## Release-loop pre-merge verification V1:` contract from `references/transition-hooks.md`. Ship remains blocked until one complete generation digest is accepted and persisted. Resume never infers V1 completion from partial calls or an approval packet.
 
@@ -141,7 +143,7 @@ Update the selected exact progress path after every phase transition, unit compl
 
 Validate `current_commit_range` on resume, Retro entry, and every shipping rebase. Refresh a descendant head and clear `review_gate`. A non-descendant head without matching current-session pre-mutation approval blocks with `stale-commit-range`. Any head change clears `review_gate`; historical review events and derived counts remain unchanged.
 
-Set `review_gate` only from a clean complete final or standalone event whose full `reviewed_head` equals the current full `HEAD`. Phase reuse requires the same event ID and exact head equality.
+Set `review_gate` only through `review-event-integrity.py set-gate --event <id> --restored <dir>`, which accepts a clean complete final or standalone event whose full `reviewed_head` equals the current full `HEAD`, with terminal dispositions, authority, any required USER approval, and independent custody. Never write `review_gate` by direct ledger edit. Phase reuse requires the same event ID and exact head equality, confirmed by `verify-gate` before Ship.
 
 The `final_action` record is refined at each determination or invalidation point, at the moment of the event like every update above: PR created → `determined` plus the exact merge command; PR closed or new commits after determination → back to `predicted` with the reason logged in the same edit.
 
