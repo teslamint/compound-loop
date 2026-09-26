@@ -161,6 +161,27 @@ A new event cannot consume an old receipt.
 Same-event reuse may reference the same completed result, but it cannot claim fresh execution.
 External expiry or unavailability blocks current acceptance. Historical records stay immutable and readable.
 
+## Consumer decision
+
+`skills/implementing/scripts/replay-evidence.py verify --repo R --progress-path P --manifest M --restored D` is the one decision every consumer reads.
+`D` is a scope-relative directory that holds a fresh restore of the event's generation.
+It returns one state:
+
+- `accepted` (exit 0): the event is complete and `clean`, every finding has a terminal disposition, the manifest and materials still validate, and the authority record matches.
+  A human-class event also has its consumed USER approval. The restored bytes match the bound artifacts, and the live evidence ref anchors the generation with a durable bundle.
+  A final or standalone event also needs its reviewed head to equal `HEAD`.
+- `historical-uncertified` (exit 1): the bytes may be readable, but no independent custody anchor or durable bundle proves them (`custody-unproved`), or the plan predates the claim-inventory contract.
+- `blocked` (exit 1): any other named diagnostic.
+
+Consumers advance only on `accepted`. A missing envelope, another state, or an exit code alone blocks.
+`review-event-integrity.py set-gate`, `verify-gate`, and `approve-plan` repeat these checks before they write or confirm a gate or a plan approval.
+
+Restoration is owned and resumable. `restore` writes a `restore-claim/v1` file beside the destination until every member is written.
+A rerun for the same generation replaces its own interrupted destination. `evidence_store.py discard-restore --destination D` removes only a claimed destination.
+Any other occupant blocks with `restore-target-occupied` or `restore-target-foreign`.
+
+Retention: acceptance never deletes, prunes, or recertifies a generation. Invalidation changes only the current decision.
+
 ## Stratum mapping
 
 | Artifact | Claim IDs | Typical comparison domain |

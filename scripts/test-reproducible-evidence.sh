@@ -143,6 +143,9 @@ case "$mode:$case_name" in
   integration:native-chain)
     cd "$ROOT" && exec python3 "$HARNESS_DIR/native-chain.test.py"
     ;;
+  integration:consumer-gates)
+    cd "$ROOT" && exec python3 "$HARNESS_DIR/consumer-gates.test.py"
+    ;;
   unit:custody)
     cd "$ROOT" && exec python3 "$HARNESS_DIR/custody.test.py"
     ;;
@@ -290,6 +293,20 @@ case "$mode:$transition" in
       exit 2
     fi
     cd "$ROOT" && exec python3 "$HARNESS_DIR/event-authority-matrix.test.py" --matrix T17 --outcome "$outcome"
+    ;;
+  matrix:T12)
+    if [ "$outcome" = "forced-failure" ] && [ "$fault" != "restore-mid-member" ]; then
+      echo "FAIL: [reproducible-evidence] T12 forced-failure requires --fault restore-mid-member" >&2
+      exit 2
+    fi
+    cd "$ROOT" && exec python3 "$HARNESS_DIR/acceptance-matrix.test.py" --matrix T12 --outcome "$outcome"
+    ;;
+  matrix:T13)
+    if [ "$outcome" = "forced-failure" ] && [ "$fault" != "after-frontmatter-before-commit" ]; then
+      echo "FAIL: [reproducible-evidence] T13 forced-failure requires --fault after-frontmatter-before-commit" >&2
+      exit 2
+    fi
+    cd "$ROOT" && exec python3 "$HARNESS_DIR/acceptance-matrix.test.py" --matrix T13 --outcome "$outcome"
     ;;
 esac
 

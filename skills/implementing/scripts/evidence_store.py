@@ -50,6 +50,7 @@ ANCHOR_SCHEMA = "custody-anchor/v1"
 PACKET_SCHEMA = "custody-transfer-packet/v1"
 REMOTE_RECEIPT_SCHEMA = "remote-custody-receipt/v1"
 ENVELOPE_SCHEMA = "evidence-store-operation/v1"
+RESTORE_CLAIM_SCHEMA = "restore-claim/v1"
 PROFILE_SECTION = "compound-loop-evidence"
 PROFILE_KEYS = frozenset(("bundleroot", "retentionowner", "supportlifetimedays", "remote"))
 ZERO_OID = "0" * 40
@@ -65,6 +66,7 @@ MAX_MEMBERS = 10000
 MAX_PATH_PARTS = 32
 MAX_PATH_BYTES = 1024
 MAX_RECORD_BYTES = 16 << 20
+RESTORE_CHUNK_BYTES = 1 << 20
 STORE_IDENTITY = {
     "GIT_AUTHOR_NAME": "compound-loop evidence store",
     "GIT_AUTHOR_EMAIL": "evidence-store@compound-loop.invalid",
@@ -731,7 +733,7 @@ def _write_member(directory, path, oid, size, digest, repo):
     process = subprocess.Popen(("git", "cat-file", "blob", oid), cwd=str(repo), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     try:
         while True:
-            chunk = process.stdout.read(1 << 20)
+            chunk = process.stdout.read(RESTORE_CHUNK_BYTES)
             if not chunk:
                 break
             written += len(chunk)
@@ -751,13 +753,90 @@ def _write_member(directory, path, oid, size, digest, repo):
         reject("generation-invalid", path + " restored bytes differ from the recorded digest")
 
 
+def _claim_path(destination):
+    return destination.parent / ("." + destination.name + ".restore-claim")
+
+
+def _read_claim(destination):
+    """The ownership claim a restore left beside `destination`, or None when absent.
+
+    A claim that is not a regular file of the exact claim shape is foreign bytes.
+    """
+    path = _claim_path(destination)
+    if not os.path.lexists(path):
+        return None
+    info = os.lstat(path)
+    if not stat.S_ISREG(info.st_mode) or info.st_size > 4096:
+        reject("restore-target-foreign", str(path) + " is not a restore claim")
+    try:
+        claim = json.loads(path.read_bytes().decode("utf-8"))
+    except (UnicodeError, ValueError):
+        reject("restore-target-foreign", str(path) + " is not a restore claim")
+    if (not isinstance(claim, dict) or set(claim) != {"schema", "generation_sha256", "destination", "device", "inode"}
+            or claim["schema"] != RESTORE_CLAIM_SCHEMA or claim["destination"] != str(destination)):
+        reject("restore-target-foreign", str(path) + " is not this destination's restore claim")
+    return claim
+
+
+def _owned_partial(destination, claim):
+    """Open `destination` only when it is the very directory the claim recorded."""
+    try:
+        directory = os.open(str(destination), DIRECTORY_FLAGS)
+    except OSError:
+        return None
+    opened = os.fstat(directory)
+    if (opened.st_dev, opened.st_ino) != (claim["device"], claim["inode"]):
+        os.close(directory)
+        return None
+    return directory
+
+
+def _discard_owned(destination, claim):
+    """Remove an interrupted restore's own destination; foreign bytes are never emptied."""
+    directory = _owned_partial(destination, claim)
+    if directory is None:
+        reject("restore-target-foreign", str(destination) + " is not the directory its restore claim recorded")
+    try:
+        _empty_directory(directory)
+    finally:
+        os.close(directory)
+    try:
+        os.rmdir(str(destination))
+    except OSError as exc:
+        reject("restore-target-foreign", str(destination) + " changed during cleanup: " + str(exc))
+    os.unlink(str(_claim_path(destination)))
+
+
+def discard_restoration(destination):
+    """U4 compensation for an interrupted restore: remove only the owned partial destination."""
+    destination = Path(destination)
+    if not destination.is_absolute():
+        raise ArgumentBlocked("--destination must be absolute")
+    claim = _read_claim(destination)
+    if claim is None:
+        reject("restore-target-foreign", str(destination) + " has no restore claim")
+    if not os.path.lexists(destination):
+        os.unlink(str(_claim_path(destination)))
+    else:
+        _discard_owned(destination, claim)
+    return {"destination": str(destination), "generation_sha256": claim["generation_sha256"], "discarded": True}
+
+
 def restore_generation(repo, generation, destination, bundle=None):
-    """Restore G from a durable bundle into a new directory, never from the original output."""
+    """Restore G from a durable bundle into a new directory, never from the original output.
+
+    A claim file beside the destination records its ownership until every member is
+    written. A rerun for the same generation replaces its own interrupted destination;
+    any other occupant blocks.
+    """
     repo = Path(repo).resolve(strict=True)
     destination = Path(destination)
     if not destination.is_absolute():
         raise ArgumentBlocked("--destination must be absolute")
-    if os.path.lexists(destination):
+    claim = _read_claim(destination)
+    if claim is not None and claim["generation_sha256"] != generation:
+        reject("restore-target-occupied", str(destination) + " holds an interrupted restore of another generation")
+    if os.path.lexists(destination) and claim is None:
         reject("restore-target-occupied", str(destination))
     parent = destination.parent
     info = os.lstat(parent) if os.path.lexists(parent) else None
@@ -769,6 +848,13 @@ def restore_generation(repo, generation, destination, bundle=None):
         reject("custody-unavailable", str(source) + " is not a regular bundle file")
     if source_info.st_size > MAX_BUNDLE_BYTES:
         reject("restore-limit-exceeded", "the bundle exceeds 1 GiB")
+    discarded = False
+    if claim is not None:
+        if os.path.lexists(destination):
+            _discard_owned(destination, claim)
+        else:
+            os.unlink(str(_claim_path(destination)))
+        discarded = True
     scratch = Path(tempfile.mkdtemp(prefix="evidence-restore-"))
     try:
         tip = _fetch_bundle(scratch, source)
@@ -794,7 +880,19 @@ def restore_generation(repo, generation, destination, bundle=None):
         entries = _verify_tree_shape(scratch, tip, generation, members)
         os.mkdir(destination, 0o700)
         directory = os.open(str(destination), DIRECTORY_FLAGS)
+        claimed = False
         try:
+            opened = os.fstat(directory)
+            claim_fd = os.open(str(_claim_path(destination)),
+                               os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            claimed = True
+            try:
+                os.write(claim_fd, canonical_json({
+                    "schema": RESTORE_CLAIM_SCHEMA, "generation_sha256": generation, "destination": str(destination),
+                    "device": opened.st_dev, "inode": opened.st_ino,
+                }).encode("utf-8"))
+            finally:
+                os.close(claim_fd)
             _write_member(directory, "generation.json", _git(scratch, "rev-parse", tip + ":generations/" + generation + "/generation.json").stdout.decode().strip(),
                           len(payload), generation, scratch)
             for item in members:
@@ -809,14 +907,18 @@ def restore_generation(repo, generation, destination, bundle=None):
                 os.rmdir(str(destination))
             except OSError:
                 pass
+            if claimed:
+                os.unlink(str(_claim_path(destination)))
             raise
         finally:
             os.close(directory)
+        os.unlink(str(_claim_path(destination)))
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
     return {
         "generation_sha256": generation, "destination": str(destination),
         "members": record["members"], "bundle_path": str(source), "bundle_sha256": _file_sha256(source),
+        "discarded_partial": discarded,
     }
 
 
@@ -1019,6 +1121,7 @@ def parser():
     restore.add_argument("--generation", required=True)
     restore.add_argument("--destination", required=True)
     restore.add_argument("--bundle")
+    subs.add_parser("discard-restore").add_argument("--destination", required=True)
     for name in ("prepare-push", "prepare-fetch"):
         subs.add_parser(name).add_argument("--repo", required=True)
     remote = subs.add_parser("verify-remote")
@@ -1040,6 +1143,8 @@ def run(argv):
             result = export_generation(args.repo, args.generation, args.bundle_out)
         elif args.operation == "restore":
             result = restore_generation(args.repo, args.generation, args.destination, args.bundle)
+        elif args.operation == "discard-restore":
+            result = discard_restoration(args.destination)
         elif args.operation == "prepare-push":
             result = prepare_push(args.repo)
         elif args.operation == "prepare-fetch":

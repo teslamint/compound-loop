@@ -74,6 +74,18 @@
     "artifact_dir": {
       "type": "string",
       "description": "Directory holding full detail-tier artifacts (why_it_matters, evidence) for each finding"
+    },
+    "evidence": {
+      "type": "object",
+      "required": ["event_id", "decision"],
+      "description": "References to the review event and its evidence generation. Not an issuer: consumers rerun `replay-evidence.py verify` for the exact event and advance only on its `accepted` state, never on this field.",
+      "properties": {
+        "event_id": { "type": "string", "description": "Review event ID from the progress ledger" },
+        "generation_sha256": { "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$", "description": "Evidence generation the verify call named; null when none is anchored" },
+        "decision": { "type": "string", "enum": ["accepted", "blocked", "historical-uncertified"], "description": "The verify state observed when the envelope was written; historical only" },
+        "diagnostic": { "type": ["string", "null"], "description": "Named verify diagnostic when the decision is not accepted" },
+        "evidence_ref": { "type": "string", "const": "refs/notes/compound-loop-evidence", "description": "Archival Git ref that preserves the generation" }
+      }
     }
   }
 }

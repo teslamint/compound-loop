@@ -145,6 +145,10 @@ If invoked from `release-loop`, update the supplied exact `progress_path` with r
 
 **Message freshness**: if review rounds (Step 6) produced additional fix commits, regenerate the merge commit message from the current diff against base — the Step 3 draft describes the pre-review artifact and is stale after review changes it.
 
+### Review evidence gate
+
+When a `progress_path` is selected and its `review_gate` names an event, run `implementing`'s packaged `scripts/review-event-integrity.py verify-gate --repo . --progress-path <progress-path> --event <review_gate.event_id> --restored <scope-relative-restored-dir>` before presenting the merge-approval question or evaluating `--auto` conditions. It fails closed when any finding fingerprint lacks a terminal disposition -- structured, review-body, and outside-diff alike -- when HEAD moved, when a human-class event lacks its consumed USER approval, and when custody is unproved. Any nonzero exit blocks the merge with its named diagnostic; a caller-relayed "no open P0" never substitutes. A null `review_gate` with a selected `progress_path` also blocks until reviewing sets it.
+
 ### External review verification gate
 
 Before presenting the merge-approval question or evaluating `--auto` conditions, verify that any detected external review integration actually produced review artifacts. A green reviewer status context proves only that the integration finished handling an event, not that a review ran to completion.

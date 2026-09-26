@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 from pathlib import Path
 import sys
@@ -57,13 +58,38 @@ def parser():
     return root
 
 
-def _event_for_manifest(repo, progress_path, manifest_path):
-    checked = evidence_contract.validate_contract(repo, progress_path, manifest_path)
-    _, _, events = evidence_contract.ledger(Path(repo), progress_path)
-    for event in events:
-        if event.get("id") == checked["event_id"]:
-            return checked, event
-    evidence_store.reject("event-unknown", checked["event_id"])
+UNCERTIFIED = frozenset(("historical-uncertified", "custody-unproved"))
+
+
+def _events_module():
+    path = SCRIPTS / "review-event-integrity.py"
+    module = sys.modules.get("review_event_integrity")
+    if module is None:
+        spec = importlib.util.spec_from_file_location("review_event_integrity", str(path))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        sys.modules["review_event_integrity"] = module
+    return module
+
+
+def _decide(repo, progress_path, manifest_path, restored):
+    """accepted, blocked, or historical-uncertified for the manifest's exact event.
+
+    Consumers advance only on accepted. Unanchored custody and plans that predate the
+    claim-inventory contract stay historical-uncertified; every other failure blocks.
+    """
+    events = _events_module()
+    try:
+        checked = evidence_contract.validate_contract(repo, progress_path, manifest_path)
+        result = events.decide(repo, progress_path, checked["event_id"], restored)
+    except events.ArgumentBlocked as exc:
+        raise ArgumentBlocked(str(exc)) from exc
+    except events.Blocked as exc:
+        return ("historical-uncertified" if exc.diagnostic in UNCERTIFIED else "blocked"), exc.diagnostic, exc.detail
+    except core.ArtifactBlocked as exc:
+        diagnostic, _, detail = str(exc).partition(": ")
+        return ("historical-uncertified" if diagnostic in UNCERTIFIED else "blocked"), diagnostic, detail
+    return "accepted", None, result
 
 
 def _run_operation(args):
@@ -79,10 +105,7 @@ def _run_operation(args):
     elif args.operation == "restore":
         result = evidence_store.restore_generation(repo, args.generation, args.destination, args.bundle)
     else:
-        checked, event = _event_for_manifest(repo, args.progress_path, args.manifest)
-        generation = evidence_store.verify_custody(repo, event, args.restored)
-        result = {"event_id": checked["event_id"], "generation_sha256": generation,
-                  "custody": "verified"}
+        return _decide(repo, args.progress_path, args.manifest, args.restored)
     return "ok", None, result
 
 
@@ -105,6 +128,11 @@ def run(argv):
     except (OSError, UnicodeError, ValueError, json.JSONDecodeError) as exc:
         return 1, {"schema": SCHEMA, "operation": operation, "state": "blocked",
                    "diagnostic": "replay-evidence-io-error", "detail": str(exc)}
+    if state == "accepted":
+        return 0, {"schema": SCHEMA, "operation": operation, "state": state, "result": result}
+    if state in ("blocked", "historical-uncertified") and operation == "verify":
+        return 1, {"schema": SCHEMA, "operation": operation, "state": state,
+                   "diagnostic": diagnostic, "detail": result}
     if state == "blocked":
         return 1, {"schema": SCHEMA, "operation": operation, "state": state,
                    "diagnostic": diagnostic, "result": result}

@@ -1877,7 +1877,12 @@ def defer(repo, progress_path, event_id, fingerprint, reason):
     return result, False
 
 
-def _gate_checks(repo, progress_path, event_id, restored):
+def _acceptance_checks(repo, progress_path, event_id, restored):
+    """Every current prerequisite for accepting one exact event, except custody.
+
+    Final and standalone events also need an unchanged reviewed HEAD; a unit or fix
+    event reviewed an earlier head by design and never becomes a phase gate.
+    """
     parts = restored.split("/")
     if not restored or restored.startswith("/") or ".." in parts or "." in parts or "" in parts:
         raise ArgumentBlocked("--restored must be a scope-relative directory")
@@ -1885,13 +1890,11 @@ def _gate_checks(repo, progress_path, event_id, restored):
     event = _event(events, event_id)
     if event.get("state") != "complete":
         reject("event-not-complete", event_id)
-    if event.get("kind") not in ("final", "standalone"):
-        reject("gate-kind-invalid", event_id + " is a " + str(event.get("kind")) + " event")
     metadata, body, _ = _verify_result(repo, root, event)
     if metadata["outcome"] != "clean":
         reject("gate-not-clean", event_id + " sealed " + metadata["outcome"])
     head = git_head(repo)
-    if event["reviewed_head"] != head:
+    if event.get("kind") in ("final", "standalone") and event["reviewed_head"] != head:
         reject("stale-head", event_id + " reviewed " + event["reviewed_head"] + ", HEAD is " + head)
     dispositions = _dispositions_of(_ledger_text(repo, progress_path))
     for row in sorted(metadata["finding_inventory"], key=lambda item: item["fingerprint"]):
@@ -1932,6 +1935,113 @@ def _gate_checks(repo, progress_path, event_id, restored):
         if copy.is_symlink() or not copy.is_file() or sha256_bytes(copy.read_bytes()) != digest:
             reject("restored-mismatch", restored + "/members/" + key + " does not restore the bound bytes")
     return root, event, head
+
+
+def _gate_checks(repo, progress_path, event_id, restored):
+    """The acceptance checks for a phase gate, which only a final or standalone event can hold."""
+    _, _, events = _load(repo, progress_path)
+    event = _event(events, event_id)
+    if event.get("state") == "complete" and event.get("kind") not in ("final", "standalone"):
+        reject("gate-kind-invalid", event_id + " is a " + str(event.get("kind")) + " event")
+    return _acceptance_checks(repo, progress_path, event_id, restored)
+
+
+def decide(repo, progress_path, event_id, restored):
+    """The consumer decision for one exact event: every current prerequisite plus custody.
+
+    Returns the accepted result; any failure raises Blocked with its named diagnostic.
+    """
+    root, event, head = _acceptance_checks(repo, progress_path, event_id, restored)
+    generation = _require_custody(repo, root, event, restored)
+    return {"event_id": event_id, "generation_sha256": generation, "reviewed_head": event["reviewed_head"]}
+
+
+# Plan approval -------------------------------------------------------------
+
+
+def _body_seal(text):
+    """The canonical extraction of validate-plan-frontmatter.py::compute_body_seal."""
+    import importlib.util
+    path = Path(__file__).resolve().parents[2] / "planning" / "scripts" / "validate-plan-frontmatter.py"
+    spec = importlib.util.spec_from_file_location("validate_plan_frontmatter", str(path))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.compute_body_seal(text)
+
+
+def _approved_text(draft, seal):
+    """The authorized transition: status draft -> approved plus body_seal, nothing else."""
+    if not draft.startswith("---\n") or "\n---\n" not in draft[4:]:
+        reject("plan-not-draft", "the plan has no frontmatter")
+    end = draft.index("\n---\n", 3)
+    lines = draft[4:end].split("\n")
+    if lines.count("status: draft") != 1 or any(line.startswith(("status:", "body_seal:")) for line in lines
+                                                 if line != "status: draft"):
+        reject("plan-not-draft", "the reviewed plan frontmatter is not one plain status: draft without body_seal")
+    index = lines.index("status: draft")
+    lines[index:index + 1] = ["status: approved", "body_seal: " + seal]
+    return "---\n" + "\n".join(lines) + draft[end:]
+
+
+def _commit_approval(repo, plan, event_id, seal):
+    """Commit only the plan path; other working-tree changes stay uncommitted."""
+    result = subprocess.run(
+        ("git", "commit", "-q", "--only", "-m", "docs(plan): approve " + plan,
+         "-m", "Approval-event: " + event_id + "\nBody-seal: " + seal, "--", plan),
+        cwd=str(repo), stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+    )
+    if result.returncode:
+        reject("plan-commit-failed", result.stderr.decode("utf-8", "replace").strip())
+
+
+def approve_plan(repo, progress_path, event_id, restored):
+    """Commit the approved status and body_seal for the exact accepted draft body.
+
+    The event must be the accepted standalone review of the plan the ledger binds,
+    with a consumed USER approval. Rerun after an interruption commits only the same
+    authorized transition; rerun after the commit writes nothing.
+    """
+    root, values, events = _load(repo, progress_path)
+    event = _event(events, event_id)
+    plan = values.get("plan")
+    if plan in (None, "", "null"):
+        reject("plan-approval-unbound", "the ledger binds no plan")
+    reviewed = event.get("reviewed_head")
+    draft_bytes = evidence_contract.blob_bytes(repo, reviewed, plan) if reviewed else None
+    if draft_bytes is None:
+        reject("plan-approval-unbound", plan + " is absent at the reviewed head")
+    draft = draft_bytes.decode("utf-8")
+    seal = _body_seal(draft)
+    approved = _approved_text(draft, seal)
+    head = git_head(repo)
+    if head != reviewed:
+        parent = subprocess.run(("git", "rev-parse", "--verify", "-q", head + "^"), cwd=str(repo),
+                                stdout=subprocess.PIPE, check=False).stdout.decode().strip()
+        changed = subprocess.run(("git", "diff", "--name-only", reviewed, head), cwd=str(repo),
+                                 stdout=subprocess.PIPE, check=False).stdout.decode().split()
+        if (parent == reviewed and changed == [plan]
+                and evidence_contract.blob_bytes(repo, head, plan) == approved.encode("utf-8")):
+            return {"event_id": event_id, "plan": plan, "commit": head, "body_seal": seal}, True
+    if event.get("kind") != "standalone":
+        reject("plan-approval-kind", event_id + " is a " + str(event.get("kind")) + " event")
+    decide(repo, progress_path, event_id, restored)
+    key = event["manifest_path"]
+    checked = evidence_contract.validate_contract(repo, progress_path, key if key.startswith(root + "/") else root + "/" + key)
+    if checked["required_reviewer_class"] != "human":
+        reject("plan-approval-required", event_id + " binds no USER approval requirement")
+    if event.get("requirements_source") != "plan":
+        # validate_contract proved the manifest source is the ledger's plan at the reviewed head.
+        reject("plan-approval-unbound", event_id + " does not bind the reviewed draft of " + plan)
+    target = repo / plan
+    current = target.read_bytes()
+    if current == draft_bytes:
+        temporary = target.with_name("." + target.name + ".approve.tmp")
+        temporary.write_bytes(approved.encode("utf-8"))
+        os.replace(str(temporary), str(target))
+    elif current != approved.encode("utf-8"):
+        reject("plan-transition-conflict", plan + " differs from both the reviewed draft and its authorized approval")
+    _commit_approval(repo, plan, event_id, seal)
+    return {"event_id": event_id, "plan": plan, "commit": git_head(repo), "body_seal": seal}, False
 
 
 def _require_custody(repo, root, event, restored):
@@ -2045,6 +2155,11 @@ def parser():
         gate_parser.add_argument("--progress-path", required=True)
         gate_parser.add_argument("--event", required=True)
         gate_parser.add_argument("--restored", required=True)
+    approve_parser = subs.add_parser("approve-plan")
+    approve_parser.add_argument("--repo", required=True)
+    approve_parser.add_argument("--progress-path", required=True)
+    approve_parser.add_argument("--event", required=True)
+    approve_parser.add_argument("--restored", required=True)
     return root
 
 
@@ -2118,6 +2233,8 @@ async def invoke(argv, observer=None):
             result, reused = set_gate(repo, args.progress_path, args.event, args.restored)
         elif args.operation == "verify-gate":
             result, reused = verify_gate(repo, args.progress_path, args.event, args.restored)
+        elif args.operation == "approve-plan":
+            result, reused = approve_plan(repo, args.progress_path, args.event, args.restored)
         else:
             raise ArgumentBlocked("unknown operation " + str(operation))
     except ArgumentBlocked as exc:

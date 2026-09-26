@@ -108,6 +108,11 @@ Apply this protocol to every unit review, fixer batch, and final branch review. 
 8. The generic disposition operation records only reasoned `deferred`; it always rejects `fixed`. Only the verifying re-review operation writes `fixed`. It validates explicit `re_review_of`, kind, subject, sequential source, sealed source and current inventories, and absence before the write. Recovery and adopted sources use this same operation. Only deferred P3 may satisfy clean; P0-P2 require `fixed`.
 9. When a source predates wrappers, publish one immutable `review-legacy-source-adoption/v1` artifact. Bind its source event, exact legacy result path and SHA-256, head, outcome, and full severity inventory. Preserve the legacy bytes. Persist the adoption path and SHA-256 on the source event, and reject every field or digest mismatch before re-review.
 10. Reuse a final or standalone result at the phase gate only when its sealed outcome is `clean`, its exact inventory/disposition clean gate succeeds, and its full `reviewed_head` equals the current full `HEAD`. Persist that event ID and head as `review_gate`. Never reuse `actionable` or `blocked`. Any head change clears the gate and requires a new final or standalone review.
+11. Accept an event only through the packaged decision, never from ledger text or a reviewer's own claim. Before dispatch, collect the event's replay manifest (`evidence_contract.collect_contract`) and bind it with `review-event-integrity.py bind-manifest`. After completion, archive, anchor, export, and freshly restore its generation; the native controller `native-evidence-session.py` runs this chain. Then run:
+
+   `python3 "$implementing_skill_root/scripts/replay-evidence.py" verify --repo . --progress-path <progress-path> --manifest <scope-manifest-path> --restored <scope-relative-restored-dir>`
+
+   Advance only on state `accepted`. `blocked` and `historical-uncertified` stop with the named diagnostic, and exit 0 alone is never acceptance. A human-class event also needs its consumed USER approval; an agent result never substitutes. Persist a phase gate only with `review-event-integrity.py set-gate --event <id> --restored <dir>`. An interrupted restore leaves an owned partial directory: rerun the same restore, or remove only it with `evidence_store.py discard-restore --destination <dir>`.
 
 ## Per-unit loop
 
