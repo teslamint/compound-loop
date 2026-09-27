@@ -43,6 +43,12 @@ RECEIPT_SCHEMA = "review-dispatch-receipt/v1"
 APPROVAL_REQUEST_SCHEMA = "semantic-review-approval-request/v1"
 ANSWER_RECEIPT_SCHEMA = "semantic-review-answer-receipt/v1"
 APPROVAL_SCHEMA = "semantic-review-approval/v1"
+REPLAY_RESULT_SCHEMA = "replay-result/v1"
+REPLAY_STAGE_NAMES = ("setup", "execution", "predicate", "cleanup")
+REPLAY_RESULT_FIELDS = frozenset((
+    "schema", "event_id", "claim_id", "source_revision", "material_digests", "comparison_domain",
+    "stages", "outcome", "reason", "run_state", "verifier", "observed_at",
+))
 APPROVAL_TTL_SECONDS = 86400
 ANSWER_STATES = ("observed", "declined", "unavailable")
 
@@ -1177,6 +1183,9 @@ async def reserve_answer(repo, progress_path, event_id, observer):
         }),
         "reserve-answer", event_id, receipt_key, timestamp,
     )
+    recorder = getattr(observer, "record_approval_reservation", None)
+    if callable(recorder):
+        await recorder(event["approval_request_sha256"], digest, receipt)
     return {
         "receipt_path": root + "/" + receipt_key,
         "receipt_sha256": digest,
@@ -1284,6 +1293,9 @@ async def consume_answer(repo, progress_path, event_id, observer):
         }),
         "consume-answer", event_id, approval_key, timestamp,
     )
+    recorder = getattr(observer, "record_approval_consumption", None)
+    if callable(recorder):
+        await recorder(event["approval_request_sha256"], digest, approval)
     return {
         "approval_path": root + "/" + approval_key,
         "approval_sha256": digest,
@@ -1550,6 +1562,133 @@ def _approval_binding(event):
     }
 
 
+
+def _consumed_approval_chain(repo, progress_path, root, event, checked, authority):
+    """Require the journal-owned request, receipt, and approval to form one consumed chain."""
+    event_id = str(event["id"])
+    number = _requests_of(event)
+    slug = event_slug(event_id)
+    request_key = "reviews/approvals/requests/" + slug + "-" + str(number) + ".json"
+    receipt_key = "reviews/approvals/receipts/" + slug + "-" + str(number) + ".json"
+    approval_key = "reviews/approvals/" + slug + ".json"
+    if (event.get("approval_state") != "consumed" or number < 1
+            or event.get("approval_request_path") != request_key
+            or event.get("approval_receipt_path") != receipt_key
+            or event.get("approval_path") != approval_key):
+        reject("approval-required", event_id + " has no canonical consumed approval path")
+
+    claim_rows = _checked_claims(repo, progress_path, root, event["manifest_path"])
+    human_requirements = sorted(
+        claim["id"] for claim in claim_rows if claim["required_reviewer_class"] == "human"
+    )
+    expected_request = {
+        "schema": APPROVAL_REQUEST_SCHEMA,
+        "gate_id": "semantic-review-approval:" + event_id,
+        "event_id": event_id,
+        "reviewed_head": event["reviewed_head"],
+        "manifest_path": event["manifest_path"],
+        "manifest_sha256": event["manifest_sha256"],
+        "source_inventory_sha256": event["source_inventory_sha256"],
+        "requirements": list(checked["requirements"]),
+        "human_requirements": human_requirements,
+    }
+    request_payload = _owned_artifact(
+        repo, root, request_key, event.get("approval_request_sha256"), "approval-required",
+    )
+    request = _load_record(request_payload, request_key, APPROVAL_REQUEST_SCHEMA, "approval-required")
+    request_fields = set(expected_request) | {"issued_at", "expires_at", "nonce"}
+    if (set(request) != request_fields or request_payload != canonical_json(request).encode("utf-8")
+            or any(request.get(key) != value for key, value in expected_request.items())
+            or not isinstance(request.get("nonce"), str) or not request["nonce"]):
+        reject("approval-required", request_key + " does not bind the event's human requirements")
+    try:
+        issued = _stamp(request["issued_at"])
+        expires = _stamp(request["expires_at"])
+        if expires - issued != timedelta(seconds=APPROVAL_TTL_SECONDS):
+            raise Blocked("approval-required", "request expiry differs from its issued time")
+    except Blocked:
+        reject("approval-required", request_key + " has invalid request times")
+
+    receipt_payload = _owned_artifact(
+        repo, root, receipt_key, event.get("approval_receipt_sha256"), "approval-required",
+    )
+    receipt = _load_record(receipt_payload, receipt_key, ANSWER_RECEIPT_SCHEMA, "approval-required")
+    if (set(receipt) != {
+            "schema", "event_id", "request_sha256", "nonce", "answer", "observation_ref",
+            "session_ref", "observed_at", "reserved_at",
+        } or receipt_payload != canonical_json(receipt).encode("utf-8")
+            or any(receipt.get(key) != value for key, value in (
+                ("event_id", event_id),
+                ("request_sha256", event["approval_request_sha256"]),
+                ("nonce", request["nonce"]),
+                ("answer", "approve"),
+            ))
+            or not isinstance(receipt.get("observation_ref"), str) or not receipt["observation_ref"]
+            or not isinstance(receipt.get("session_ref"), str) or not receipt["session_ref"]):
+        reject("approval-required", receipt_key + " does not bind the consumed request")
+    try:
+        observed = _stamp(receipt["observed_at"])
+        reserved = _stamp(receipt["reserved_at"])
+        if observed < issued or reserved >= expires:
+            raise Blocked("approval-required", "receipt times fall outside the request")
+    except Blocked:
+        reject("approval-required", receipt_key + " has invalid answer times")
+
+    approval_payload = _owned_artifact(
+        repo, root, approval_key, event.get("approval_sha256"), "approval-required",
+    )
+    approval = _load_record(approval_payload, approval_key, APPROVAL_SCHEMA, "approval-required")
+    if (set(approval) != {
+            "schema", "event_id", "gate_id", "request_sha256", "receipt_sha256",
+            "manifest_sha256", "source_inventory_sha256", "requirements", "human_requirements",
+            "answer", "observation_ref", "session_ref", "consumed_at",
+        } or approval_payload != canonical_json(approval).encode("utf-8")
+            or any(approval.get(key) != value for key, value in (
+                ("event_id", event_id),
+                ("gate_id", request["gate_id"]),
+                ("request_sha256", event["approval_request_sha256"]),
+                ("receipt_sha256", event["approval_receipt_sha256"]),
+                ("manifest_sha256", event["manifest_sha256"]),
+                ("source_inventory_sha256", event["source_inventory_sha256"]),
+                ("requirements", request["requirements"]),
+                ("human_requirements", request["human_requirements"]),
+                ("answer", "approve"),
+                ("observation_ref", receipt["observation_ref"]),
+                ("session_ref", receipt["session_ref"]),
+            ))):
+        reject("approval-required", approval_key + " does not bind the consumed receipt")
+    try:
+        consumed = _stamp(approval["consumed_at"])
+        if consumed < reserved or consumed >= expires:
+            raise Blocked("approval-required", "consumption time falls outside the request")
+    except Blocked:
+        reject("approval-required", approval_key + " has an invalid consumption time")
+    if authority is not None:
+        for field, digest in (
+            ("approval_request_sha256", event["approval_request_sha256"]),
+            ("approval_receipt_sha256", event["approval_receipt_sha256"]),
+            ("approval_sha256", event["approval_sha256"]),
+        ):
+            if authority.get(field) != digest:
+                reject("approval-required", "authority does not bind " + field)
+    return [
+        (request_key, event["approval_request_sha256"]),
+        (receipt_key, event["approval_receipt_sha256"]),
+        (approval_key, event["approval_sha256"]),
+    ]
+
+
+def _authority_class_checks(repo, progress_path, root, event, checked, authority):
+    reviewer_class = checked["required_reviewer_class"]
+    if authority.get("required_reviewer_class") != reviewer_class:
+        reject("authority-invalid", "the authority record binds another reviewer class")
+    if reviewer_class == "human":
+        return _consumed_approval_chain(repo, progress_path, root, event, checked, authority)
+    if any(event.get(field) is not None for field in (
+            "approval_request_sha256", "approval_receipt_sha256", "approval_sha256")):
+        reject("approval-required", event["id"] + " has an approval without a human requirement")
+    return []
+
 def _check_authority(record, binding):
     if not isinstance(record, dict) or record.get("schema") != AUTHORITY_SCHEMA:
         reject("authority-invalid", "the authority record is not observer-authority/v1")
@@ -1584,6 +1723,198 @@ def _verified_authority(repo, root, event, body):
         if record.get(field) != expected:
             reject("authority-invalid", str(key) + " does not bind " + field)
     return record
+
+
+def _replay_manifest_data(repo, root, event):
+    manifest_key = _scope_key(root, event.get("manifest_path"))
+    payload = _owned_artifact(
+        repo, root, manifest_key, event.get("manifest_sha256"), "replay-result-invalid",
+    )
+    manifest = _load_record(payload, manifest_key, "replay-manifest/v1", "replay-result-invalid")
+    if payload != canonical_json(manifest).encode("utf-8"):
+        reject("replay-result-invalid", manifest_key + " is not canonical JSON")
+    materials = manifest.get("materials", {}).get("materials")
+    claims = manifest.get("claim_inventory", {}).get("claims")
+    if not isinstance(materials, list) or not isinstance(claims, list):
+        reject("replay-result-invalid", manifest_key + " has no materials or claim inventory")
+    material_digests = sorted(
+        ({
+            "kind": item["kind"],
+            "path": item["path"],
+            "role": item["role"],
+            "sha256": item["sha256"],
+        } for item in materials),
+        key=lambda item: (item["kind"], item["path"], item["role"], item["sha256"]),
+    )
+    claim_ids = sorted(claim["id"] for claim in claims) or ["event"]
+    if (manifest.get("event_id") != event["id"] or manifest.get("head") != event["reviewed_head"]
+            or manifest.get("requirements") != [claim["id"] for claim in claims]):
+        reject("replay-result-invalid", manifest_key + " no longer binds this event")
+    return manifest, material_digests, claim_ids
+
+
+def _validate_stage_tree(value):
+    if isinstance(value, dict):
+        if "argv" in value:
+            argv = value["argv"]
+            if not isinstance(argv, list) or any(not isinstance(arg, str) for arg in argv):
+                reject("replay-result-invalid", "a stage argv is not a string list")
+            absolute = re.compile(r"(?<![A-Za-z0-9._>-])/(?:[^/\s,:=]+/)*[^/\s,:=]*")
+            if any(absolute.search(arg) for arg in argv):
+                reject("replay-result-invalid", "a stage argv retains a host path")
+        if "exit" in value and value["exit"] is not None and (
+                not isinstance(value["exit"], int) or isinstance(value["exit"], bool)):
+            reject("replay-result-invalid", "a stage exit is not an integer or null")
+        if "duration_ms" in value and (
+                not isinstance(value["duration_ms"], int) or isinstance(value["duration_ms"], bool)
+                or value["duration_ms"] < 0):
+            reject("replay-result-invalid", "a stage duration is invalid")
+        if "truncated" in value and not isinstance(value["truncated"], bool):
+            reject("replay-result-invalid", "a stage truncation flag is invalid")
+        if "timed_out" in value and not isinstance(value["timed_out"], bool):
+            reject("replay-result-invalid", "a stage timeout flag is invalid")
+        for nested in value.values():
+            _validate_stage_tree(nested)
+    elif isinstance(value, list):
+        for nested in value:
+            _validate_stage_tree(nested)
+
+
+def _stage_results_digest(stages):
+    if not isinstance(stages, dict) or set(stages) != set(REPLAY_STAGE_NAMES):
+        reject("replay-result-invalid", "stage observations do not contain the four replay stages")
+    required = {"argv", "exit", "duration_ms", "stdout_sha256", "stderr_sha256", "truncated", "timed_out"}
+    for name in REPLAY_STAGE_NAMES:
+        stage_record = stages[name]
+        if not isinstance(stage_record, dict) or not required.issubset(stage_record):
+            reject("replay-result-invalid", name + " has no bounded stage record")
+        for field in ("stdout_sha256", "stderr_sha256"):
+            if not isinstance(stage_record[field], str) or not re.fullmatch(r"[0-9a-f]{64}", stage_record[field]):
+                reject("replay-result-invalid", name + " has an invalid " + field)
+        _validate_stage_tree(stage_record)
+    return sha256_bytes(canonical_json(stages).encode("utf-8"))
+
+
+def _replay_summary(run_state, diagnostic, stages):
+    if run_state not in ("observed", "blocked"):
+        reject("replay-result-invalid", "run state is not observed or blocked")
+    predicate_exit = stages["predicate"].get("exit")
+    if run_state == "blocked":
+        if not isinstance(diagnostic, str) or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", diagnostic):
+            # The runner's generic failure path reports raw exception text; keep the
+            # run blocked under a named reason so an honest blocked review can seal.
+            return "blocked", "replay-failed"
+        return "blocked", diagnostic
+    if predicate_exit is None:
+        reject("replay-result-invalid", "an observed run has no predicate exit")
+    if predicate_exit != 0:
+        return "blocked", "replay-predicate-failed"
+    for name in ("setup", "execution", "cleanup"):
+        stage_record = stages[name]
+        if stage_record["exit"] is None or stage_record["exit"] != 0:
+            reject("replay-result-invalid", "an observed run has an incomplete or failed " + name + " stage")
+        if stage_record["truncated"] or stage_record["timed_out"]:
+            reject("replay-result-invalid", "an observed run has bounded output or timeout in " + name)
+        if stage_record.get("remaining"):
+            reject("replay-result-invalid", "an observed run leaves " + name + " resources")
+    return "accepted", None
+
+
+def _result_key(event, claim_id):
+    return "evidence/replay/" + event_slug(str(event["id"])) + "/" + claim_id + ".json"
+
+
+def _publish_replay_results(repo, progress_path, root, event, run, metadata):
+    manifest, material_digests, claim_ids = _replay_manifest_data(repo, root, event)
+    stages = run.get("observations") if isinstance(run, dict) else None
+    stage_digest = _stage_results_digest(stages)
+    if run.get("stage_results_sha256") != stage_digest:
+        reject("replay-result-invalid", "observed stages differ from the observer's digest")
+    outcome, reason = _replay_summary(run.get("state"), run.get("diagnostic"), stages)
+    if metadata["outcome"] == "clean" and run["state"] == "blocked":
+        reject("replay-outcome-mismatch", event["id"] + " has a blocked replay and clean review")
+    if metadata["outcome"] == "clean" and stages["predicate"]["exit"] != 0:
+        reject("replay-predicate-failed", event["id"] + " has a nonzero predicate exit")
+    verifier = run.get("verifier")
+    if (not isinstance(verifier, dict) or not isinstance(verifier.get("native_profile"), str)
+            or not verifier["native_profile"] or not isinstance(verifier.get("engine"), dict)):
+        reject("run-observation-invalid", "the worker replay has no verifier provenance")
+    try:
+        _stamp(run.get("observed_at"))
+    except Blocked:
+        reject("run-observation-invalid", "the worker replay has no canonical observation time")
+    _recover_pending_publish(repo, progress_path, root, "replay-result-invalid", prefix=".tmp/replay-results/")
+    for claim_id in claim_ids:
+        key = _result_key(event, claim_id)
+        record = {
+            "schema": REPLAY_RESULT_SCHEMA,
+            "event_id": event["id"],
+            "claim_id": claim_id,
+            "source_revision": manifest["head"],
+            "material_digests": material_digests,
+            "comparison_domain": "behavioral-predicate",
+            "stages": stages,
+            "outcome": outcome,
+            "reason": reason,
+            "run_state": run["state"],
+            "verifier": verifier,
+            "observed_at": run["observed_at"],
+        }
+        payload = canonical_json(record).encode("utf-8")
+        owned = _owned_candidate(repo, root, key, "replay-result-invalid")
+        if owned is not None:
+            if owned[0] != payload:
+                reject("replay-result-invalid", key + " is already owned with different bytes")
+            digest = owned[1]
+        else:
+            source_key = ".tmp/replay-results/" + event_slug(str(event["id"])) + "/" + claim_id + ".json"
+            digest = _publish_record(repo, progress_path, root, record, source_key, key, "replay-result-invalid")
+    return stage_digest
+
+
+def _verified_replay_results(repo, root, event, authority):
+    manifest, material_digests, claim_ids = _replay_manifest_data(repo, root, event)
+    stage_digest = None
+    bound = []
+    for claim_id in claim_ids:
+        key = _result_key(event, claim_id)
+        owned = _owned_candidate(repo, root, key, "replay-result-invalid")
+        if owned is None:
+            reject("replay-result-invalid", key + " is not journal-owned")
+        payload = owned[0]
+        record = _load_record(payload, key, REPLAY_RESULT_SCHEMA, "replay-result-invalid")
+        if payload != canonical_json(record).encode("utf-8"):
+            reject("replay-result-invalid", key + " is not canonical JSON")
+        if set(record) != REPLAY_RESULT_FIELDS:
+            reject("replay-result-invalid", key + " has unexpected or missing fields")
+        if any(record.get(field) != value for field, value in (
+                ("event_id", event["id"]),
+                ("claim_id", claim_id),
+                ("source_revision", manifest["head"]),
+                ("material_digests", material_digests),
+                ("comparison_domain", "behavioral-predicate"))):
+            reject("replay-result-invalid", key + " differs from the bound manifest")
+        digest = _stage_results_digest(record["stages"])
+        if stage_digest is not None and digest != stage_digest:
+            reject("replay-result-invalid", "per-claim stage records differ")
+        stage_digest = digest
+        expected_outcome, expected_reason = _replay_summary(
+            record["run_state"], record["reason"], record["stages"],
+        )
+        if record["outcome"] != expected_outcome or record["reason"] != expected_reason:
+            reject("replay-result-invalid", key + " outcome does not match its stages")
+        verifier = record["verifier"]
+        if (not isinstance(verifier, dict) or not isinstance(verifier.get("native_profile"), str)
+                or not verifier["native_profile"] or not isinstance(verifier.get("engine"), dict)):
+            reject("replay-result-invalid", key + " has no verifier provenance")
+        try:
+            _stamp(record["observed_at"])
+        except (KeyError, Blocked):
+            reject("replay-result-invalid", key + " has no canonical observation time")
+        bound.append((key, owned[1]))
+    if stage_digest is None or authority.get("stage_results_sha256") != stage_digest:
+        reject("replay-result-invalid", event["id"] + " authority differs from owned stage bytes")
+    return stage_digest, bound
 
 
 def _read_body_source(repo, root, body_source):
@@ -1622,6 +1953,13 @@ async def complete(repo, progress_path, event_id, body_source, observer):
         metadata, body, _ = _verify_result(repo, root, event)
         if source_body is not None and source_body != body:
             reject("review-event-conflict", event_id + " is complete with different reviewer bytes")
+        checked = _manifest_checked(repo, progress_path, root, event)
+        authority = _verified_authority(repo, root, event, body)
+        if event.get("approval_state") == "consumed":
+            # The fresh path seals an approval binding only when one exists; reuse
+            # rechecks that chain and nothing the fresh path did not require.
+            _authority_class_checks(repo, progress_path, root, event, checked, authority)
+        _verified_replay_results(repo, root, event, authority)
         return _complete_fields(event, event["result_sha256"], metadata), True
     if event.get("state") != "started":
         reject("event-not-started", event_id)
@@ -1657,9 +1995,16 @@ async def complete(repo, progress_path, event_id, body_source, observer):
         wrapper, metadata = _wrapper(event, body)
         result_sha256 = _publish_payload(repo, progress_path, root, wrapper, result_source, result_key, "review-event-conflict")
     run = await observer.run_observation(handle)
-    if (not isinstance(run, dict) or not isinstance(run.get("engine_invocation"), str) or not run["engine_invocation"]
-            or not isinstance(run.get("stage_results_sha256"), str) or not re.fullmatch(r"[0-9a-f]{64}", run["stage_results_sha256"])):
+    if (not isinstance(run, dict) or run.get("state") not in ("observed", "blocked")
+            or not isinstance(run.get("engine_invocation"), str)
+            or (run["state"] == "observed" and not run["engine_invocation"])
+            or not isinstance(run.get("stage_results_sha256"), str)
+            or not re.fullmatch(r"[0-9a-f]{64}", run["stage_results_sha256"])
+            or not isinstance(run.get("observations"), dict)):
         reject("run-observation-missing", "the worker's replay run was not observed")
+    stage_digest = _publish_replay_results(
+        repo, progress_path, root, event, run, metadata,
+    )
     binding = {
         "event_id": event_id,
         "reviewed_head": event["reviewed_head"],
@@ -1670,7 +2015,7 @@ async def complete(repo, progress_path, event_id, body_source, observer):
         "native_session_ref": receipt.get("native_session_ref"),
         "dispatch_receipt_sha256": event["dispatch_receipt_sha256"],
         "returned_body_sha256": sha256_bytes(body),
-        "stage_results_sha256": run["stage_results_sha256"],
+        "stage_results_sha256": stage_digest,
     }
     binding.update(_approval_binding(event))
     authority_key = "reviews/authority/" + slug + ".json"
@@ -1774,7 +2119,10 @@ def verify_re_review(repo, progress_path, event_id, legacy_adoption):
             or source.get("subject") != event.get("subject") or _ordinal_of(source) + 1 != _ordinal_of(event)):
         reject("re-review-source-mismatch", source_id + " is not the sequential source of " + event_id)
     metadata, body, _ = _verify_result(repo, root, event)
-    _verified_authority(repo, root, event, body)
+    checked = _manifest_checked(repo, progress_path, root, event)
+    authority = _verified_authority(repo, root, event, body)
+    _authority_class_checks(repo, progress_path, root, event, checked, authority)
+    _verified_replay_results(repo, root, event, authority)
     key = None
     if legacy_adoption is not None:
         parts = legacy_adoption.split("/")
@@ -1912,23 +2260,16 @@ def _acceptance_checks(repo, progress_path, event_id, restored, head=None):
         reject("finding-actionable", row["fingerprint"] + " is " + row["severity"] + " and not fixed")
     checked = _manifest_checked(repo, progress_path, root, event)
     authority = _verified_authority(repo, root, event, body)
-    human = checked["required_reviewer_class"] == "human"
-    if authority.get("required_reviewer_class") != checked["required_reviewer_class"]:
-        reject("authority-invalid", "the authority record binds another reviewer class")
-    if human:
-        if event.get("approval_state") != "consumed" or authority.get("approval_sha256") is None:
-            reject("approval-required", event_id + " needs a consumed USER approval bound by its authority")
-        if authority.get("approval_sha256") != event.get("approval_sha256"):
-            reject("approval-required", event_id + " authority binds another approval")
-        _owned_artifact(repo, root, event.get("approval_path"), event.get("approval_sha256"), "approval-required")
+    approval_bound = _authority_class_checks(repo, progress_path, root, event, checked, authority)
+    _stage_digest, replay_bound = _verified_replay_results(repo, root, event, authority)
     bound = [
         (_scope_key(root, event["result_path"]), event["result_sha256"]),
         (event["manifest_path"], event["manifest_sha256"]),
         (event["dispatch_receipt_path"], event["dispatch_receipt_sha256"]),
         (event["authority_path"], event["authority_sha256"]),
     ]
-    if human:
-        bound.append((event["approval_path"], event["approval_sha256"]))
+    bound.extend(approval_bound)
+    bound.extend(replay_bound)
     for key, digest in bound:
         try:
             copy = guard(repo, root + "/" + restored + "/members/" + key, root)

@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import fcntl
 import hashlib
+import ipaddress
 import json
 import os
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
+from urllib.parse import urlsplit
 import re
 import selectors
 import shutil
@@ -30,7 +32,10 @@ STDOUT_CAP = 1024 * 1024
 STDERR_CAP = 256 * 1024
 MATERIAL_MAX_BYTES = 16 * 1024 * 1024
 PROFILE_SECTION = "compound-loop-replay"
-PROFILE_KEYS = ("podmanimage", "dockercontext", "dockerimage")
+PROFILE_KEYS = (
+    "podmanimage", "podmanexecutable", "podmansha256", "podmanversion", "podmanhostidentity", "podmanmachineidentity",
+    "dockercontext", "dockerendpoint", "dockerimage", "dockerexecutable", "dockersha256", "dockerdaemonid",
+)
 SCRATCH_MARKER = "REPLAY-SCRATCH-WRITTEN"
 ENGINE_CONNECTION_VARS = (
     "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH",
@@ -95,6 +100,64 @@ checks['credential_canary_absent'] = 'REPLAY_SECRET_SENTINEL' not in os.environ
 checks['environment_allowlist'] = set(os.environ) <= {'PATH', 'PYTHONDONTWRITEBYTECODE', 'LC_CTYPE'}
 checks['input_restored'] = pathlib.Path('/inputs/input.txt').read_text() == 'preserved input'
 checks['input_mount_readonly'] = bool(os.statvfs('/inputs').f_flag & os.ST_RDONLY)
+allowed_mount_types = {
+    '/': {'overlay', 'rootfs'},
+    '/inputs': None,
+    '/scratch': {'tmpfs'},
+    '/proc': {'proc'},
+    '/proc/bus': {'proc'}, '/proc/fs': {'proc'}, '/proc/irq': {'proc'},
+    '/proc/sys': {'proc'}, '/proc/sysrq-trigger': {'proc'},
+    '/proc/acpi': {'tmpfs'}, '/proc/scsi': {'tmpfs'},
+    '/proc/interrupts': {'tmpfs', 'devtmpfs'}, '/proc/kcore': {'tmpfs', 'devtmpfs'},
+    '/proc/keys': {'tmpfs', 'devtmpfs'}, '/proc/latency_stats': {'tmpfs', 'devtmpfs'},
+    '/proc/timer_list': {'tmpfs', 'devtmpfs'},
+    '/sys': {'sysfs'}, '/sys/fs/cgroup': {'cgroup', 'cgroup2'},
+    '/sys/firmware': {'tmpfs'}, '/sys/fs/selinux': {'tmpfs'},
+    '/dev': {'tmpfs', 'devtmpfs'}, '/dev/pts': {'devpts'},
+    '/dev/mqueue': {'mqueue'}, '/dev/shm': {'tmpfs', 'shm'},
+    '/etc/hosts': {'ext4', 'tmpfs'}, '/etc/hostname': {'ext4', 'tmpfs'},
+    '/etc/resolv.conf': {'ext4', 'tmpfs'}, '/run/.containerenv': {'tmpfs'},
+    '/run/secrets': {'tmpfs'},
+}
+mounts = []
+mount_counts = {}
+mount_allowlist = True
+run_secrets_empty = True
+for line in pathlib.Path('/proc/self/mountinfo').read_text().splitlines():
+    fields = line.split()
+    try:
+        separator = fields.index('-')
+        mountpoint = fields[4].replace('\\040', ' ').replace('\\011', '\\t').replace('\\012', '\\n').replace('\\134', '\\\\')
+        filesystem = fields[separator + 1]
+        options = set(fields[5].split(','))
+    except (ValueError, IndexError):
+        mount_allowlist = False
+        continue
+    mounts.append({'mountpoint': mountpoint, 'filesystem': filesystem, 'read_only': 'ro' in options})
+    mount_counts[mountpoint] = mount_counts.get(mountpoint, 0) + 1
+    allowed = allowed_mount_types.get(mountpoint)
+    if mountpoint not in allowed_mount_types or (allowed is not None and filesystem not in allowed):
+        mount_allowlist = False
+    if mountpoint == '/' and 'ro' not in options:
+        mount_allowlist = False
+    if mountpoint == '/inputs' and 'ro' not in options:
+        mount_allowlist = False
+    if mountpoint == '/scratch' and 'rw' not in options:
+        mount_allowlist = False
+    if mountpoint == '/run/secrets':
+        try:
+            run_secrets_empty = filesystem == 'tmpfs' and not any(pathlib.Path('/run/secrets').iterdir())
+        except OSError:
+            run_secrets_empty = False
+        if not run_secrets_empty:
+            mount_allowlist = False
+checks['run_secrets_empty'] = run_secrets_empty
+required_mounts = ('/', '/inputs', '/scratch', '/proc', '/sys', '/dev', '/dev/pts',
+                   '/sys/fs/cgroup', '/dev/shm', '/dev/mqueue')
+checks['mount_allowlist'] = (mount_allowlist
+                             and all(mount_counts.get(path) == 1 for path in required_mounts)
+                             and all(count == 1 for count in mount_counts.values()))
+mounts.sort(key=lambda item: (item['mountpoint'], item['filesystem'], item['read_only']))
 denied('input_write_denied', lambda: pathlib.Path('/inputs/new.txt').write_text('forbidden'))
 checks['no_host_block_devices'] = not any(stat.S_ISBLK(p.lstat().st_mode) for p in pathlib.Path('/dev').rglob('*'))
 checks['no_dangerous_host_devices'] = not any(pathlib.Path(p).exists() for p in ('/dev/mem', '/dev/kmsg', '/dev/kvm', '/dev/dri'))
@@ -105,7 +168,7 @@ result = libc.mount(b'none', b'/scratch', b'tmpfs', 0, None)
 checks['mount_denied'] = result == -1 and ctypes.get_errno() == errno.EPERM
 pathlib.Path('/scratch/output').write_text('allowed')
 checks['scratch_writable'] = pathlib.Path('/scratch/output').read_text() == 'allowed'
-print(json.dumps({'checks': checks}, sort_keys=True))
+print(json.dumps({'checks': checks, 'mounts': mounts}, sort_keys=True))
 '''
 
 
@@ -189,26 +252,238 @@ def _capture(argv, what, timeout=60.0):
     return result.stdout.strip()
 
 
-def resolve_engine(profile, engine):
-    """Resolve an absolute engine executable and inspect its configured image."""
-    if engine == "podman":
-        executable = shutil.which("podman")
-        context = None
-        image = profile.get("podmanimage")
-    elif engine == "docker":
-        executable = shutil.which("docker")
-        context = profile.get("dockercontext")
-        image = profile.get("dockerimage")
-        if not context:
-            block("engine-profile-invalid", "dockercontext is required for docker")
-    else:
-        block("engine-unavailable", "unknown engine " + str(engine))
-    if executable is None:
+def _required_pin(profile, key):
+    value = profile.get(key, "")
+    if not value:
+        block("engine-profile-invalid", key + " is required")
+    return value
+
+
+def _file_sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _engine_path_matches(found, pinned):
+    """Require PATH to resolve to the pinned file, and recheck it after hashing."""
+    return os.path.realpath(found) == pinned and os.path.realpath(pinned) == pinned
+
+
+
+def _resolve_executable(profile, engine):
+    executable = _required_pin(profile, engine + "executable")
+    expected_digest = _required_pin(profile, engine + "sha256")
+    if not Path(executable).is_absolute() or os.path.realpath(executable) != executable:
+        block("engine-profile-invalid", engine + "executable must be an absolute realpath")
+    found = shutil.which(engine)
+    if found is None:
         block("engine-unavailable", engine + " is not installed")
-    executable = str(Path(executable).resolve())
+    if not _engine_path_matches(found, executable):
+        block("engine-identity-mismatch", engine + " resolved executable differs from the pinned path")
+    if not Path(executable).is_file():
+        block("engine-profile-invalid", engine + "executable is not a regular file")
+    try:
+        actual_digest = _file_sha256(executable)
+    except OSError as exc:
+        block("engine-unavailable", executable + " cannot be read: " + str(exc))
+    if not re.fullmatch(r"[0-9a-f]{64}", expected_digest):
+        block("engine-profile-invalid", engine + "sha256 must be a full digest")
+    if actual_digest != expected_digest:
+        block("engine-identity-mismatch", engine + " executable digest differs from the pinned digest")
+    if not _engine_path_matches(found, executable):
+        block("engine-identity-mismatch", engine + " executable path changed during verification")
+    return executable
+
+
+def _podman_host_identity(host):
+    distribution = host.get("distribution")
+    remote_socket = host.get("remoteSocket")
+    if not isinstance(distribution, dict) or not isinstance(remote_socket, dict):
+        block("engine-unavailable", "podman info has no host identity")
+    fields = (
+        host.get("hostname"), host.get("os"), host.get("arch"), host.get("kernel"),
+        distribution.get("distribution"), distribution.get("version"), remote_socket.get("path"),
+    )
+    if not all(isinstance(value, str) and value for value in fields):
+        block("engine-unavailable", "podman info host identity is incomplete")
+    return "|".join(fields)
+
+
+def _is_loopback_host(host):
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _podman_default_connection(prefix):
+    output = _capture(prefix + ["system", "connection", "list", "--format", "json"],
+                      "podman default connection")
+    try:
+        connections = json.loads(output)
+        defaults = [item for item in connections if isinstance(item, dict) and item.get("Default") is True]
+    except (ValueError, TypeError):
+        block("engine-unavailable", "podman connections are not inspectable")
+    if len(defaults) != 1:
+        block("engine-unavailable", "podman has no unique default connection")
+    connection = defaults[0]
+    name = connection.get("Name")
+    uri = connection.get("URI")
+    if not isinstance(name, str) or not name or not isinstance(uri, str) or not uri:
+        block("engine-unavailable", "podman default connection has no name or URI")
+    try:
+        parsed = urlsplit(uri)
+        host = parsed.hostname
+        port = parsed.port
+    except ValueError:
+        block("engine-unavailable", "podman default connection URI is invalid")
+    socket_path = None
+    if parsed.scheme == "unix":
+        if parsed.netloc or not os.path.isabs(parsed.path):
+            block("engine-endpoint-not-local", "podman unix socket must be an absolute local path")
+        socket_path = parsed.path
+    elif not host or not _is_loopback_host(host):
+        block("engine-endpoint-not-local", "podman default connection is not loopback or a local unix socket")
+    return {"name": name, "uri": uri, "socket_path": socket_path, "port": port,
+            "is_machine": connection.get("IsMachine") is True}
+
+
+def _observed_podman_machine(prefix, connection):
+    if not connection["is_machine"]:
+        block("engine-identity-mismatch", "podman default connection is not a pinned machine")
+    output = _capture(prefix + ["machine", "inspect"], "podman machine identity")
+    try:
+        machines = json.loads(output)
+    except (ValueError, TypeError):
+        block("engine-unavailable", "podman machine identity is not inspectable")
+    if not isinstance(machines, list):
+        block("engine-unavailable", "podman machine identity is not a list")
+    if connection["socket_path"] is not None:
+        matches = [
+            machine for machine in machines
+            if isinstance(machine, dict)
+            and isinstance(machine.get("ConnectionInfo"), dict)
+            and isinstance(machine["ConnectionInfo"].get("PodmanSocket"), dict)
+            and machine["ConnectionInfo"]["PodmanSocket"].get("Path") == connection["socket_path"]
+        ]
+    else:
+        matches = [
+            machine for machine in machines
+            if isinstance(machine, dict)
+            and isinstance(machine.get("SSHConfig"), dict)
+            and machine["SSHConfig"].get("Port") == connection["port"]
+        ]
+    if len(matches) != 1:
+        block("engine-unavailable", "podman default connection does not identify one machine")
+    machine = matches[0]
+    name = machine.get("Name")
+    created = machine.get("Created")
+    if not isinstance(name, str) or not name or not isinstance(created, str) or not created:
+        block("engine-unavailable", "podman machine has no name or creation time")
+    return name + "|" + created
+
+
+def _podman_machine_identity(profile, prefix, connection):
+    expected = _required_pin(profile, "podmanmachineidentity")
+    identity = _observed_podman_machine(prefix, connection)
+    if identity != expected:
+        block("engine-identity-mismatch", "podman machine differs from the pinned identity")
+    return identity
+
+
+def _observed_docker_endpoint(prefix, context):
+    output = _capture(prefix + ["context", "inspect", context], "docker context inspect")
+    try:
+        endpoint = json.loads(output)[0]["Endpoints"]["docker"]["Host"]
+    except (ValueError, KeyError, IndexError, TypeError):
+        block("engine-unavailable", "docker context endpoint is not inspectable")
+    if not isinstance(endpoint, str) or not endpoint.startswith("unix://") \
+            or not os.path.isabs(endpoint[len("unix://"):]):
+        block("engine-endpoint-not-local", "docker context endpoint is not a local unix socket")
+    return endpoint
+
+
+def _observed_podman_info(prefix):
+    try:
+        info = json.loads(_capture(prefix + ["info", "--format", "json"], "podman info"))
+        host = info["host"]
+        version = info["version"]["Version"]
+    except (ValueError, KeyError, TypeError):
+        block("engine-unavailable", "podman info has no daemon identity or version")
+    return _podman_host_identity(host), version
+
+
+def observed_profile(docker_context):
+    """Read this host's engine identities as compound-loop-replay profile values.
+
+    An operator records these values once with `git config --local`; every later
+    replay compares the host against them. Image IDs are not observed here.
+    """
+    values = {"dockercontext": docker_context}
+    for engine in ("podman", "docker"):
+        found = shutil.which(engine)
+        if found is None:
+            block("engine-unavailable", engine + " is not installed")
+        executable = os.path.realpath(found)
+        values[engine + "executable"] = executable
+        values[engine + "sha256"] = _file_sha256(executable)
+    podman = engine_prefix(values["podmanexecutable"], "podman")
+    connection = _podman_default_connection(podman)
+    values["podmanmachineidentity"] = _observed_podman_machine(podman, connection)
+    values["podmanhostidentity"], values["podmanversion"] = _observed_podman_info(podman)
+    docker = engine_prefix(values["dockerexecutable"], "docker", docker_context)
+    values["dockerendpoint"] = _observed_docker_endpoint(docker, docker_context)
+    values["dockerdaemonid"] = _capture(docker + ["info", "--format", "{{.ID}}"], "docker daemon identity")
+    return values
+
+
+def _docker_endpoint(prefix, context, profile):
+    expected = _required_pin(profile, "dockerendpoint")
+    if not expected.startswith("unix://") or not os.path.isabs(expected[len("unix://"):]):
+        block("engine-endpoint-not-local", "pinned docker endpoint must be an absolute unix socket")
+    endpoint = _observed_docker_endpoint(prefix, context)
+    if endpoint != expected:
+        block("engine-identity-mismatch", "docker context endpoint differs from the pinned endpoint")
+    return endpoint
+
+
+def _verify_daemon(profile, prefix, engine):
+    if engine == "docker":
+        expected = _required_pin(profile, "dockerdaemonid")
+        identity = _capture(prefix + ["info", "--format", "{{.ID}}"], "docker daemon identity")
+        if not identity or identity != expected:
+            block("engine-identity-mismatch", "docker daemon ID differs from the pinned ID")
+        return {"id": identity}
+    expected_identity = _required_pin(profile, "podmanhostidentity")
+    expected_version = _required_pin(profile, "podmanversion")
+    connection = _podman_default_connection(prefix)
+    machine_identity = _podman_machine_identity(profile, prefix, connection)
+    identity, version = _observed_podman_info(prefix)
+    if identity != expected_identity or version != expected_version:
+        block("engine-identity-mismatch", "podman host identity or version differs from the pinned profile")
+    return {"host": identity, "version": version, "machine": machine_identity,
+            "connection": connection["uri"]}
+
+
+def resolve_engine(profile, engine):
+    """Resolve an identity-pinned engine and inspect its configured image."""
+    if engine not in ("podman", "docker"):
+        block("engine-unavailable", "unknown engine " + str(engine))
+    executable = _resolve_executable(profile, engine)
+    image = profile.get(engine + "image")
+    context = None
+    if engine == "docker":
+        context = _required_pin(profile, "dockercontext")
     if not image or not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
         block("engine-profile-invalid", "image ID for " + engine + " must be a full sha256 digest")
     prefix = engine_prefix(executable, engine, context)
+    endpoint = _docker_endpoint(prefix, context, profile) if engine == "docker" else None
+    daemon_identity = _verify_daemon(profile, prefix, engine)
     version_output = _capture(prefix + ["version"], engine + " version")
     image_output = _capture(prefix + ["image", "inspect", image], engine + " image inspect")
     try:
@@ -219,7 +494,8 @@ def resolve_engine(profile, engine):
     if not layers:
         block("engine-unavailable", engine + " image has no filesystem layers")
     return {"engine": engine, "executable": executable, "version": version_output,
-            "context": context, "image_id": image, "layers": layers, "prefix": prefix}
+            "context": context, "endpoint": endpoint, "daemon_identity": daemon_identity,
+            "image_id": image, "layers": layers, "prefix": prefix}
 
 
 def resolve_engines(profile):
@@ -235,6 +511,7 @@ def _provenance(resolved):
         return {}
     return {"engine": resolved["engine"], "executable": resolved["executable"],
             "version": resolved["version"], "context": resolved["context"],
+            "endpoint": resolved["endpoint"], "daemon_identity": dict(resolved["daemon_identity"]),
             "image_id": resolved["image_id"], "layers": list(resolved["layers"])}
 
 
@@ -242,6 +519,7 @@ def _strict_args(resolved):
     values = list(COMMON_STRICT)
     if resolved["engine"] == "podman":
         values.append("--read-only-tmpfs=false")
+        values.append("--tmpfs=/run/secrets:rw,nosuid,nodev,noexec,size=1m,mode=755")
     return values
 
 
@@ -765,13 +1043,22 @@ def _probe_engine(resolved, owned, volume, results_dir, label, deadline):
     try:
         payload = json.loads((results_dir / ("probe-" + label + ".stdout")).read_text(encoding="utf-8"))
         checks = payload["checks"]
+        mounts = payload["mounts"]
     except (OSError, UnicodeError, ValueError, KeyError, TypeError):
         block("engine-capability-failed", resolved["engine"] + " probe emitted no valid checks")
-    if not isinstance(checks, dict) or not checks or not all(isinstance(value, bool) for value in checks.values()):
+    if (not isinstance(checks, dict) or not checks
+            or not all(isinstance(value, bool) for value in checks.values())
+            or not isinstance(mounts, list)
+            or not all(isinstance(item, dict) and set(item) == {"mountpoint", "filesystem", "read_only"}
+                       and isinstance(item["mountpoint"], str) and isinstance(item["filesystem"], str)
+                       and isinstance(item["read_only"], bool) for item in mounts)):
         block("engine-capability-failed", resolved["engine"] + " probe check shape is invalid")
+    if checks.get("mount_allowlist") is not True or checks.get("run_secrets_empty") is not True:
+        block("engine-mount-isolation-failed", resolved["engine"] + " has an unapproved mount")
     if not all(checks.values()):
         block("engine-capability-failed", resolved["engine"] + " failed " + ", ".join(sorted(k for k, v in checks.items() if not v)))
-    return record, checks
+    return record, checks, mounts
+
 
 
 def _run_setup(engines, selected, owned_by_engine, staging, results_dir, deadline):
@@ -795,13 +1082,15 @@ def _run_setup(engines, selected, owned_by_engine, staging, results_dir, deadlin
         operations.append(probe_seed)
         volumes[engine] = probe_volume
     checks = {}
+    mounts = {}
     probes = {}
     for engine in ("podman", "docker"):
-        probe, engine_checks = _probe_engine(engines[engine], owned_by_engine[engine],
-                                             volumes[engine], results_dir, engine, deadline)
+        probe, engine_checks, engine_mounts = _probe_engine(engines[engine], owned_by_engine[engine],
+                                                            volumes[engine], results_dir, engine, deadline)
         operations.append(probe)
         probes[engine] = probe
         checks[engine] = engine_checks
+        mounts[engine] = engine_mounts
     source_names = [name for name in ("seed-" + selected, "seed-" + ("docker" if selected == "podman" else "podman"),
                                       "probe-podman", "probe-docker") if (results_dir / (name + ".stdout")).exists()]
     stdout_digest, stderr_digest, aggregate_truncated = _combine_files(results_dir, "setup", source_names)
@@ -811,7 +1100,7 @@ def _run_setup(engines, selected, owned_by_engine, staging, results_dir, deadlin
                   "duration_ms": sum(item["duration_ms"] for item in operations),
                   "truncated": aggregate_truncated or any(item["truncated"] for item in operations),
                   "timed_out": any(item["timed_out"] for item in operations),
-                  "checks": checks, "operations": operations})
+                  "checks": checks, "mounts": mounts, "operations": operations})
     if setup["truncated"]:
         block("output-limit-exceeded", "setup exceeded its output cap")
     return setup, volumes

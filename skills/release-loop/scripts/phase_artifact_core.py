@@ -40,7 +40,8 @@ def reject(kind: str, detail: str) -> None:
 
 def repo_relative(value: str) -> PurePosixPath:
     path = PurePosixPath(value)
-    if path.is_absolute() or not path.parts or ".." in path.parts:
+    unsafe = value.startswith('"') or any(ord(char) <= 0x1F or ord(char) == 0x7F for char in value)
+    if unsafe or path.is_absolute() or not path.parts or ".." in path.parts:
         reject("path boundary", value)
     return path
 

@@ -77,6 +77,48 @@ def canonical_bytes(value):
 def sha256_bytes(payload):
     return hashlib.sha256(payload).hexdigest()
 
+HOST_PATH = re.compile(r"(?<![A-Za-z0-9._-])/(?:[^/\s,:=]+/)*[^/\s,:=]*")
+
+
+def _strip_host_path(value):
+    if value.startswith("/"):
+        name = os.path.basename(value.rstrip("/"))
+        return "<host-path>/" + name if name else "<host-path>"
+
+    def replace(match):
+        name = os.path.basename(match.group(0).rstrip("/"))
+        return "<host-path>/" + name if name else "<host-path>"
+
+    return HOST_PATH.sub(replace, value)
+
+
+def _sanitize_stage_value(value):
+    if isinstance(value, dict):
+        return {
+            key: [_strip_host_path(item) if isinstance(item, str) else item for item in item_value]
+            if key == "argv" and isinstance(item_value, list)
+            else _sanitize_stage_value(item_value)
+            for key, item_value in value.items()
+        }
+    if isinstance(value, list):
+        return [_sanitize_stage_value(item) for item in value]
+    return value
+
+
+def sanitize_stage_records(observations):
+    """Copy stage observations and remove host paths from every argv value."""
+    if not isinstance(observations, dict):
+        raise ValueError("stage observations must be a mapping")
+    return _sanitize_stage_value(observations)
+
+
+REQUEST_BINDING_FIELDS = (
+    "event_id", "reviewed_head", "manifest_path", "manifest_sha256",
+    "source_inventory_sha256", "requirements", "human_requirements", "gate_id", "nonce",
+)
+
+
+
 
 class _Worker(object):
     __slots__ = ("handle", "binding", "session_ref", "armed", "started", "run", "body", "revoked", "receipt_sha256")
@@ -211,14 +253,27 @@ class ObserverSession(object):
         if not isinstance(result, dict) or result.get("state") not in ("observed", "blocked") or "accepted" in result:
             worker.run = {"state": "invalid"}
             refuse("run-observation-invalid", "the runner returned no candidate observation")
-        stages = result.get("observations")
+        try:
+            stages = sanitize_stage_records(result.get("observations"))
+            stage_digest = sha256_bytes(canonical_bytes(stages))
+        except (TypeError, ValueError):
+            worker.run = {"state": "invalid"}
+            refuse("run-observation-invalid", "the runner returned invalid stage records")
+        provenance = result.get("provenance") if isinstance(result.get("provenance"), dict) else {}
+        observed_at = self._clock().strftime("%Y-%m-%dT%H:%M:%SZ")
+        observed = dict(result, observations=stages)
         worker.run = {
             "state": result["state"],
-            "engine_invocation": (result.get("provenance") or {}).get("executable") or "",
-            "stage_results_sha256": sha256_bytes(canonical_bytes(stages)),
-            "result": result,
+            "engine_invocation": provenance.get("executable") or "",
+            "stage_results_sha256": stage_digest,
+            "observations": stages,
+            "diagnostic": result.get("diagnostic"),
+            "provenance": provenance,
+            "verifier": {"native_profile": self._transport.profile(), "engine": provenance},
+            "observed_at": observed_at,
+            "result": observed,
         }
-        return result
+        return observed
 
     async def wait_worker(self, worker_handle):
         """Return the worker's actual bytes, or None while it is still pending."""
@@ -239,9 +294,20 @@ class ObserverSession(object):
     @staticmethod
     def _public_run(worker):
         run = worker.run
-        if run is None or run.get("state") != "observed" or not run.get("engine_invocation"):
+        if run is None or run.get("state") not in ("observed", "blocked"):
             return None
-        return {"engine_invocation": run["engine_invocation"], "stage_results_sha256": run["stage_results_sha256"]}
+        if not isinstance(run.get("stage_results_sha256"), str) or not run.get("observations"):
+            return None
+        return {
+            "engine_invocation": run["engine_invocation"],
+            "state": run["state"],
+            "stage_results_sha256": run["stage_results_sha256"],
+            "observations": run["observations"],
+            "diagnostic": run["diagnostic"],
+            "provenance": run["provenance"],
+            "verifier": run["verifier"],
+            "observed_at": run["observed_at"],
+        }
 
     async def returned_body(self, worker_handle):
         worker = self._workers.get(worker_handle)
@@ -277,10 +343,18 @@ class ObserverSession(object):
         request = binding["approval_request_sha256"]
         if request is not None:
             answer = self._answers.get(request)
-            if answer is None or answer["answer_state"] != "observed":
-                refuse("authority-unobserved", "no observed USER answer for the bound approval request")
+            if answer is None or answer["answer_state"] != "observed" or answer["answer"] != "approve":
+                refuse("authority-unobserved", "no observed USER approval for the bound request")
             if answer["review_sha256"] != binding["returned_body_sha256"]:
                 refuse("authority-unobserved", "the USER approved a different review than the one sealed")
+            if (answer.get("approval_receipt_sha256") is None
+                    or binding["approval_receipt_sha256"] != answer["approval_receipt_sha256"]):
+                refuse("authority-unobserved", "the bound receipt differs from the observed reservation")
+            if (answer.get("approval_sha256") is None
+                    or binding["approval_sha256"] != answer["approval_sha256"]):
+                refuse("authority-unobserved", "the bound approval differs from the observed consumption")
+        elif binding["approval_receipt_sha256"] is not None or binding["approval_sha256"] is not None:
+            refuse("authority-unobserved", "approval digests have no observed request")
         record = dict(binding)
         record.update({
             "schema": AUTHORITY_SCHEMA,
@@ -314,6 +388,9 @@ class ObserverSession(object):
                 refuse("answer-duplicate", "the request already has an observed answer")
             self._answers[request_sha256] = {
                 "request_sha256": request_sha256,
+                "request_bindings": {key: request.get(key) for key in REQUEST_BINDING_FIELDS},
+                "approval_receipt_sha256": None,
+                "approval_sha256": None,
                 "answer_state": "observed",
                 "answer": answer.get("answer"),
                 "observation_ref": answer.get("observation_ref"),
@@ -329,6 +406,55 @@ class ObserverSession(object):
 
     async def observed_answer(self, request_sha256):
         return None if self._closed else self._answers.get(request_sha256)
+
+    async def record_approval_reservation(self, request_sha256, receipt_sha256, receipt):
+        self._live()
+        answer = self._answers.get(request_sha256)
+        if answer is None or answer["answer"] != "approve":
+            refuse("authority-unobserved", "the reservation has no observed approve answer")
+        expected = {
+            "event_id": answer["request_bindings"]["event_id"],
+            "request_sha256": request_sha256,
+            "nonce": answer["request_bindings"]["nonce"],
+            "answer": "approve",
+            "observation_ref": answer["observation_ref"],
+            "session_ref": answer["session_ref"],
+            "observed_at": answer["observed_at"],
+        }
+        if (not isinstance(receipt, dict) or any(receipt.get(key) != value for key, value in expected.items())
+                or not isinstance(receipt_sha256, str)
+                or sha256_bytes(canonical_bytes(receipt)) != receipt_sha256):
+            refuse("authority-unobserved", "the reserved receipt differs from the observed answer")
+        prior = answer.get("approval_receipt_sha256")
+        if prior is not None and prior != receipt_sha256:
+            refuse("authority-unobserved", "the request was reserved with another receipt")
+        answer["approval_receipt_sha256"] = receipt_sha256
+
+    async def record_approval_consumption(self, request_sha256, approval_sha256, approval):
+        self._live()
+        answer = self._answers.get(request_sha256)
+        if (answer is None or answer["answer"] != "approve"
+                or answer.get("approval_receipt_sha256") is None):
+            refuse("authority-unobserved", "the approval has no observed reservation")
+        expected = {key: answer["request_bindings"][key] for key in (
+            "event_id", "gate_id", "manifest_sha256", "source_inventory_sha256",
+            "requirements", "human_requirements",
+        )}
+        expected.update({
+            "request_sha256": request_sha256,
+            "receipt_sha256": answer["approval_receipt_sha256"],
+            "answer": "approve",
+            "observation_ref": answer["observation_ref"],
+            "session_ref": answer["session_ref"],
+        })
+        if (not isinstance(approval, dict) or any(approval.get(key) != value for key, value in expected.items())
+                or not isinstance(approval_sha256, str)
+                or sha256_bytes(canonical_bytes(approval)) != approval_sha256):
+            refuse("authority-unobserved", "the consumed approval differs from the observed reservation")
+        prior = answer.get("approval_sha256")
+        if prior is not None and prior != approval_sha256:
+            refuse("authority-unobserved", "the request was consumed with another approval")
+        answer["approval_sha256"] = approval_sha256
 
     async def current_session(self):
         self._live()

@@ -340,6 +340,58 @@ class AC6ApprovalBinding(Issue37Fixture, unittest.TestCase):
         self.assertEqual(manifest["head"], row["reviewed_head"])
         self.assertEqual(manifest["baseline"], ef.contract.ledger(self.fx.repo, PROGRESS)[1]["range_base"])
 
+    def test_replay_stage_digest_is_recomputed_from_owned_records(self):
+        event_id = self.accepted_human_event()
+        row = self.fx.event(event_id)
+        manifest = json.loads((self.fx.repo / SCOPE / row["manifest_path"]).read_bytes())
+        for claim_id in manifest["requirements"]:
+            key = "evidence/replay/" + event_id.replace(":", "-") + "/" + claim_id + ".json"
+            path = self.fx.repo / SCOPE / key
+            record = json.loads(path.read_bytes())
+            record["stages"]["predicate"]["duration_ms"] = 2
+            payload = ef.contract.canonical_json(record).encode("utf-8")
+            path.write_bytes(payload)
+            self.rewrite_owned(key, payload)
+        code, envelope = self.fx.run(
+            "complete", "--event", event_id, "--body-source",
+            ".tmp/body-" + event_id.replace(":", "-") + ".md", observer=self.observer,
+        )
+        self.assertEqual((code, envelope.get("diagnostic")), (1, "replay-result-invalid"), envelope)
+
+    def test_ledger_cannot_substitute_the_request_for_a_consumed_approval(self):
+        observer = ef.FixtureObserver()
+        code, envelope = self.fx.allocate()
+        self.assertEqual(code, 0, envelope)
+        event_id = envelope["event_id"]
+        collected = self.fx.collect(event_id)
+        self.assertEqual(self.fx.bind(event_id, collected["manifest_path"])[0], 0)
+        self.assertEqual(self.fx.dispatch(event_id, observer)[0], 0)
+        code, issued = self.fx.run(
+            "issue-approval", "--event", event_id, "--manifest",
+            self.fx.event(event_id)["manifest_path"],
+        )
+        self.assertEqual(code, 0, issued)
+        row = self.fx.event(event_id)
+        forged = ef.events._update_row(
+            self.fx.ledger_bytes().decode("utf-8"), event_id,
+            {"approval_state": "consumed", "approval_path": row["approval_request_path"],
+             "approval_sha256": row["approval_request_sha256"]},
+        )
+        self.fx.write(PROGRESS, forged)
+        body = ef.review_body()
+        source = self.fx.write(SCOPE + "/.tmp/forged-body.md", body.decode("utf-8"))
+        observer.return_body(observer.last_handle(), body)
+        observer.record_run(observer.last_handle())
+        code, completed = self.fx.run(
+            "complete", "--event", event_id, "--body-source",
+            source.relative_to(self.fx.repo / SCOPE).as_posix(), observer=observer,
+        )
+        self.assertEqual(code, 0, completed)
+        self.fi.custody_chain(event_id, observer)
+        self.assert_decision(event_id, "blocked", "approval-required")
+
+
+
     def test_changed_reviewer_binding_blocks(self):
         event_id = self.accepted_human_event()
         self.rewrite_approval(event_id, lambda record: record.update(session_ref="different-reviewer-session"))

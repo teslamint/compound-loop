@@ -32,7 +32,7 @@ Refused = observer_module.ObserverRefused
 VERSION = "0.157.0"
 SERVERS = ["blender", "cua_repl", "approval-ish"]
 REVIEW = b'{"schema":"review-body/v1","outcome":"actionable","finding_inventory":[]}\n\nThe predicate ignores the source.\n'
-STAGES = {"setup": {"exit": 0}, "execution": {"exit": 0}, "predicate": {"exit": 0}, "cleanup": {"exit": 0}}
+STAGES = ef.FIXTURE_STAGES
 RUN_RESULT = {"state": "observed", "observations": STAGES, "provenance": {"executable": "/usr/bin/podman"}}
 
 FAKE_CODEX = r'''#!{python}

@@ -41,9 +41,6 @@ import event_fixture as ef  # noqa: E402
 
 LIVE_BASE = Path.home() / ".cache" / "compound-loop-live"
 FORM_DIRECTORY = Path.home() / ".cache" / "compound-loop-native" / "form"
-REPLAY = {"podmanimage": "sha256:8630ab77c5adf06e1f914483db4dd70e3fa59118160daab9b0ee75e685344221",
-          "dockercontext": "colima-compound-loop-replay",
-          "dockerimage": "sha256:d9c066a2a8594c709062de5210aea67dc81a3c008ce44b5daa28bbec53ad0a77"}
 RECIPE = "#!/bin/sh\nset -eu\nprintf 'recipe-ran\\n'\n"
 SCENARIOS = {
     "chain": {"human": True, "materials": (
@@ -81,8 +78,7 @@ def build(harness, scenario, executable):
         tempfile.tempdir = None
     custody.fx._dir._finalizer.detach()  # the repository is the live evidence; keep it
     fx, repo = custody.fx, custody.repo
-    for key, value in REPLAY.items():
-        ef.git(repo, "config", "--local", "compound-loop-replay." + key, value)
+    ef.configure_replay_profile(repo)
     for key, value in native_profile(harness, executable).items():
         ef.git(repo, "config", "--local", "compound-loop-native." + key, value)
     if harness in ("claude", "codex"):

@@ -20,14 +20,24 @@ import event_fixture as ef  # noqa: E402
 
 runner = ef.load("evidence_runner", "evidence_runner.py")
 
-PODMAN_IMAGE = "sha256:8630ab77c5adf06e1f914483db4dd70e3fa59118160daab9b0ee75e685344221"
-DOCKER_CONTEXT = "colima-compound-loop-replay"
-DOCKER_IMAGE = "sha256:d9c066a2a8594c709062de5210aea67dc81a3c008ce44b5daa28bbec53ad0a77"
+HOST = ef.host_replay_profile()
+PODMAN_IMAGE = HOST["podmanimage"]
+PODMAN_EXECUTABLE = HOST["podmanexecutable"]
+PODMAN_VERSION = HOST["podmanversion"]
+PODMAN_HOST_IDENTITY = HOST["podmanhostidentity"]
+PODMAN_MACHINE_IDENTITY = HOST["podmanmachineidentity"]
+PODMAN_CONNECTION_URI = runner._podman_default_connection(runner.engine_prefix(PODMAN_EXECUTABLE, "podman"))["uri"]
+DOCKER_CONTEXT = HOST["dockercontext"]
+DOCKER_ENDPOINT = HOST["dockerendpoint"]
+DOCKER_IMAGE = HOST["dockerimage"]
+DOCKER_EXECUTABLE = HOST["dockerexecutable"]
+DOCKER_DAEMON_ID = HOST["dockerdaemonid"]
 ENGINES = ("podman", "docker")
 RESULT_KEYS = {"state", "generation", "observations", "provenance", "exit", "stdout_ref", "stderr_ref"}
-
 RECIPE = "#!/bin/sh\nset -eu\nprintf 'recipe-ran\\n'\n"
 PREDICATE = "#!/bin/sh\nset -eu\nif [ \"$(cat /inputs/control-0)\" = yes ]; then\n  printf 'predicate=yes\\n'\n  exit 0\nfi\nprintf 'predicate=no\\n'\nexit 7\n"
+DOCKER_PROFILE = tuple(sorted(HOST.items()))
+
 
 
 def engine_command(engine, *args):
@@ -64,8 +74,7 @@ class ReplayFixture(object):
         self.event_id = self._new_manifest(control, recipe, predicate)
 
     def configure_profile(self):
-        for key, value in (("podmanimage", PODMAN_IMAGE), ("dockercontext", DOCKER_CONTEXT),
-                           ("dockerimage", DOCKER_IMAGE)):
+        for key, value in DOCKER_PROFILE:
             ef.git(self.repo, "config", "--local", "compound-loop-replay." + key, value)
 
     def _new_manifest(self, control, recipe, predicate):
@@ -139,6 +148,15 @@ class EngineBoundaryTests(unittest.TestCase):
                 checks = first["observations"]["setup"]["checks"]
                 self.assertEqual(set(checks), set(ENGINES))
                 self.assertTrue(all(all(engine_checks.values()) for engine_checks in checks.values()))
+                if engine == "podman":
+                    self.assertEqual(first["provenance"]["daemon_identity"],
+                                     {"host": PODMAN_HOST_IDENTITY, "version": PODMAN_VERSION,
+                                      "machine": PODMAN_MACHINE_IDENTITY,
+                                      "connection": PODMAN_CONNECTION_URI})
+                    self.assertIsNone(first["provenance"]["endpoint"])
+                else:
+                    self.assertEqual(first["provenance"]["daemon_identity"], {"id": DOCKER_DAEMON_ID})
+                    self.assertEqual(first["provenance"]["endpoint"], DOCKER_ENDPOINT)
                 self.assertEqual(first["provenance"]["layers"], second["provenance"]["layers"])
                 changed_fixture = ReplayFixture(control="no")
                 try:
@@ -167,6 +185,153 @@ class EngineBoundaryTests(unittest.TestCase):
             self.assert_no_run_resources(fixture)
         finally:
             fixture.close()
+
+    def test_fake_docker_earlier_on_path_is_blocked_before_recipe(self):
+        fixture = ReplayFixture()
+        try:
+            with tempfile.TemporaryDirectory() as bin_dir:
+                fake = Path(bin_dir) / "docker"
+                fake.write_text("#!/bin/sh\nexec \"" + DOCKER_EXECUTABLE + "\" \"$@\"\n", encoding="utf-8")
+                fake.chmod(0o755)
+                previous_path = os.environ.get("PATH")
+                os.environ["PATH"] = bin_dir + os.pathsep + (previous_path or "")
+                try:
+                    result = self.replay(fixture, "docker")
+                finally:
+                    if previous_path is None:
+                        os.environ.pop("PATH", None)
+                    else:
+                        os.environ["PATH"] = previous_path
+            self.assertEqual((result["state"], result.get("diagnostic")),
+                             ("blocked", "engine-identity-mismatch"), result)
+            self.assertIsNone(result["observations"]["execution"]["exit"])
+            self.assert_no_acceptance(result)
+        finally:
+            fixture.close()
+
+    def test_wrong_docker_context_endpoint_is_blocked_before_recipe(self):
+        fixture = ReplayFixture()
+        try:
+            original_capture = runner._capture
+
+            def remote_context(argv, what, timeout=60.0):
+                if argv[-3:-1] == ["context", "inspect"]:
+                    return json.dumps([{"Endpoints": {"docker": {"Host": "tcp://127.0.0.1:2375"}}}])
+                return original_capture(argv, what, timeout)
+
+            runner._capture = remote_context
+            try:
+                result = self.replay(fixture, "docker")
+            finally:
+                runner._capture = original_capture
+            self.assertEqual((result["state"], result.get("diagnostic")),
+                             ("blocked", "engine-endpoint-not-local"), result)
+            self.assertIsNone(result["observations"]["execution"]["exit"])
+            self.assert_no_acceptance(result)
+        finally:
+            fixture.close()
+
+    def test_nonlocal_podman_connection_blocks_before_recipe(self):
+        fixture = ReplayFixture()
+        original_capture = runner._capture
+        try:
+            def remote_connection(argv, what, timeout=60.0):
+                if argv[:3] == [PODMAN_EXECUTABLE, "system", "connection"]:
+                    return json.dumps([{
+                        "Name": "remote", "URI": "ssh://root@192.0.2.1:2222/run/podman/podman.sock",
+                        "Identity": "/unused", "IsMachine": True, "Default": True, "ReadWrite": True,
+                    }])
+                return original_capture(argv, what, timeout)
+
+            runner._capture = remote_connection
+            result = self.replay(fixture, "podman")
+            self.assertEqual((result["state"], result.get("diagnostic")),
+                             ("blocked", "engine-endpoint-not-local"), result)
+            self.assertIsNone(result["observations"]["execution"]["exit"])
+            self.assert_no_acceptance(result)
+        finally:
+            runner._capture = original_capture
+            fixture.close()
+
+    def test_wrong_podman_machine_identity_blocks_before_recipe(self):
+        fixture = ReplayFixture()
+        try:
+            ef.git(fixture.repo, "config", "--local", "compound-loop-replay.podmanmachineidentity",
+                   "wrong-machine|2026-01-01T00:00:00Z")
+            result = self.replay(fixture, "podman")
+            self.assertEqual((result["state"], result.get("diagnostic")),
+                             ("blocked", "engine-identity-mismatch"), result)
+            self.assertIsNone(result["observations"]["execution"]["exit"])
+            self.assert_no_acceptance(result)
+        finally:
+            fixture.close()
+
+    def test_wrong_docker_daemon_id_is_blocked_before_recipe(self):
+        fixture = ReplayFixture()
+        try:
+            ef.git(fixture.repo, "config", "--local", "compound-loop-replay.dockerdaemonid",
+                   "wrong-daemon-id")
+            result = self.replay(fixture, "docker")
+            self.assertEqual((result["state"], result.get("diagnostic")),
+                             ("blocked", "engine-identity-mismatch"), result)
+            self.assertIsNone(result["observations"]["execution"]["exit"])
+            self.assert_no_acceptance(result)
+        finally:
+            fixture.close()
+
+    def test_real_engine_mount_tables_are_reported_and_allowlisted(self):
+        fixture = ReplayFixture()
+        try:
+            result = self.replay(fixture, "podman")
+            self.assertEqual(result["state"], "observed", result)
+            setup = result["observations"]["setup"]
+            self.assertIn("mounts", setup)
+            self.assertEqual(set(setup["mounts"]), set(ENGINES))
+            allowed = {
+                "/", "/inputs", "/scratch", "/proc", "/proc/bus", "/proc/fs", "/proc/irq",
+                "/proc/sys", "/proc/sysrq-trigger", "/proc/acpi", "/proc/interrupts",
+                "/proc/kcore", "/proc/keys", "/proc/latency_stats", "/proc/scsi",
+                "/proc/timer_list", "/sys", "/sys/fs/cgroup", "/sys/firmware",
+                "/sys/fs/selinux", "/dev", "/dev/pts", "/dev/mqueue", "/dev/shm",
+                "/etc/hosts", "/etc/hostname", "/etc/resolv.conf", "/run/.containerenv",
+                "/run/secrets",
+            }
+            for engine in ENGINES:
+                checks = setup["checks"][engine]
+                mounts = setup["mounts"][engine]
+                self.assertTrue(checks["mount_allowlist"], (engine, mounts))
+                self.assertTrue(checks["run_secrets_empty"], engine)
+                if engine == "podman":
+                    secrets = [item for item in mounts if item["mountpoint"] == "/run/secrets"]
+                    self.assertEqual([(item["filesystem"], item["read_only"]) for item in secrets],
+                                     [("tmpfs", False)])
+                self.assertTrue(all(isinstance(item, dict) for item in mounts), (engine, mounts))
+                self.assertTrue({item["mountpoint"] for item in mounts} <= allowed, (engine, mounts))
+                self.assertTrue(any(item["mountpoint"] == "/inputs" and item["read_only"] for item in mounts),
+                                (engine, mounts))
+                self.assertTrue(any(item["mountpoint"] == "/scratch" and item["filesystem"] == "tmpfs"
+                                    for item in mounts), (engine, mounts))
+        finally:
+            fixture.close()
+
+    def test_unapproved_host_mount_blocks_probe_before_recipe(self):
+        fixture = ReplayFixture()
+        original_strict_args = runner._strict_args
+        try:
+            with tempfile.TemporaryDirectory(dir=str(Path.home() / ".cache" / "compound-loop-custody-tests")) as source:
+                runner._strict_args = lambda resolved: original_strict_args(resolved) + (
+                    ["--mount=type=bind,source=" + source + ",target=/unexpected,readonly"]
+                    if resolved["engine"] == "podman" else []
+                )
+                result = self.replay(fixture, "podman")
+            self.assertEqual((result["state"], result.get("diagnostic")),
+                             ("blocked", "engine-mount-isolation-failed"), result)
+            self.assertIsNone(result["observations"]["execution"]["exit"])
+            self.assert_no_acceptance(result)
+        finally:
+            runner._strict_args = original_strict_args
+            fixture.close()
+
 
     def test_missing_image_blocks_without_acceptance(self):
         fixture = ReplayFixture()

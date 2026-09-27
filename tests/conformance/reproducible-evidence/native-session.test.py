@@ -24,7 +24,18 @@ observer_module = ef.load("evidence_observer", "evidence_observer.py")
 ObserverSession = observer_module.ObserverSession
 Refused = observer_module.ObserverRefused
 
-STAGES = {"setup": {"exit": 0}, "execution": {"exit": 0}, "predicate": {"exit": 0}, "cleanup": {"exit": 0}}
+def stage(exit_code=0, argv=()):
+    return {"argv": list(argv), "exit": exit_code, "duration_ms": 1,
+            "stdout_sha256": "1" * 64, "stderr_sha256": "2" * 64,
+            "truncated": False, "timed_out": False}
+
+
+STAGES = {
+    "setup": stage(),
+    "execution": stage(),
+    "predicate": stage(argv=("/private/tmp/run/replay", "test", "/Users/owner/project/src")),  # portability-ok: synthetic path
+    "cleanup": stage(),
+}
 
 
 def run(coroutine):
@@ -118,13 +129,24 @@ class SessionCase(unittest.TestCase):
         source = self.fx.write(ef.SCOPE + "/.tmp/body.md", body.decode("utf-8"))
         return source.relative_to(self.fx.repo / ef.SCOPE).as_posix()
 
-    def complete(self, handle):
-        return self.fx.run("complete", "--event", self.event_id, "--body-source", self.returned(handle), observer=self.session)
+    def complete(self, handle, outcome="clean"):
+        return self.fx.run("complete", "--event", self.event_id, "--body-source", self.returned(handle, outcome),
+                           observer=self.session)
 
     def refused(self, diagnostic, coroutine):
         with self.assertRaises(Refused) as caught:
             run(coroutine)
         self.assertEqual(caught.exception.diagnostic, diagnostic)
+    def sealed_binding(self, handle):
+        worker = self.session._workers[handle]
+        return {
+            "event_id": self.event_id, "reviewed_head": worker.binding["reviewed_head"],
+            "manifest_sha256": worker.binding["manifest_sha256"], "source_inventory_sha256": worker.binding["source_inventory_sha256"],
+            "required_reviewer_class": "independent-agent", "worker_handle": handle, "native_session_ref": worker.session_ref,
+            "dispatch_receipt_sha256": "0" * 64, "returned_body_sha256": ef.sha256(worker.body),
+            "stage_results_sha256": worker.run["stage_results_sha256"], "approval_request_sha256": None,
+            "approval_receipt_sha256": None, "approval_sha256": None,
+        }
 
 
 class OrderingTests(SessionCase):
@@ -198,6 +220,81 @@ class OrderingTests(SessionCase):
 
 
 class CompletionTests(SessionCase):
+    def test_complete_publishes_owned_replay_results_whose_stages_recompute_the_seal(self):
+        handle = self.started()
+        self.complete(handle)
+        row = self.fx.event(self.event_id)
+        manifest = ef.contract.validate_contract(self.fx.repo, ef.PROGRESS, ef.SCOPE + "/" + row["manifest_path"])
+        journal = self.fx.journal()["owned"]
+        scope = self.fx.repo / ef.SCOPE
+        records = []
+        for claim_id in manifest["requirements"]:
+            key = "evidence/replay/" + self.event_id.replace(":", "-") + "/" + claim_id + ".json"
+            self.assertTrue((scope / key).is_file(), key)
+            payload = (scope / key).read_bytes()
+            self.assertEqual(journal[key], ef.sha256(payload), key)
+            record = ef.json.loads(payload)
+            self.assertEqual(record["schema"], "replay-result/v1")
+            self.assertEqual(record["event_id"], self.event_id)
+            self.assertEqual(record["claim_id"], claim_id)
+            self.assertEqual(record["source_revision"], row["reviewed_head"])
+            self.assertEqual(record["stages"]["predicate"]["exit"], 0)
+            self.assertFalse(record["stages"]["predicate"]["truncated"])
+            self.assertFalse(record["stages"]["predicate"]["timed_out"])
+            self.assertNotIn("/Users/owner", ef.json.dumps(record["stages"]))
+            records.append(record)
+        self.assertTrue(records)
+        self.assertEqual(
+            records[0]["stages"]["predicate"]["argv"],
+            ["<host-path>/replay", "test", "<host-path>/src"],
+        )
+        authority = ef.json.loads((scope / row["authority_path"]).read_bytes())
+        self.assertEqual(
+            authority["stage_results_sha256"],
+            ef.sha256(observer_module.canonical_bytes(records[0]["stages"])),
+        )
+
+    def test_a_blocked_replay_can_seal_only_a_nonclean_review(self):
+        self.session._runner = lambda challenge: dict(
+            observed_run(challenge), state="blocked", diagnostic="environment-unsupported",
+            provenance={},
+        )
+        handle = self.started()
+        code, envelope = self.complete(handle, "blocked")
+        self.assertEqual(code, 0, envelope)
+        self.assertEqual(self.fx.event(self.event_id)["outcome"], "blocked")
+        self.assertEqual(envelope["result"]["outcome"], "blocked")
+
+    def test_a_blocked_replay_cannot_seal_a_clean_review(self):
+        self.session._runner = lambda challenge: dict(
+            observed_run(challenge), state="blocked", diagnostic="environment-unsupported",
+            provenance={},
+        )
+        handle = self.started()
+        code, envelope = self.complete(handle)
+        self.assertEqual((code, envelope.get("diagnostic")), (1, "replay-outcome-mismatch"), envelope)
+        self.assertEqual(self.fx.event(self.event_id)["state"], "started")
+
+    def test_an_unnamed_runner_failure_still_seals_a_blocked_review(self):
+        self.session._runner = lambda challenge: dict(
+            observed_run(challenge), state="blocked", diagnostic="[Errno 28] No space left on device",
+            provenance={},
+        )
+        handle = self.started()
+        code, envelope = self.complete(handle, "blocked")
+        self.assertEqual(code, 0, envelope)
+        self.assertEqual(self.fx.event(self.event_id)["state"], "complete")
+
+    def test_a_failed_predicate_cannot_seal_a_clean_review(self):
+        failed = dict(STAGES, predicate=stage(exit_code=1))
+        self.session._runner = lambda challenge: dict(
+            observed_run(challenge), observations=failed, exit=1,
+        )
+        handle = self.started()
+        code, envelope = self.complete(handle)
+        self.assertEqual((code, envelope.get("diagnostic")), (1, "replay-predicate-failed"), envelope)
+        self.assertEqual(self.fx.event(self.event_id)["state"], "started")
+
     def test_complete_seals_what_the_session_observed(self):
         handle = self.started()
         code, envelope = self.complete(handle)
@@ -206,7 +303,10 @@ class CompletionTests(SessionCase):
         authority = ef.json.loads((self.fx.repo / ef.SCOPE / row["authority_path"]).read_bytes())
         self.assertEqual(authority["native_profile"], "protocol-fixture-profile")
         self.assertEqual(authority["worker_handle"], handle)
-        self.assertEqual(authority["stage_results_sha256"], ef.sha256(observer_module.canonical_bytes(STAGES)))
+        self.assertEqual(
+            authority["stage_results_sha256"],
+            ef.sha256(observer_module.canonical_bytes(observer_module.sanitize_stage_records(STAGES))),
+        )
 
     def test_complete_without_replay_is_blocked(self):
         handle = self.started()
@@ -224,16 +324,6 @@ class CompletionTests(SessionCase):
         binding["returned_body_sha256"] = "f" * 64
         self.refused("authority-unobserved", self.session.seal_authority(binding))
 
-    def sealed_binding(self, handle):
-        worker = self.session._workers[handle]
-        return {
-            "event_id": self.event_id, "reviewed_head": worker.binding["reviewed_head"],
-            "manifest_sha256": worker.binding["manifest_sha256"], "source_inventory_sha256": worker.binding["source_inventory_sha256"],
-            "required_reviewer_class": "independent-agent", "worker_handle": handle, "native_session_ref": worker.session_ref,
-            "dispatch_receipt_sha256": "0" * 64, "returned_body_sha256": ef.sha256(worker.body),
-            "stage_results_sha256": worker.run["stage_results_sha256"], "approval_request_sha256": None,
-            "approval_receipt_sha256": None, "approval_sha256": None,
-        }
 
     def test_a_revoked_worker_cannot_be_sealed(self):
         handle = self.started()
@@ -272,6 +362,7 @@ class CompletionTests(SessionCase):
         self.assertEqual(caught.exception.diagnostic, "observer-unavailable")
 
 
+
 class ApprovalTests(SessionCase):
     human = True
 
@@ -288,6 +379,40 @@ class ApprovalTests(SessionCase):
         for operation in ("reserve-answer", "consume-answer"):
             code, envelope = self.fx.run(operation, "--event", self.event_id, observer=self.session)
             self.assertEqual(code, 0, envelope)
+
+    def test_seal_refuses_a_rejected_answer_even_when_request_and_digests_are_supplied(self):
+        handle = self.started()
+        self.returned(handle)
+        code, issued = self.fx.run(
+            "issue-approval", "--event", self.event_id,
+            "--manifest", self.fx.event(self.event_id)["manifest_path"],
+        )
+        self.assertEqual(code, 0, issued)
+        self.transport.answers.append(dict(self.OBSERVED, answer="reject"))
+        code, presented = self.fx.run("present-approval", "--event", self.event_id, observer=self.session)
+        self.assertEqual(code, 0, presented)
+        binding = self.sealed_binding(handle)
+        binding.update(
+            approval_request_sha256=issued["result"]["request_sha256"],
+            approval_receipt_sha256="a" * 64,
+            approval_sha256="b" * 64,
+        )
+        self.refused("authority-unobserved", self.session.seal_authority(binding))
+
+    def test_seal_rechecks_the_observed_reservation_and_consumption_digests(self):
+        handle = self.started()
+        self.returned(handle)
+        self.approve(dict(self.OBSERVED))
+        self.consume()
+        row = self.fx.event(self.event_id)
+        binding = self.sealed_binding(handle)
+        binding.update(
+            approval_request_sha256=row["approval_request_sha256"],
+            approval_receipt_sha256=row["approval_receipt_sha256"],
+            approval_sha256=row["approval_sha256"],
+        )
+        binding["approval_receipt_sha256"] = "f" * 64
+        self.refused("authority-unobserved", self.session.seal_authority(binding))
 
     def test_an_observed_answer_is_consumed_once_and_sealed(self):
         handle = self.started()

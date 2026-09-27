@@ -37,6 +37,8 @@ events = load("review_event_integrity", "review-event-integrity.py")
 initializer = load("phase_artifact_integrity", "phase-artifact-integrity.py")
 contract = events.evidence_contract if hasattr(events, "evidence_contract") else load("evidence_contract", "evidence_contract.py")
 
+evidence_observer = load("evidence_observer", "evidence_observer.py")
+
 EVENTS_CLI = SCRIPTS / "review-event-integrity.py"
 INIT_CLI = SCRIPTS / "phase-artifact-integrity.py"
 FEATURE = "fx"
@@ -70,6 +72,47 @@ def git(repo, *args):
 
 def sha256(payload: bytes) -> str:
     return hashlib.sha256(payload).hexdigest()
+
+
+def _fixture_stage():
+    empty = hashlib.sha256(b"").hexdigest()
+    return {
+        "argv": ["/tmp/fixture/replay"],
+        "exit": 0,
+        "duration_ms": 1,
+        "stdout_sha256": empty,
+        "stderr_sha256": empty,
+        "truncated": False,
+        "timed_out": False,
+    }
+
+
+FIXTURE_STAGES = {name: _fixture_stage() for name in ("setup", "execution", "predicate", "cleanup")}
+# The fake host path gives sanitize_stage_records something to strip.
+FIXTURE_STAGES["predicate"] = dict(FIXTURE_STAGES["predicate"], argv=["/Users/fixture/project/predicate"])  # portability-ok: synthetic path
+FIXTURE_STAGE_SHA = evidence_observer.sha256_bytes(
+    evidence_observer.canonical_bytes(evidence_observer.sanitize_stage_records(FIXTURE_STAGES))
+)
+
+DOCKER_CONTEXT = "colima-compound-loop-replay"
+REPLAY_IMAGES = {
+    "podmanimage": "sha256:8630ab77c5adf06e1f914483db4dd70e3fa59118160daab9b0ee75e685344221",
+    "dockerimage": "sha256:d9c066a2a8594c709062de5210aea67dc81a3c008ce44b5daa28bbec53ad0a77",
+}
+_HOST_REPLAY_PROFILE = []
+
+
+def host_replay_profile():
+    """This host's compound-loop-replay profile: observed engine pins plus the fixture images."""
+    if not _HOST_REPLAY_PROFILE:
+        observed = load("evidence_runner", "evidence_runner.py").observed_profile(DOCKER_CONTEXT)
+        _HOST_REPLAY_PROFILE.append(dict(observed, **REPLAY_IMAGES))
+    return dict(_HOST_REPLAY_PROFILE[0])
+
+
+def configure_replay_profile(repo):
+    for key, value in sorted(host_replay_profile().items()):
+        git(repo, "config", "--local", "compound-loop-replay." + key, value)
 
 
 class Cancelled(BaseException):
@@ -169,10 +212,25 @@ class FixtureObserver:
             self.bodies = {}
         self.bodies[worker_handle] = body
 
-    def record_run(self, worker_handle, stage_results_sha256="ab" * 32):
+    def record_run(self, worker_handle, stage_results_sha256=None, *, observations=None, state="observed",
+                   diagnostic=None, provenance=None, observed_at="2099-01-01T00:00:00Z"):
         if self.runs is None:
             self.runs = {}
-        self.runs[worker_handle] = {"engine_invocation": "fixture-engine", "stage_results_sha256": stage_results_sha256}
+        stages = evidence_observer.sanitize_stage_records(FIXTURE_STAGES if observations is None else observations)
+        digest = evidence_observer.sha256_bytes(evidence_observer.canonical_bytes(stages))
+        if stage_results_sha256 is not None and stage_results_sha256 != digest:
+            raise AssertionError("stage digest does not match the sanitized observations")
+        provenance = dict(provenance or {"engine": "fixture-engine"})
+        self.runs[worker_handle] = {
+            "state": state,
+            "engine_invocation": provenance.get("executable") or "fixture-engine",
+            "stage_results_sha256": digest,
+            "observations": stages,
+            "diagnostic": diagnostic,
+            "provenance": provenance,
+            "verifier": {"native_profile": "fixture-profile", "engine": provenance},
+            "observed_at": observed_at,
+        }
 
     def last_handle(self):
         return "worker-" + str(self._next)
@@ -325,7 +383,12 @@ class EventFixture:
         row = self.event(event_id)
         scope = self.repo / SCOPE
         paths = [row["result_path"][len(SCOPE) + 1:] if row["result_path"].startswith(SCOPE + "/") else row["result_path"]]
-        paths += [row[key] for key in ("manifest_path", "dispatch_receipt_path", "authority_path", "approval_path") if row.get(key)]
+        paths += [row[key] for key in (
+            "manifest_path", "dispatch_receipt_path", "approval_request_path",
+            "approval_receipt_path", "authority_path", "approval_path",
+        ) if row.get(key)]
+        replay_prefix = "evidence/replay/" + event_id.replace(":", "-") + "/"
+        paths.extend(sorted(key for key in self.journal()["owned"] if key.startswith(replay_prefix)))
         for relative in paths:
             target = scope / dest / "members" / relative
             target.parent.mkdir(parents=True, exist_ok=True)

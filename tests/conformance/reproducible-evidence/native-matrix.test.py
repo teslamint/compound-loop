@@ -41,7 +41,7 @@ FAULT_OUTCOMES = ("forced-failure", "rerun", "compensation", "abort")
 # plan's T19 fault; compensation and abort interrupt after a real delivery.
 FAULTS = {"compensation": "after-native-task-submit", "abort": "user-abort-while-running"}
 VERSION = "2.1.278"
-STAGES = {"setup": {"exit": 0}, "execution": {"exit": 0}, "predicate": {"exit": 0}, "cleanup": {"exit": 0}}
+STAGES = ef.FIXTURE_STAGES
 Refused = observer_module.ObserverRefused
 
 

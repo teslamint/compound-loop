@@ -43,7 +43,7 @@ AUTHORITY_KEYS = (
     "approval_request_sha256", "approval_receipt_sha256", "approval_sha256",
 )
 
-STAGE_SHA = "ab" * 32
+STAGE_SHA = ef.FIXTURE_STAGE_SHA
 
 TAIL = b"Reviewer notes.\n---\nlooks like a delimiter but is not one\n"
 
@@ -1344,6 +1344,34 @@ class AuthorityRegression(AuthorityCase):
                                      "--legacy-adoption", "reviews/adoptions/two.json")
         self.assert_blocked(code, envelope, "legacy-adoption-invalid")
         self.assertIn("already binds another adoption", envelope["detail"], envelope)
+
+class HumanReReviewAuthority(AuthorityCase):
+    """A human-class re-review cannot write terminal dispositions without approval."""
+
+    human = True
+
+    def test_verify_re_review_requires_consumed_human_approval(self):
+        source = self.fx.completed_event(
+            ef.FixtureObserver(), outcome="actionable", inventory=[ef.finding("fp-p0", "P0")],
+        )
+        re_review = self.fx.completed_event(
+            ef.FixtureObserver(), outcome="clean", re_review_of=source,
+        )
+        before = self.fx.ledger_bytes()
+        code, envelope = self.fx.run("verify-re-review", "--event", re_review)
+        self.assert_blocked(code, envelope, "approval-required")
+        self.assertEqual(self.fx.ledger_bytes(), before)
+        self.assertNotIn("fixed", [row.get("status") for row in self.dispositions()])
+
+    def test_retrying_complete_reuses_an_unapproved_actionable_human_event(self):
+        observer = ef.FixtureObserver()
+        source = self.fx.completed_event(
+            observer, outcome="actionable", inventory=[ef.finding("fp-p0", "P0")],
+        )
+        code, envelope = self.fx.run("complete", "--event", source, observer=observer)
+        self.assertEqual(code, 0, envelope)
+        self.assertTrue(envelope["reused"], envelope)
+
 
 
 if __name__ == "__main__":

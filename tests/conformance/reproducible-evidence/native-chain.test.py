@@ -33,7 +33,7 @@ REAL_REPLAY_RUNNER = observer_module._replay_runner
 from native_fixture import FAKE_CLAUDE, configure_form_directory  # noqa: E402
 
 VERSION = "2.1.278"
-STAGES = {"setup": {"exit": 0}, "execution": {"exit": 0}, "predicate": {"exit": 0}, "cleanup": {"exit": 0}}
+STAGES = ef.FIXTURE_STAGES
 APPROVE = {"action": "accept", "content": {"approval": "approve"}}
 
 
@@ -178,17 +178,13 @@ class RealReplayChainTests(ChainBase):
     RECIPE = "#!/bin/sh\nset -eu\nprintf 'recipe-ran\\n'\n"
     PREDICATE = ("#!/bin/sh\nset -eu\nif [ \"$(cat /inputs/control-0)\" = yes ]; then\n  printf 'predicate=yes\\n'\n"
                  "  exit 0\nfi\nprintf 'predicate=no\\n'\nexit 7\n")
-    REPLAY = (("podmanimage", "sha256:8630ab77c5adf06e1f914483db4dd70e3fa59118160daab9b0ee75e685344221"),
-              ("dockercontext", "colima-compound-loop-replay"),
-              ("dockerimage", "sha256:d9c066a2a8594c709062de5210aea67dc81a3c008ce44b5daa28bbec53ad0a77"))
 
     def setUp(self):
         super().setUp()
         observer_module._replay_runner = REAL_REPLAY_RUNNER
 
     def bind_event(self):
-        for key, value in self.REPLAY:
-            ef.git(self.repo, "config", "--local", "compound-loop-replay." + key, value)
+        ef.configure_replay_profile(self.repo)
         code, allocation = self.fx.allocate("standalone", ef.FEATURE, None)
         self.assertEqual(code, 0, allocation)
         event_id = allocation["event_id"]

@@ -27,7 +27,7 @@ observer_module = ef.load("evidence_observer_omp", "evidence_observer.py")
 sys.modules["review_event_integrity"] = ef.events
 Refused = observer_module.ObserverRefused
 REVIEW = b'{"schema":"review-body/v1","outcome":"actionable","finding_inventory":[]}\n\nThe predicate ignores the source.\n'
-STAGES = {"setup": {"exit": 0}, "execution": {"exit": 0}, "predicate": {"exit": 0}, "cleanup": {"exit": 0}}
+STAGES = ef.FIXTURE_STAGES
 
 
 def run(coroutine):

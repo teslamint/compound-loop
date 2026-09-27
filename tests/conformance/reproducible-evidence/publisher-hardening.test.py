@@ -68,6 +68,26 @@ class PublisherHardening(unittest.TestCase):
         other = ef.ROOT / "skills" / "release-loop" / "scripts" / "phase_artifact_core.py"
         self.assertEqual((ef.SCRIPTS / "phase_artifact_core.py").read_bytes(), other.read_bytes())
 
+    def test_artifact_keys_reject_git_index_control_characters_and_quotes(self):
+        for codepoint in (*range(32), 127):
+            value = "reports/a" + chr(codepoint) + "b"
+            with self.subTest(codepoint=codepoint):
+                with self.assertRaises(core.ArtifactBlocked):
+                    core.canonical_artifact_key(value, "target")
+                with self.assertRaises(core.ArtifactBlocked):
+                    core.repo_relative(value)
+        with self.assertRaises(core.ArtifactBlocked):
+            core.canonical_artifact_key('"reports/a.txt', "target")
+
+    def test_publication_rejects_lf_and_tab_target_keys(self):
+        source = self.stage()
+        before = self.journal()
+        for separator in ("\n", "\t"):
+            with self.subTest(separator=repr(separator)):
+                with self.assertRaises(core.ArtifactBlocked):
+                    self.publish(source, "reports/a" + separator + "b.txt")
+                self.assertEqual(self.journal(), before)
+
     def test_directory_swapped_for_symlink_mid_publish_cannot_redirect_the_final(self):
         (self.scope / "reports").mkdir(parents=True)
         source = self.stage()

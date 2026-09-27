@@ -33,9 +33,6 @@ if str(HERE) not in sys.path:
 import custody_fixture as cf  # noqa: E402
 import event_fixture as ef  # noqa: E402
 
-PODMAN_IMAGE = "sha256:8630ab77c5adf06e1f914483db4dd70e3fa59118160daab9b0ee75e685344221"
-DOCKER_CONTEXT = "colima-compound-loop-replay"
-DOCKER_IMAGE = "sha256:d9c066a2a8594c709062de5210aea67dc81a3c008ce44b5daa28bbec53ad0a77"
 REPLAY_CLI = ef.SCRIPTS / "replay-evidence.py"
 EVENTS_CLI = ef.EVENTS_CLI
 STORE_CLI = cf.STORE_CLI
@@ -49,9 +46,7 @@ class ScenarioHarness(object):
     def fixture(self, human=False):
         fixture = cf.CustodyFixture(human=human)
         self.addCleanup(fixture.close)
-        for key, value in (("podmanimage", PODMAN_IMAGE), ("dockercontext", DOCKER_CONTEXT),
-                           ("dockerimage", DOCKER_IMAGE)):
-            ef.git(fixture.repo, "config", "--local", "compound-loop-replay." + key, value)
+        ef.configure_replay_profile(fixture.repo)
         return fixture
 
     def prepare_event(self, fixture, materials, environment=None, re_review_of=None):
@@ -107,11 +102,11 @@ class ScenarioHarness(object):
             # The existing protocol fixture is used only for event plumbing in S4.
             observer.record_run(handle)
         else:
-            stages = json.dumps(replay_result["observations"], sort_keys=True, separators=(",", ":")).encode("utf-8")
-            observer.record_run(handle, hashlib.sha256(stages).hexdigest())
-            executable = (replay_result.get("provenance") or {}).get("executable")
-            if executable:
-                observer.runs[handle]["engine_invocation"] = executable
+            observer.record_run(
+                handle, observations=replay_result["observations"],
+                state=replay_result["state"], diagnostic=replay_result.get("diagnostic"),
+                provenance=replay_result.get("provenance") or {},
+            )
         source = ".tmp/scenario/body-" + event_id.replace(":", "-") + ".md"
         fixture.fx.write(ef.SCOPE + "/" + source, body.decode("utf-8"))
         code, envelope = fixture.fx.run(
@@ -196,9 +191,7 @@ class ScenarioHarness(object):
                            ("core.autocrlf", "false"), ("core.safecrlf", "false"),
                            ("commit.gpgsign", "false")):
             ef.git(clone, "config", key, value)
-        for key, value in (("podmanimage", PODMAN_IMAGE), ("dockercontext", DOCKER_CONTEXT),
-                           ("dockerimage", DOCKER_IMAGE)):
-            ef.git(clone, "config", "--local", "compound-loop-replay." + key, value)
+        ef.configure_replay_profile(clone)
         source_scope = fixture.repo / ef.SCOPE
         clone_scope = clone / ef.SCOPE
         clone_scope.mkdir(parents=True, exist_ok=True)

@@ -73,12 +73,24 @@ Setup succeeds in both runs. Only the named effect-bearing observation satisfies
 For an invariance claim, the result repeats identical declared inputs under a predeclared tolerance.
 For an artifact-equality claim, two fresh builds produce byte-identical declared primary artifacts.
 
+`complete` publishes each result at `evidence/replay/<event>/<claim_id>.json` through the owned publisher.
+The persisted fields are `schema`, `event_id`, `claim_id`, `source_revision`, `material_digests`, `comparison_domain`, `stages`, `outcome`, `reason`, `run_state`, `verifier`, and `observed_at`.
+Each `material_digests` row is `{kind, path, role, sha256}`. `verifier` is `{native_profile, engine}`, where `engine` is the bound engine provenance.
+Stage argv values have host paths removed.
+A manifest with an empty claim inventory gets one event-level result with `claim_id: "event"`.
+The runner exposes predicate execution only, so `comparison_domain` is `behavioral-predicate`.
+`complete` and `decide` recompute the sealed stage-result digest from these owned bytes; a mismatch blocks.
+A blocked run cannot seal a `clean` review (`replay-outcome-mismatch`).
+A nonzero predicate exit cannot seal a `clean` review (`replay-predicate-failed`).
+
 ### observer-authority/v1
 
 The privileged publisher writes this record while its observer is live.
 It binds the event, head, manifest and inventory digests, reviewer class, native dispatch identities, stage-result digest, and returned-body hash.
 For a human requirement it also binds the exact request, the response, the native session, the requirement and evidence digests, and the expiry.
-The producer cannot write, select, or import this record.
+The ordinary publisher and every packaged command refuse to write, select, or import this record.
+A process that writes trust state directly as the operator's account replaces trust configuration and is outside this claim.
+`docs/deviations/2026-09-27-same-account-trust-boundary.md` records this boundary.
 
 ## Acceptance rules
 
@@ -181,6 +193,9 @@ Consumers advance only on `accepted`. A missing envelope, another state, or an e
 Restoration is owned and resumable. `restore` writes a `restore-claim/v1` file beside the destination until every member is written.
 A rerun for the same generation replaces its own interrupted destination. `evidence_store.py discard-restore --destination D` removes only a claimed destination.
 Any other occupant blocks with `restore-target-occupied` or `restore-target-foreign`.
+A claim binds the destination device and inode, the owner UID, and a random nonce marker written inside the held destination.
+A claim without a matching nonce, or owned by another UID, never authorizes cleanup.
+`verify-remote` contacts the configured remote with `git ls-remote`; it needs first-hand USER consent, because Git may start credential helpers or SSH-agent prompts.
 
 Retention: acceptance never deletes, prunes, or recertifies a generation. Invalidation changes only the current decision.
 

@@ -27,6 +27,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 import stat
 import subprocess
@@ -66,6 +67,7 @@ MAX_MEMBERS = 10000
 MAX_PATH_PARTS = 32
 MAX_PATH_BYTES = 1024
 MAX_RECORD_BYTES = 16 << 20
+RESTORE_NONCE_NAME = ".restore-claim-nonce"
 RESTORE_CHUNK_BYTES = 1 << 20
 STORE_IDENTITY = {
     "GIT_AUTHOR_NAME": "compound-loop evidence store",
@@ -142,7 +144,37 @@ def _write_blob(repo, payload):
     return _text(repo, "hash-object", "-w", "--stdin", stdin=payload)
 
 
-def _commit_tree(repo, base, additions, parents, message):
+def _tree_entries(repo, treeish):
+    """Map every blob path in a Git tree to its exact entry metadata."""
+    listing = _git(repo, "ls-tree", "-r", "-l", "-z", "--full-tree", treeish).stdout
+    entries = {}
+    for raw in listing.split(b"\0"):
+        if not raw:
+            continue
+        meta, _, path = raw.partition(b"\t")
+        mode, kind, oid, size = meta.decode("ascii").split()
+        entries[path.decode("utf-8")] = (mode, kind, oid, None if size == "-" else int(size))
+    return entries
+
+
+def _assert_tree_additions(repo, base, tree, additions, expected_prefix):
+    """Reject any write-tree result other than the exact expected additions."""
+    before = {} if base is None else _tree_entries(repo, base)
+    after = _tree_entries(repo, tree)
+    expected = set(additions)
+    added = set(after) - set(before)
+    changed = {path for path in set(before) & set(after) if before[path] != after[path]}
+    removed = set(before) - set(after)
+    mismatched = {
+        path for path, oid in additions.items()
+        if path not in after or after[path][:3] != ("100644", "blob", oid)
+    }
+    if (not expected or any(not path.startswith(expected_prefix) for path in expected)
+            or added != expected or changed or removed or mismatched):
+        reject("generation-invalid", "write-tree contains paths outside the expected additions")
+
+
+def _commit_tree(repo, base, additions, parents, message, expected_prefix):
     """Write one commit whose tree is `base`'s tree plus `additions` {path: blob_oid}."""
     handle, index = tempfile.mkstemp(prefix="evidence-index-")
     os.close(handle)
@@ -153,9 +185,13 @@ def _commit_tree(repo, base, additions, parents, message):
             _git(repo, "read-tree", "--empty", env=env)
         else:
             _git(repo, "read-tree", base, env=env)
-        lines = "".join("100644 " + oid + "\t" + path + "\n" for path, oid in sorted(additions.items()))
-        _git(repo, "update-index", "--add", "--index-info", stdin=lines.encode("utf-8"), env=env)
+        records = b"".join(
+            b"100644 " + oid.encode("ascii") + b"\t" + path.encode("utf-8") + b"\0"
+            for path, oid in sorted(additions.items())
+        )
+        _git(repo, "update-index", "--add", "-z", "--index-info", stdin=records, env=env)
         tree = _text(repo, "write-tree", env=env)
+        _assert_tree_additions(repo, base, tree, additions, expected_prefix)
     finally:
         if os.path.exists(index):
             os.unlink(index)
@@ -424,7 +460,10 @@ def archive_generation(repo, progress_path, manifest_path):
     for key, member in payloads.items():
         additions["generations/" + generation + "/members/" + key] = _write_blob(repo, member)
     parents = ([tip] if tip else []) + [oid for oid in record["source_commits"] if oid != tip]
-    commit = _commit_tree(repo, tip, additions, parents, "evidence generation " + generation + "\n\nevent: " + event["id"] + "\n")
+    commit = _commit_tree(
+        repo, tip, additions, parents, "evidence generation " + generation + "\n\nevent: " + event["id"] + "\n",
+        "generations/" + generation + "/",
+    )
     _update_ref(repo, commit, tip)
     result.update({"evidence_ref_oid": commit, "reused": False})
     return result
@@ -558,7 +597,10 @@ async def anchor_generation(repo, progress_path, generation, observer):
         if other["event_id"] == anchor["event_id"]:
             reject("anchor-conflict", record["event_id"] + " is already anchored by " + other_path)
     blob = _write_blob(repo, canonical_json(anchor).encode("utf-8"))
-    commit = _commit_tree(repo, tip, {path: blob}, [tip], "custody anchor " + generation + "\n\nevent: " + record["event_id"] + "\n")
+    commit = _commit_tree(
+        repo, tip, {path: blob}, [tip], "custody anchor " + generation + "\n\nevent: " + record["event_id"] + "\n",
+        path,
+    )
     _update_ref(repo, commit, tip)
     result.update({"anchor_ref_oid": commit, "reused": False})
     return result
@@ -703,7 +745,8 @@ def _file_sha256(path):
 
 def _check_member_path(path):
     pure = PurePosixPath(path)
-    if (not path or pure.is_absolute() or pure.as_posix() != path
+    unsafe = path.startswith('"') or any(ord(char) <= 0x1F or ord(char) == 0x7F for char in path)
+    if (unsafe or pure.is_absolute() or pure.as_posix() != path
             or any(part in ("", ".", "..") for part in path.split("/"))):
         reject("generation-invalid", "member path " + repr(path))
     if len(pure.parts) > MAX_PATH_PARTS or len(path.encode("utf-8")) > MAX_PATH_BYTES:
@@ -766,34 +809,99 @@ def _claim_path(destination):
 
 
 def _read_claim(destination):
-    """The ownership claim a restore left beside `destination`, or None when absent.
-
-    A claim that is not a regular file of the exact claim shape is foreign bytes.
-    """
+    """Read a current or legacy restore claim without following a sidecar symlink."""
     path = _claim_path(destination)
     if not os.path.lexists(path):
         return None
-    info = os.lstat(path)
-    if not stat.S_ISREG(info.st_mode) or info.st_size > 4096:
+    try:
+        handle = os.open(str(path), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError:
         reject("restore-target-foreign", str(path) + " is not a restore claim")
     try:
-        claim = json.loads(path.read_bytes().decode("utf-8"))
+        info = os.fstat(handle)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 4096 or info.st_uid != os.geteuid():
+            reject("restore-target-foreign", str(path) + " is not an owned restore claim")
+        chunks = []
+        remaining = 4097
+        while remaining:
+            chunk = os.read(handle, remaining)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        payload = b"".join(chunks)
+    finally:
+        os.close(handle)
+    if len(payload) > 4096:
+        reject("restore-target-foreign", str(path) + " is not a restore claim")
+    try:
+        claim = json.loads(payload.decode("utf-8"))
     except (UnicodeError, ValueError):
         reject("restore-target-foreign", str(path) + " is not a restore claim")
-    if (not isinstance(claim, dict) or set(claim) != {"schema", "generation_sha256", "destination", "device", "inode"}
+    legacy_fields = {"schema", "generation_sha256", "destination", "device", "inode"}
+    current_fields = legacy_fields | {"owner_uid", "nonce"}
+    if (not isinstance(claim, dict) or set(claim) not in (legacy_fields, current_fields)
             or claim["schema"] != RESTORE_CLAIM_SCHEMA or claim["destination"] != str(destination)):
         reject("restore-target-foreign", str(path) + " is not this destination's restore claim")
+    try:
+        destination_info = os.lstat(destination)
+    except FileNotFoundError:
+        destination_info = None
+    except OSError:
+        reject("restore-target-foreign", str(destination) + " cannot be checked")
+    # A legacy claim has no owner_uid; with its destination gone, the sidecar's
+    # verified owner is the only remaining owner evidence.
+    owner_uid = claim.get("owner_uid", destination_info.st_uid if destination_info else info.st_uid)
+    if type(owner_uid) is not int or owner_uid != os.geteuid():
+        reject("restore-target-foreign", str(path) + " is not owned by this user")
+    if destination_info is not None and (
+            not stat.S_ISDIR(destination_info.st_mode) or destination_info.st_uid != info.st_uid
+            or destination_info.st_uid != owner_uid or destination_info.st_uid != os.geteuid()):
+        reject("restore-target-foreign", str(destination) + " and its claim have different owners")
+    claim["_sidecar_uid"] = info.st_uid
     return claim
 
 
+def _write_all(handle, payload):
+    view = memoryview(payload)
+    while view:
+        written = os.write(handle, view)
+        if written <= 0:
+            raise OSError("short write")
+        view = view[written:]
+
+
+def _nonce_marker_matches(directory, nonce):
+    if not isinstance(nonce, str) or not re.fullmatch(r"[0-9a-f]{64}", nonce):
+        return False
+    try:
+        handle = os.open(
+            RESTORE_NONCE_NAME, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0), dir_fd=directory,
+        )
+    except OSError:
+        return False
+    try:
+        info = os.fstat(handle)
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.geteuid()
+                or info.st_size != len(nonce)):
+            return False
+        return os.read(handle, len(nonce) + 1) == nonce.encode("ascii")
+    finally:
+        os.close(handle)
+
+
 def _owned_partial(destination, claim):
-    """Open `destination` only when it is the very directory the claim recorded."""
+    """Open `destination` only when its uid, inode, and nonce match the claim."""
     try:
         directory = os.open(str(destination), DIRECTORY_FLAGS)
     except OSError:
         return None
     opened = os.fstat(directory)
-    if (opened.st_dev, opened.st_ino) != (claim["device"], claim["inode"]):
+    owner_uid = claim.get("owner_uid", claim.get("_sidecar_uid"))
+    if ((opened.st_dev, opened.st_ino) != (claim["device"], claim["inode"])
+            or opened.st_uid != os.geteuid() or opened.st_uid != owner_uid
+            or opened.st_uid != claim.get("_sidecar_uid")
+            or not _nonce_marker_matches(directory, claim.get("nonce"))):
         os.close(directory)
         return None
     return directory
@@ -888,16 +996,30 @@ def restore_generation(repo, generation, destination, bundle=None):
         entries = _verify_tree_shape(scratch, tip, generation, members)
         os.mkdir(destination, 0o700)
         directory = os.open(str(destination), DIRECTORY_FLAGS)
+        opened = os.fstat(directory)
+        if opened.st_uid != os.geteuid():
+            os.close(directory)
+            reject("restore-target-foreign", str(destination) + " is not owned by this user")
         claimed = False
         try:
-            opened = os.fstat(directory)
+            nonce = secrets.token_hex(32)
+            marker_fd = os.open(
+                RESTORE_NONCE_NAME,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+                0o600,
+                dir_fd=directory,
+            )
+            try:
+                _write_all(marker_fd, nonce.encode("ascii"))
+            finally:
+                os.close(marker_fd)
             claim_fd = os.open(str(_claim_path(destination)),
                                os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
             claimed = True
             try:
-                os.write(claim_fd, canonical_json({
+                _write_all(claim_fd, canonical_json({
                     "schema": RESTORE_CLAIM_SCHEMA, "generation_sha256": generation, "destination": str(destination),
-                    "device": opened.st_dev, "inode": opened.st_ino,
+                    "device": opened.st_dev, "inode": opened.st_ino, "owner_uid": opened.st_uid, "nonce": nonce,
                 }).encode("utf-8"))
             finally:
                 os.close(claim_fd)
@@ -906,6 +1028,7 @@ def restore_generation(repo, generation, destination, bundle=None):
             for item in members:
                 oid = entries["generations/" + generation + "/members/" + item["path"]][2]
                 _write_member(directory, "members/" + item["path"], oid, item["size"], item["sha256"], scratch)
+            os.unlink(RESTORE_NONCE_NAME, dir_fd=directory)
         except BaseException:
             # Empty the directory this call created through its held descriptor, then
             # remove the path only if it is still empty. A directory substituted at the

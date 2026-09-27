@@ -95,6 +95,60 @@ def commit_into_ref(fx, path, payload):
     return commit
 
 
+def crafted_member_bundle(fx, member_path, suffix):
+    """Build a bundle whose raw Git tree contains one hostile member path."""
+    hostile = fx.custody / ("hostile-" + suffix)
+    hostile.mkdir()
+    ef.git(hostile, "init", "-q")
+
+    def run_git(*args, input_bytes=None, env=None):
+        result = subprocess.run(
+            ("git",) + args, cwd=str(hostile), input=input_bytes, env=env,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+        )
+        if result.returncode:
+            raise AssertionError(result.stderr.decode("utf-8", "replace"))
+        return result.stdout.decode("ascii").strip()
+
+    def hash_blob(payload):
+        return run_git("hash-object", "-w", "--stdin", input_bytes=payload)
+
+    def make_tree(entries):
+        payload = b"".join(
+            mode.encode("ascii") + b" " + kind.encode("ascii") + b" " + oid.encode("ascii")
+            + b"\t" + name.encode("utf-8") + b"\0"
+            for mode, kind, oid, name in entries
+        )
+        return run_git("mktree", "-z", input_bytes=payload)
+
+    member_bytes = b"hostile member\n"
+    member = {"path": member_path, "sha256": sha256_bytes(member_bytes), "size": len(member_bytes)}
+    record_payload = store.canonical_json({"schema": store.GENERATION_SCHEMA, "members": [member]}).encode("utf-8")
+    generation = sha256_bytes(record_payload)
+    tree_path = "members/" + member_path
+    if member_path.startswith("/") or "//" in member_path:
+        tree_path = "members/safe"
+    parts = tree_path.split("/")
+    members_tree = make_tree([("100644", "blob", hash_blob(member_bytes), parts[-1])])
+    for name in reversed(parts[1:-1]):
+        members_tree = make_tree([("040000", "tree", members_tree, name)])
+    generation_tree = make_tree([
+        ("100644", "blob", hash_blob(record_payload), "generation.json"),
+        ("040000", "tree", members_tree, "members"),
+    ])
+    generations_tree = make_tree([("040000", "tree", generation_tree, generation)])
+    root_tree = make_tree([("040000", "tree", generations_tree, "generations")])
+    identity = dict(
+        os.environ, GIT_AUTHOR_NAME="fixture", GIT_AUTHOR_EMAIL="fixture@example.invalid",
+        GIT_COMMITTER_NAME="fixture", GIT_COMMITTER_EMAIL="fixture@example.invalid",
+    )
+    commit = run_git("commit-tree", root_tree, "-m", "hostile member path", env=identity)
+    ef.git(hostile, "update-ref", cf.EVIDENCE_REF, commit)
+    bundle = fx.custody / ("hostile-" + suffix + ".bundle")
+    ef.git(hostile, "bundle", "create", "-q", str(bundle), cf.EVIDENCE_REF)
+    return generation, bundle
+
+
 class CustodyCase(unittest.TestCase):
     """Shared fixture lifecycle for every custody unit."""
 
@@ -249,6 +303,32 @@ class ArchiveTests(CustodyCase):
         target.write_bytes(target.read_bytes() + b"tampered\n")
         self.assert_blocked(fx.archive, ("generation-member-invalid", "material-changed"), event_id)
         self.assertIsNone(fx.ref_tip())
+
+
+    def test_archive_rejects_lf_index_info_injection_before_adding_anchor_path(self):
+        fx = self.fixture()
+        observer = ef.FixtureObserver()
+        old_generation = fx.archive(fx.completed(observer))["generation_sha256"]
+        event_id = fx.completed(observer)
+        fake_oid = store._write_blob(fx.repo, b"forged anchor\n")
+        key = (
+            "evidence/replay/" + event_id.replace(":", "-") + "/x\n100644 "
+            + fake_oid + "\tanchors/" + old_generation + ".json"
+        )
+        replay_bytes = b"forged replay output\n"
+        target = fx.repo / SCOPE / key
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(replay_bytes)
+        journal_path = fx.repo / SCOPE / ef.phase_artifact_core.JOURNAL_NAME
+        journal = json.loads(journal_path.read_text(encoding="utf-8"))
+        journal["owned"][key] = sha256_bytes(replay_bytes)
+        journal_path.write_text(json.dumps(journal), encoding="utf-8")
+        tip = fx.ref_tip()
+
+        with self.assertRaises(store.ArtifactBlocked):
+            fx.archive(event_id)
+        self.assertEqual(fx.ref_tip(), tip)
+        self.assertNotIn(anchor_path(old_generation), fx.ref_paths())
 
     def test_cli_archive_is_archived_local_and_has_no_anchor(self):
         fx = self.fixture()
@@ -454,6 +534,79 @@ class RestoreTests(CustodyCase):
         self.assertEqual(marker.read_bytes(), b"keep\n")
         self.assertEqual(sorted(p.name for p in destination.iterdir()), ["keep.txt"])
 
+    def test_discard_restore_refuses_same_inode_claim_without_nonce(self):
+        fx = self.fixture(profile=False)
+        destination = fx.custody / "nonce-missing"
+        destination.mkdir()
+        marker = destination / "keep.txt"
+        marker.write_bytes(b"keep\n")
+        info = os.stat(destination)
+        legacy_claim = {
+            "schema": store.RESTORE_CLAIM_SCHEMA,
+            "generation_sha256": "a" * 64,
+            "destination": str(destination),
+            "device": info.st_dev,
+            "inode": info.st_ino,
+        }
+        store._claim_path(destination).write_text(json.dumps(legacy_claim), encoding="utf-8")
+
+        self.assert_blocked(store.discard_restoration, "restore-target-foreign", destination)
+        self.assertEqual(marker.read_bytes(), b"keep\n")
+        self.assertEqual((os.stat(destination).st_dev, os.stat(destination).st_ino), (info.st_dev, info.st_ino))
+
+    def test_discard_restore_clears_a_legacy_claim_whose_destination_is_gone(self):
+        fx = self.fixture(profile=False)
+        destination = fx.custody / "legacy-gone"
+        legacy_claim = {
+            "schema": store.RESTORE_CLAIM_SCHEMA,
+            "generation_sha256": "a" * 64,
+            "destination": str(destination),
+            "device": 1,
+            "inode": 2,
+        }
+        store._claim_path(destination).write_text(json.dumps(legacy_claim), encoding="utf-8")
+
+        self.assertTrue(store.discard_restoration(destination)["discarded"])
+        self.assertFalse(os.path.lexists(store._claim_path(destination)))
+        self.assertFalse(os.path.lexists(destination))
+
+    def test_restore_claim_nonce_is_written_through_the_open_destination(self):
+        fx = self.fixture()
+        observer = ef.FixtureObserver()
+        generation = fx.archive(fx.completed(observer))["generation_sha256"]
+        fx.export(generation)
+        destination = fx.custody / "nonce-created"
+        observed = {}
+
+        def inspect_claim(directory, path, *rest):
+            claim = json.loads(store._claim_path(destination).read_text(encoding="utf-8"))
+            observed["nonce"] = claim.get("nonce")
+            observed["inode"] = os.fstat(directory).st_ino
+            observed["claim_inode"] = claim.get("inode")
+            observed["owner_uid"] = claim.get("owner_uid")
+            observed["claim_file_uid"] = os.stat(store._claim_path(destination)).st_uid
+            try:
+                marker_fd = os.open(
+                    ".restore-claim-nonce", os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0), dir_fd=directory
+                )
+            except OSError:
+                observed["marker"] = None
+            else:
+                try:
+                    observed["marker"] = os.read(marker_fd, 128).decode("ascii")
+                finally:
+                    os.close(marker_fd)
+            raise store.StoreBlocked("generation-invalid", "injected after claim creation")
+
+        with patch_store("_write_member", inspect_claim):
+            self.assert_blocked(fx.restore, "generation-invalid", generation, destination)
+        self.assertEqual(observed["nonce"], observed["marker"])
+        self.assertTrue(observed["nonce"])
+        self.assertEqual(observed["inode"], observed["claim_inode"])
+        self.assertEqual(observed["claim_file_uid"], os.geteuid())
+        self.assertEqual(observed["owner_uid"], os.geteuid())
+        self.assertIsNotNone(observed["inode"])
+
     def test_restore_tampered_bundle_blocked(self):
         fx = self.fixture()
         observer = ef.FixtureObserver()
@@ -477,6 +630,16 @@ class RestoreTests(CustodyCase):
         destination = (fx.custody / "missing").resolve()
         self.assert_blocked(fx.restore, "generation-invalid", "0" * 64, destination, bundle)
         self.assertFalse(destination.exists())
+
+    def test_restore_rejects_handmade_tree_member_paths_before_writing(self):
+        fx = self.fixture(profile=False)
+        for index, member_path in enumerate(("../escape", "/abs", "a//b")):
+            with self.subTest(member_path=member_path):
+                generation, bundle = crafted_member_bundle(fx, member_path, str(index))
+                destination = fx.custody / ("hostile-restore-" + str(index))
+                self.assert_blocked(fx.restore, "generation-invalid", generation, destination, bundle)
+                self.assertFalse(destination.exists())
+                self.assertFalse((fx.custody / "escape").exists())
 
     def test_export_bundle_out_is_archived_local_after_anchor(self):
         fx = self.fixture()
