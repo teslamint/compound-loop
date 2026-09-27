@@ -64,21 +64,32 @@ class FakeRunner(object):
 
 
 class FakeHandle(object):
+    """Protocol fixture for AgentHandle; public members match recordings/omp.json.
+
+    A test finishes the worker by setting `_result`. Live, a strict-schema task
+    returns {"body": "<text>"}, so `finished` wraps a body that way.
+    """
+
     def __init__(self, identifier):
         self.id = identifier
         self.status = "running"
-        self.output = None
-        self.cancelled = False
+        self._result = None
+        self._cancelled = False
 
     def done(self):
-        return self.output is not None or self.cancelled
+        return self._result is not None or self._cancelled
 
     def wait(self, timeout=None):
-        return self.output
+        return self._result
 
     def cancel(self):
-        self.cancelled = True
+        self._cancelled = True
         self.status = "cancelled"
+
+
+def finished(body):
+    """The live strict-schema task result for a review body."""
+    return {"body": body.decode("utf-8")}
 
 
 class FakeAgent(object):
@@ -243,7 +254,7 @@ class StepTests(OmpBase):
     def test_a_returned_body_completes_the_event(self):
         self.step()
         self.proxy.registered[self.tools()[1]]({})
-        self.agent.handles[0].output = ef.review_body("clean", []).decode("utf-8")
+        self.agent.handles[0]._result = finished(ef.review_body("clean", []))
         step = self.step()
         self.assertEqual((step["state"], step["decision"]["state"], step["decision"]["outcome"]), ("finished", "accepted", "clean"))
         row = self.fx.event(self.event_id)
@@ -254,7 +265,7 @@ class StepTests(OmpBase):
     def test_an_unloadable_event_at_finish_still_finishes_and_revokes(self):
         self.step()
         self.proxy.registered[self.tools()[1]]({})
-        self.agent.handles[0].output = ef.review_body("clean", []).decode("utf-8")
+        self.agent.handles[0]._result = finished(ef.review_body("clean", []))
         manifest = self.fx.repo / ef.SCOPE / self.fx.event(self.event_id)["manifest_path"]
         manifest.write_bytes(manifest.read_bytes() + b" ")
         step = self.step()
@@ -269,18 +280,10 @@ class StepTests(OmpBase):
         self.assertEqual((step["state"], step["decision"]["state"]), ("finished", "blocked"))
         self.assertEqual(self.agent.calls, [])
 
-    def test_a_structured_task_result_yields_its_body_field(self):
-        # Measured live: the OMP task agent returns {"body": "<text>"} rather than bare text.
-        self.step()
-        self.proxy.registered[self.tools()[1]]({})
-        self.agent.handles[0].output = {"body": ef.review_body("clean", []).decode("utf-8")}
-        step = self.step()
-        self.assertEqual((step["decision"]["state"], step["decision"]["outcome"]), ("accepted", "clean"))
-
     def test_a_structured_result_with_other_fields_is_not_unwrapped(self):
         self.step()
         self.proxy.registered[self.tools()[1]]({})
-        self.agent.handles[0].output = {"body": ef.review_body("clean", []).decode("utf-8"), "note": "x"}
+        self.agent.handles[0]._result = dict(finished(ef.review_body("clean", [])), note="x")
         self.assertEqual(self.step()["decision"]["diagnostic"], "review-body-invalid")
 
     def test_an_expired_native_handle_finishes_blocked_and_revokes(self):
@@ -301,8 +304,8 @@ class StepTests(OmpBase):
         self.step()
         self.proxy.registered[self.tools()[1]]({})
         handle = self.agent.handles[0]
-        handle.output = ef.review_body("clean", []).decode("utf-8")
-        body = handle.output
+        handle._result = finished(ef.review_body("clean", []))
+        body = handle._result
 
         def expired():
             raise RuntimeError("unknown agent handle child-1; result expired")
@@ -318,7 +321,7 @@ class StepTests(OmpBase):
 
     def test_a_body_without_replay_blocks_completion(self):
         self.step()
-        self.agent.handles[0].output = ef.review_body("clean", []).decode("utf-8")
+        self.agent.handles[0]._result = finished(ef.review_body("clean", []))
         step = self.step()
         self.assertEqual((step["state"], step["decision"]["diagnostic"]), ("finished", "run-observation-missing"))
         self.assertEqual(self.fx.event(self.event_id)["state"], "started")
@@ -328,7 +331,7 @@ class StepTests(OmpBase):
         self.step()
         step = self.step(cancel_reason="user abort")
         self.assertEqual(step["decision"], {"state": "blocked", "diagnostic": "cancelled", "detail": "user abort"})
-        self.assertTrue(self.agent.handles[0].cancelled)
+        self.assertTrue(self.agent.handles[0]._cancelled)
         self.assertEqual(self.proxy.registered[self.tools()[1]]({}), {"state": "blocked", "diagnostic": "replay-not-granted"})
         self.assertEqual(self.proxy.registered[self.tools()[0]](), {"state": "pending", "assignment": None})
         self.assertEqual(self.runs, [])
@@ -338,7 +341,7 @@ class StepTests(OmpBase):
         self.now = self.now + datetime.timedelta(seconds=observer_module.STEP_DEADLINE_SECONDS)
         step = self.step()
         self.assertEqual(step["decision"]["diagnostic"], "native-step-expired")
-        self.assertTrue(self.agent.handles[0].cancelled)
+        self.assertTrue(self.agent.handles[0]._cancelled)
         self.assertEqual(self.fx.event(self.event_id)["state"], "started")
 
     def test_an_unavailable_runtime_finishes_blocked_without_dispatch(self):

@@ -143,6 +143,11 @@ case "$mode:$case_name" in
   integration:native-chain)
     cd "$ROOT" && exec python3 "$HARNESS_DIR/native-chain.test.py"
     ;;
+  integration:fake-recordings)
+    cd "$ROOT" && python3 "$HARNESS_DIR/fake-recording-omp.test.py" \
+      && python3 "$HARNESS_DIR/fake-recording-claude.test.py" \
+      && exec python3 "$HARNESS_DIR/fake-recording-codex.test.py"
+    ;;
   integration:consumer-gates)
     cd "$ROOT" && exec python3 "$HARNESS_DIR/consumer-gates.test.py"
     ;;

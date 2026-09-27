@@ -419,9 +419,10 @@ class ReviewCausalPair(ScenarioHarness, unittest.TestCase):
         and the corrected source, and a sealed `blocked` verdict for that pair stops the
         decision and the gate. The decision never reads predicate exits.
 
-        Not proven: that a real reviewer rejects this pair. The `blocked` body is scripted
-        through FixtureObserver, so detection of the constant predicate (Rule 2) is still
-        open for S2. It needs a real reviewer run or the U7 semantic gate on this pair.
+        Not proven here: that a real reviewer rejects this pair. The `blocked` body is
+        scripted through FixtureObserver. A live OMP 18.3.2 reviewer did reject the
+        constant-predicate event on 2026-09-26 (P1 replay-predicate-unconditional-pass;
+        ledger, live launch 1/6). U7's semantic gate measures how often that holds.
         """
         predicate = "#!/bin/sh\nset -eu\nexit 0\n"
         exits = {}

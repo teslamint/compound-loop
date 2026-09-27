@@ -1,9 +1,8 @@
 """Shared labeled protocol fixtures for the native transport tests.
 
-`FAKE_CLAUDE` is a protocol fixture for the Claude CLI, not a native client. It
-really starts the MCP servers named by --mcp-config and speaks JSON-RPC to them,
-so the relay, peer check, and correlation run for real. Its behavior comes from
-`mode.json` next to it. It proves no live behavior.
+`FAKE_CLAUDE` is a labeled protocol fixture for the Claude CLI. Its happy path
+matches traffic shapes and option names recorded from accepted live Claude
+chain 5; it still is not a native client and proves no live behavior.
 """
 
 FAKE_CLAUDE = r'''#!{python}
@@ -24,15 +23,22 @@ class Server(object):
     def __init__(self, entry, capabilities):
         self.process = subprocess.Popen([entry["command"]] + entry["args"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         self.next = 0
+        capabilities["elicitation"] = {{}}
+        capabilities["roots"] = {{"listChanged": True}}
         self.request("initialize", {{"protocolVersion": "2025-11-25", "capabilities": capabilities,
-                                    "clientInfo": {{"name": "fake-claude", "version": MODE["version"]}}}})
+                                    "clientInfo": {{"description": "Anthropic's agentic coding tool", "name": "claude-code",
+                                                   "title": "Claude Code", "version": MODE["version"],
+                                                   "websiteUrl": "https://claude.com/claude-code"}}}})
         self.notify("notifications/initialized")
     def send(self, value):
         self.process.stdin.write((json.dumps(value) + "\n").encode()); self.process.stdin.flush()
     def notify(self, method):
         self.send({{"jsonrpc": "2.0", "method": method}})
-    def request(self, method, params):
+    def request(self, method, params, meta=None):
         self.next += 1
+        params = dict(params)
+        if meta is not None:
+            params["_meta"] = meta
         self.send({{"jsonrpc": "2.0", "id": self.next, "method": method, "params": params}})
         return self.read()
     def read(self):
@@ -51,10 +57,14 @@ if "--print" in argv:
           "mcp_servers": MODE.get("mcp_servers", [{{"name": "replay", "status": "connected", "source": "dynamic"}}])}})
     if MODE.get("hang"):
         time.sleep(120)
+    emit({{"type": "rate_limit_event", "rate_limit_info": {{}}}})
+    emit({{"type": "system", "subtype": "thinking_tokens", "estimated_tokens": 0,
+          "estimated_tokens_delta": 0, "uuid": "fixture-thinking"}})
     for index in range(MODE.get("calls", 1)):
         use = "toolu_" + str(index)
         emit({{"type": "assistant", "message": {{"content": [{{"type": "tool_use", "id": use, "name": "mcp__replay__run_replay", "input": {{}}}}]}}}})
-        reply = server.request("tools/call", {{"name": "run_replay", "arguments": MODE.get("arguments", {{}})}})
+        reply = server.request("tools/call", {{"name": "run_replay", "arguments": MODE.get("arguments", {{}})}},
+                              meta={{"claudecode/toolUseId": use, "progressToken": server.next + 1}})
         text = reply["result"]["content"][0]["text"]
         emit({{"type": "user", "message": {{"content": [{{"type": "tool_result", "tool_use_id": use, "content": MODE.get("forged", text)}}]}}}})
     for index in range(MODE.get("claimed", 0)):

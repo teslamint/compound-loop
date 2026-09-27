@@ -59,7 +59,10 @@ class ChainBase(unittest.TestCase):
         real = observer_module._replay_runner
         observer_module._replay_runner = lambda repo, progress, manifest: self.runner
         self.addCleanup(setattr, observer_module, "_replay_runner", real)
-        self.event_id = self.fx.bound_event()
+        self.event_id = self.bind_event()
+
+    def bind_event(self):
+        return self.fx.bound_event()
 
     def runner(self, challenge):
         self.runs.append(challenge)
@@ -162,6 +165,54 @@ class HumanChainTests(ChainBase):
         self.assertEqual(decision["diagnostic"], "native-grant-exhausted")
         self.assertEqual(len(self.launches()), 1)
         self.assertEqual(self.fx.event(self.event_id)["state"], "started")
+
+
+class RealReplayChainTests(ChainBase):
+    """The human chain with the real bound runner, real Podman, and real custody.
+
+    Only the Claude client is a fixture here, and fake-recording-claude.test.py
+    holds its traffic to a recorded live run. The materials match the live U5 chain.
+    """
+
+    human = True
+    RECIPE = "#!/bin/sh\nset -eu\nprintf 'recipe-ran\\n'\n"
+    PREDICATE = ("#!/bin/sh\nset -eu\nif [ \"$(cat /inputs/control-0)\" = yes ]; then\n  printf 'predicate=yes\\n'\n"
+                 "  exit 0\nfi\nprintf 'predicate=no\\n'\nexit 7\n")
+    REPLAY = (("podmanimage", "sha256:8630ab77c5adf06e1f914483db4dd70e3fa59118160daab9b0ee75e685344221"),
+              ("dockercontext", "colima-compound-loop-replay"),
+              ("dockerimage", "sha256:d9c066a2a8594c709062de5210aea67dc81a3c008ce44b5daa28bbec53ad0a77"))
+
+    def setUp(self):
+        super().setUp()
+        observer_module._replay_runner = REAL_REPLAY_RUNNER
+
+    def bind_event(self):
+        for key, value in self.REPLAY:
+            ef.git(self.repo, "config", "--local", "compound-loop-replay." + key, value)
+        code, allocation = self.fx.allocate("standalone", ef.FEATURE, None)
+        self.assertEqual(code, 0, allocation)
+        event_id = allocation["event_id"]
+        materials = []
+        for role, content in (("recipe", self.RECIPE), ("control", "yes\n"), ("predicate", self.PREDICATE)):
+            relative = ef.SCOPE + "/.tmp/" + role + ".sh"
+            self.fx.write(relative, content)
+            materials.append({"path": relative, "role": role})
+        collected = ef.contract.collect_contract(self.repo, ef.PROGRESS, event_id,
+                                                 environment=ef.ENVIRONMENT, materials=materials)
+        code, bound = self.fx.bind(event_id, collected["manifest_path"])
+        self.assertEqual(code, 0, bound)
+        return event_id
+
+    def test_a_real_podman_replay_is_bound_certified_and_restored(self):
+        self.mode(response=APPROVE, arguments={"engine": "podman"})
+        decision = self.control(allowance=2)
+        self.assertEqual((decision["state"], decision["outcome"]), ("accepted", "clean"), decision)
+        self.assertEqual(self.fx.event(self.event_id)["approval_state"], "consumed")
+        replay = self.repo / ef.SCOPE / "evidence" / "replay" / self.event_id.replace(":", "-") / "podman"
+        self.assertIn("recipe-ran\n", (replay / "execution.stdout").read_text())
+        code, envelope = self.verify_gate(decision["restored"])
+        self.assertEqual(code, 0, envelope)
+        self.assertEqual(envelope["result"]["generation_sha256"], decision["generation_sha256"])
 
 
 if __name__ == "__main__":

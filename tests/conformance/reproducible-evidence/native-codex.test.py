@@ -1,12 +1,9 @@
 #!/usr/bin/env python3
-"""U5B.4 Codex transport: pinned profile, effective isolation, thread/turn/call identity, and native forms.
+"""Codex transport tests using a labeled native-client protocol fixture.
 
-`FAKE_CODEX` is a labeled protocol fixture for the Codex CLI. Its app-server
-mode speaks the 0.156.1 JSON-RPC shapes (initialize, config/read, thread/start,
-turn/start, item/tool/call, item/completed, turn/completed), and it derives its
-effective configuration from the real `-c` overrides it receives. Its UI mode
-starts the approval MCP server named by those overrides. It proves no live
-behavior; the live Codex chain runs under a USER grant in U5B.5.
+`FAKE_CODEX` emits the recorded 0.157.0 app-server and form-client shapes.
+The live recording used for conformance came from the accepted U5 Codex chain.
+It proves fixture parity, not live Codex behavior.
 """
 
 from __future__ import annotations
@@ -32,7 +29,7 @@ sys.modules["evidence_observer"] = observer_module
 sys.modules["review_event_integrity"] = ef.events
 session_module = ef.load("native_evidence_session", "native-evidence-session.py")
 Refused = observer_module.ObserverRefused
-VERSION = "0.156.1"
+VERSION = "0.157.0"
 SERVERS = ["blender", "cua_repl", "approval-ish"]
 REVIEW = b'{"schema":"review-body/v1","outcome":"actionable","finding_inventory":[]}\n\nThe predicate ignores the source.\n'
 STAGES = {"setup": {"exit": 0}, "execution": {"exit": 0}, "predicate": {"exit": 0}, "cleanup": {"exit": 0}}
@@ -74,7 +71,13 @@ if any("mcp_servers." + name + "." in key for key in overrides for name in PLUGI
     sys.exit(1)
 
 def write(value):
+    value.pop("jsonrpc", None)
+    if "method" in value and "id" not in value:
+        value.setdefault("emittedAtMs", int(time.time() * 1000))
     sys.stdout.write(json.dumps(value) + "\n"); sys.stdout.flush()
+
+def event(method, params):
+    write({{"method": method, "params": params}})
 
 def read():
     line = sys.stdin.readline()
@@ -85,7 +88,7 @@ def log(name, value):
         handle.write(json.dumps(value) + "\n")
 
 FEATURES = ["hooks", "plugins", "memories", "multi_agent", "browser_use", "computer_use", "view_image",
-            "image_generation", "skill_search", "apps", "js_repl", "shell_tool"]
+            "image_generation", "skill_search", "apps", "js_repl"]
 
 def app_server():
     thread = turn = None
@@ -96,7 +99,7 @@ def app_server():
         method, params = message.get("method"), message.get("params") or {{}}
         if "id" not in message:
             continue
-        reply = {{"jsonrpc": "2.0", "id": message["id"]}}
+        reply = {{"id": message["id"]}}
         if method == "initialize":
             reply["result"] = {{"userAgent": "fake-codex", "codexHome": os.path.join(HERE, "home")}}
         elif method == "config/read":
@@ -127,21 +130,43 @@ def app_server():
         else:
             reply["error"] = {{"code": -32601, "message": "unsupported"}}
         write(reply)
+        if method == "thread/start":
+            event("thread/started", {{"thread": reply["result"]["thread"]}})
 
 def layers(cwd):
     """A project .codex layer loads unless this cwd is marked untrusted (or MODE ignores the mark)."""
     trusted = overrides.get("projects." + json.dumps(cwd) + ".trust_level") != '"untrusted"' or MODE.get("ignore_trust")
-    project = {{"name": {{"type": "project", "dotCodexFolder": os.path.join(cwd or "", ".codex")}}, "version": "1", "config": {{}}}}
-    if not trusted:
-        project["disabledReason"] = "untrusted project"
-    return [{{"name": {{"type": "user", "file": "config.toml"}}, "version": "1", "config": {{}}}}, project]
+    project = {{"name": {{"type": "project", "file": "config.toml", "profile": None}}, "version": "1", "config": {{}}}}
+    user = {{"name": {{"type": "user", "file": "config.toml"}}, "version": "1", "config": {{}}}}
+    return [user, project] if trusted else [user]
 
 def item(thread, turn, value):
-    write({{"jsonrpc": "2.0", "method": "item/completed", "params": {{"threadId": thread, "turnId": turn, "item": value}}}})
+    event("item/completed", {{"threadId": thread, "turnId": turn, "completedAtMs": 1, "item": value}})
+def started_item(thread, turn, value):
+    event("item/started", {{"threadId": thread, "turnId": turn, "startedAtMs": 1, "item": value}})
+
+def emit_initial_events(thread):
+    event("account/updated", {{"authMode": "chatgpt", "planType": "plus"}})
+    event("configWarning", {{"details": None, "summary": "configuration warning"}})
+    event("remoteControl/status/changed", {{"environmentId": None, "installationId": "fixture", "serverName": "codex", "status": "connected"}})
+    event("warning", {{"message": "warning", "threadId": thread}})
+    event("thread/status/changed", {{"threadId": thread, "status": {{"type": "active", "activeFlags": []}}}})
+
 
 def run_turn(thread, turn):
+    event("turn/started", {{"threadId": thread, "turn": {{"id": turn, "status": "inProgress"}}}})
+    emit_initial_events(thread)
+    for item_type in ("userMessage", "reasoning", "commandExecution"):
+        item_shape = {{"type": item_type, "id": "fixture"}}
+        started_item(thread, turn, item_shape)
+        item(thread, turn, item_shape)
+    event("item/commandExecution/outputDelta", {{"itemId": "command", "threadId": thread, "turnId": turn, "delta": "output"}})
+    event("thread/tokenUsage/updated", {{"threadId": thread, "turnId": turn}})
+    event("account/rateLimits/updated", {{}})
+
     for index in range(MODE.get("calls", 1)):
         call = "call-" + str(index)
+        started_item(thread, turn, {{"type": "dynamicToolCall", "id": call}})
         write({{"jsonrpc": "2.0", "id": 100 + index, "method": "item/tool/call",
                "params": {{"callId": call, "tool": "run_replay", "threadId": thread,
                           "turnId": MODE.get("call_turn", turn), "arguments": MODE.get("arguments", {{}})}}}})
@@ -156,6 +181,8 @@ def run_turn(thread, turn):
         item("00000000-0000-4000-8000-000000000000", turn, {{"type": "agentMessage", "id": "msg-0", "text": "other"}})
     if MODE.get("hang"):
         time.sleep(120)
+    started_item(thread, turn, {{"type": "agentMessage", "id": "msg-1"}})
+    event("item/agentMessage/delta", {{"threadId": thread, "turnId": turn, "itemId": "msg-1", "delta": MODE["body"]}})
     item(thread, turn, {{"type": "agentMessage", "id": "msg-1", "text": MODE["body"]}})
     write({{"jsonrpc": "2.0", "method": "turn/completed", "params": {{"threadId": thread, "turn": {{"id": turn, "status": MODE.get("status", "completed")}}}}}})
 
@@ -165,8 +192,11 @@ class Server(object):
         args = json.loads(overrides["mcp_servers.approval.args"])
         self.process = subprocess.Popen([command] + args, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         self.next = 0
-        self.request("initialize", {{"protocolVersion": "2025-11-25", "capabilities": {{"elicitation": {{"form": {{}}, "url": {{}}}}}},
-                                    "clientInfo": {{"name": "codex-mcp-client", "version": MODE["version"]}}}})
+        self.request("initialize", {{"protocolVersion": "2025-06-18",
+                                    "capabilities": {{"elicitation": {{"form": {{}}, "url": {{}}}},
+                                                     "experimental": {{"codex/auth-change": {{}}}},
+                                                     "extensions": {{"openai/elicitation": {{}}}}}},
+                                    "clientInfo": {{"name": "codex-mcp-client", "title": "Codex", "version": MODE["version"]}}}})
         self.send({{"jsonrpc": "2.0", "method": "notifications/initialized"}})
     def send(self, value):
         self.process.stdin.write((json.dumps(value) + "\n").encode()); self.process.stdin.flush()
@@ -249,7 +279,7 @@ class ProfileTests(CodexBase):
         self.assertEqual((profile["executable"], profile["version"]), (str(self.codex), VERSION))
 
     def test_a_different_reported_version_blocks(self):
-        self.mode(version="0.157.0")
+        self.mode(version="0.156.1")
         with self.assertRaises(Refused) as caught:
             observer_module.load_native_profile(self.repo, "codex")
         self.assertEqual(caught.exception.diagnostic, "native-runtime-unavailable")
