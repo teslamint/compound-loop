@@ -61,7 +61,7 @@ Every relevant dimension has a prerequisite check. Every excluded dimension has 
 One result exists per claim per event. It records these fields:
 
 - `event_id`, `claim_id`, the resolved source revision, and the material digests.
-- `comparison_domain`: `artifact-equality`, `behavioral-predicate`, or `rubric-judgment`.
+- `comparison_domain`: `artifact-equality`, `behavioral-predicate`, or `rubric-judgment`. The current runner emits only `behavioral-predicate`; the other two values are declared but not emitted.
 - `stages`: setup, execution, predicate evaluation, and cleanup, each with its exit status and a bounded observation.
 - `outcome`: `accepted` or `blocked` with a named reason.
 - `verifier`: provenance of the party that ran the replay (see Independence).
@@ -78,7 +78,9 @@ The persisted fields are `schema`, `event_id`, `claim_id`, `source_revision`, `m
 Each `material_digests` row is `{kind, path, role, sha256}`. `verifier` is `{native_profile, engine}`, where `engine` is the bound engine provenance.
 Stage argv values have host paths removed.
 A manifest with an empty claim inventory gets one event-level result with `claim_id: "event"`.
+The sentinel cannot collide with a claim named `event`: the bound manifest's `requirements` decide the expected IDs, and an empty list is the only case that expects the sentinel.
 The runner exposes predicate execution only, so `comparison_domain` is `behavioral-predicate`.
+`observed_at` is outside the stage-result digest, which covers only `stages`.
 `complete` and `decide` recompute the sealed stage-result digest from these owned bytes; a mismatch blocks.
 A blocked run cannot seal a `clean` review (`replay-outcome-mismatch`).
 A nonzero predicate exit cannot seal a `clean` review (`replay-predicate-failed`).
