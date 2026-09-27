@@ -26,6 +26,7 @@ import event_fixture as ef  # noqa: E402
 observer_module = ef.load("evidence_observer_omp", "evidence_observer.py")
 sys.modules["review_event_integrity"] = ef.events
 Refused = observer_module.ObserverRefused
+REVIEW = b'{"schema":"review-body/v1","outcome":"actionable","finding_inventory":[]}\n\nThe predicate ignores the source.\n'
 STAGES = {"setup": {"exit": 0}, "execution": {"exit": 0}, "predicate": {"exit": 0}, "cleanup": {"exit": 0}}
 
 
@@ -363,7 +364,14 @@ class AskTests(OmpBase):
 
     def ask(self, reply):
         self.proxy.reply = reply
-        return run(self.transport().ask_user(b'{"event_id":"e","manifest_sha256":"m"}\n'))
+        return run(self.transport().ask_user(b'{"event_id":"e","manifest_sha256":"m"}\n', REVIEW))
+
+    def test_the_question_shows_the_review_before_the_request(self):
+        self.ask(ask_result(["Approve"]))
+        text = self.proxy.asked[0]["questions"][0]["question"]
+        self.assertIn(REVIEW.decode("utf-8").rstrip("\n"), text)
+        self.assertIn(observer_module.sha256_bytes(REVIEW), text)
+        self.assertLess(text.index("The predicate ignores the source."), text.index("Request:"))
 
     def test_the_question_offers_exactly_approve_and_decline(self):
         self.ask(ask_result(["Approve"]))
@@ -406,7 +414,7 @@ class AskTests(OmpBase):
         async def cancelled(payload):
             raise RuntimeError("Ask tool was cancelled by the user")
         self.proxy.ask = cancelled
-        self.assertEqual(run(self.transport().ask_user(b'{"event_id":"e","manifest_sha256":"m"}\n'))["answer_state"], "unavailable")
+        self.assertEqual(run(self.transport().ask_user(b'{"event_id":"e","manifest_sha256":"m"}\n', REVIEW))["answer_state"], "unavailable")
 
 
 if __name__ == "__main__":

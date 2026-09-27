@@ -40,6 +40,7 @@ class ProtocolTransport(object):
         self.cancelled = []
         self.bodies = {}
         self.answers = []
+        self.asked = []
         self.fail_submit = False
 
     async def create_worker(self, binding):
@@ -59,7 +60,8 @@ class ProtocolTransport(object):
     async def cancel(self, handle):
         self.cancelled.append(handle)
 
-    async def ask_user(self, payload):
+    async def ask_user(self, payload, review):
+        self.asked.append((payload, review))
         return self.answers.pop(0) if self.answers else {"answer_state": "unavailable"}
 
     async def alive(self, handle):
@@ -279,20 +281,53 @@ class ApprovalTests(SessionCase):
         self.transport.answers.append(answer)
         return self.fx.run("present-approval", "--event", self.event_id, observer=self.session)
 
-    def test_an_observed_answer_is_consumed_once_and_sealed(self):
-        handle = self.started()
-        code, envelope = self.approve({"answer_state": "observed", "answer": "approve", "observation_ref": "form-1",
-                                       "session_ref": "user-session-1", "observed_at": "2099-01-01T00:00:00Z"})
-        self.assertEqual(code, 0, envelope)
+    OBSERVED = {"answer_state": "observed", "answer": "approve", "observation_ref": "form-1",
+                "session_ref": "user-session-1", "observed_at": "2099-01-01T00:00:00Z"}
+
+    def consume(self):
         for operation in ("reserve-answer", "consume-answer"):
             code, envelope = self.fx.run(operation, "--event", self.event_id, observer=self.session)
             self.assertEqual(code, 0, envelope)
-        code, envelope = self.complete(handle)
+
+    def test_an_observed_answer_is_consumed_once_and_sealed(self):
+        handle = self.started()
+        source = self.returned(handle)
+        code, envelope = self.approve(dict(self.OBSERVED))
+        self.assertEqual(code, 0, envelope)
+        self.consume()
+        code, envelope = self.fx.run("complete", "--event", self.event_id, "--body-source", source, observer=self.session)
         self.assertEqual(code, 0, envelope)
         self.assertIsNotNone(self.fx.event(self.event_id)["approval_sha256"])
 
-    def test_a_declined_answer_is_not_retained(self):
+    def test_the_question_shows_the_exact_review_the_worker_returned(self):
+        handle = self.started()
+        self.returned(handle, outcome="actionable")
+        code, envelope = self.approve(dict(self.OBSERVED))
+        self.assertEqual(code, 0, envelope)
+        self.assertEqual([review for _, review in self.transport.asked], [self.session._workers[handle].body])
+
+    def test_approval_before_any_returned_review_opens_no_question(self):
         self.started()
+        code, envelope = self.approve(dict(self.OBSERVED))
+        self.assertEqual((code, envelope.get("diagnostic")), (1, "approval-review-unobserved"), envelope)
+        self.assertEqual(self.transport.asked, [])
+
+    def test_an_approval_of_one_review_cannot_seal_another(self):
+        first = self.started()
+        self.returned(first, outcome="actionable")
+        code, envelope = self.approve(dict(self.OBSERVED))
+        self.assertEqual(code, 0, envelope)
+        self.consume()
+        # The approved worker dies; a fresh worker for the same event returns a different review.
+        self.transport.cancelled.append(first)
+        second = self.started()
+        self.assertNotEqual(second, first)
+        code, envelope = self.complete(second)
+        self.assertEqual((code, envelope.get("diagnostic")), (1, "authority-unobserved"), envelope)
+        self.assertEqual(self.fx.event(self.event_id)["state"], "started")
+
+    def test_a_declined_answer_is_not_retained(self):
+        self.returned(self.started())
         code, envelope = self.approve({"answer_state": "declined", "observation_ref": "form-2"})
         request = self.fx.event(self.event_id)["approval_request_sha256"]
         self.assertIsNone(run(self.session.observed_answer(request)))

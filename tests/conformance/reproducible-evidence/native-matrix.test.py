@@ -97,9 +97,9 @@ class Harness(object):
         self.transport = observer_module.ClaudeTransport(profile, self.repo, attempt, observer_module.ClientAllowance(4))
         real_ask = self.transport.ask_user
 
-        async def counted_ask(payload):
+        async def counted_ask(payload, review):
             self.asks.append(payload)
-            return await real_ask(payload)
+            return await real_ask(payload, review)
 
         self.transport.ask_user = counted_ask
         self.session = observer_module.ObserverSession(self.transport, self.runner)

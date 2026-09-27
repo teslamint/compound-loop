@@ -33,6 +33,7 @@ session_module = ef.load("native_evidence_session", "native-evidence-session.py"
 from native_fixture import FAKE_CLAUDE, configure_form_directory  # noqa: E402
 Refused = observer_module.ObserverRefused
 VERSION = "2.1.278"
+REVIEW = b'{"schema":"review-body/v1","outcome":"actionable","finding_inventory":[]}\n\nThe predicate ignores the source.\n'
 STAGES = {"setup": {"exit": 0}, "execution": {"exit": 0}, "predicate": {"exit": 0}, "cleanup": {"exit": 0}}
 RUN_RESULT = {"state": "observed", "observations": STAGES, "provenance": {"executable": "/usr/bin/podman"}}
 
@@ -300,7 +301,7 @@ class TransportTests(ClaudeBase):
         handle = self.started_worker(transport, session)
         self.addCleanup(lambda: run(transport.cancel(handle)))
         with self.assertRaises(Refused) as caught:
-            run(transport.ask_user(b'{"event_id":"e"}\n'))
+            run(transport.ask_user(b'{"event_id":"e"}\n', REVIEW))
         self.assertEqual(caught.exception.diagnostic, "native-grant-exhausted")
 
 
@@ -317,7 +318,7 @@ class UserFormTests(ClaudeBase):
         allowance = observer_module.ClientAllowance(1)
         transport = observer_module.ClaudeTransport(profile, self.repo, attempt, allowance,
                                                     terminal=lambda: terminal, ask_seconds=20)
-        answer = run(transport.ask_user(self.REQUEST))
+        answer = run(transport.ask_user(self.REQUEST, REVIEW))
         return answer, allowance
 
     def forms(self):
@@ -331,6 +332,8 @@ class UserFormTests(ClaudeBase):
         self.assertEqual(form["method"], "elicitation/create")
         self.assertIn("standalone:x:1", form["params"]["message"])
         self.assertIn(hashlib.sha256(self.REQUEST).hexdigest(), form["params"]["message"])
+        self.assertIn(REVIEW.decode("utf-8").rstrip("\n"), form["params"]["message"])
+        self.assertIn(hashlib.sha256(REVIEW).hexdigest(), form["params"]["message"])
         argv = self.launches()[0]["argv"]
         self.assertNotIn("--print", argv)
         self.assertEqual(argv[argv.index("--tools") + 1], "")
@@ -350,7 +353,7 @@ class UserFormTests(ClaudeBase):
         allowance = observer_module.ClientAllowance(1)
         transport = observer_module.ClaudeTransport(profile, self.repo, attempt, allowance, terminal=lambda: True, ask_seconds=20)
         with self.assertRaises(Refused) as caught:
-            run(transport.ask_user(self.REQUEST))
+            run(transport.ask_user(self.REQUEST, REVIEW))
         self.assertEqual(caught.exception.diagnostic, "native-profile-invalid")
         self.assertEqual((self.launches(), allowance.remaining), ([], 1))
 

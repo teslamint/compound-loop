@@ -15,7 +15,8 @@ Transport interface (all coroutines unless noted):
     submit_task(handle, task_bytes)          release the event-derived task once
     poll_worker(handle) -> bytes | None       returned bytes, or None while pending
     cancel(handle)                            disable the worker's callback and stop it
-    ask_user(request_bytes) -> {"answer_state", "answer", "observation_ref", "session_ref", "observed_at"}
+    ask_user(request_bytes, review_bytes) -> {"answer_state", "answer", "observation_ref", "session_ref", "observed_at"}
+                                             shows the worker's review verbatim, then the request
     alive(handle) -> bool
     session_ref() -> str                      (plain function) current native USER session
     profile() -> str                          (plain function) pinned native profile identity
@@ -278,6 +279,8 @@ class ObserverSession(object):
             answer = self._answers.get(request)
             if answer is None or answer["answer_state"] != "observed":
                 refuse("authority-unobserved", "no observed USER answer for the bound approval request")
+            if answer["review_sha256"] != binding["returned_body_sha256"]:
+                refuse("authority-unobserved", "the USER approved a different review than the one sealed")
         record = dict(binding)
         record.update({
             "schema": AUTHORITY_SCHEMA,
@@ -288,11 +291,21 @@ class ObserverSession(object):
 
     # USER approval protocol ------------------------------------------------------------
 
+    def _presented_review(self, request):
+        """The one live worker body for the request's event; the USER must see what they approve."""
+        bodies = [worker.body for worker in self._workers.values()
+                  if not worker.revoked and worker.body is not None
+                  and worker.binding["event_id"] == request.get("event_id")]
+        if len(bodies) != 1:
+            refuse("approval-review-unobserved", "no single returned review exists for the approval request")
+        return bodies[0]
+
     async def present_user(self, request):
         self._live()
         payload = canonical_bytes(request)
         request_sha256 = sha256_bytes(payload)
-        answer = await self._transport.ask_user(payload)
+        review = self._presented_review(request)
+        answer = await self._transport.ask_user(payload, review)
         state = answer.get("answer_state") if isinstance(answer, dict) else None
         if state not in ANSWER_STATES:
             state = "unknown"
@@ -306,6 +319,7 @@ class ObserverSession(object):
                 "observation_ref": answer.get("observation_ref"),
                 "session_ref": answer.get("session_ref"),
                 "observed_at": answer.get("observed_at"),
+                "review_sha256": sha256_bytes(review),
             }
         return {
             "request_sha256": request_sha256,
@@ -460,6 +474,18 @@ def resolve_omp_bridge(main=None):
 ASK_LABELS = ("Approve", "Decline")
 
 
+def approval_text(payload, review):
+    """What every native approval surface shows: the reviewer's result first, then the request."""
+    request = json.loads(payload.decode("utf-8"))
+    return ("Semantic review approval for event " + str(request.get("event_id")) + ".\n"
+            "Read the reviewer's result below. Approve only if you accept it for this exact request.\n\n"
+            "Review SHA-256: " + sha256_bytes(review) + "\n"
+            "--- review (verbatim) ---\n" + review.decode("utf-8", "replace").rstrip("\n") + "\n"
+            "--- end of review ---\n\n"
+            "Request SHA-256: " + sha256_bytes(payload) + "\n"
+            "Request: " + payload.decode("utf-8").strip())
+
+
 def _ask_selection(response):
     """Map one ask result to (answer_state, answer) using only details.selectedOptions."""
     details = response.get("details") if isinstance(response, dict) else None
@@ -575,17 +601,16 @@ class OmpTransport(object):
         except Exception:
             return False
 
-    async def ask_user(self, payload):
+    async def ask_user(self, payload, review):
         """Ask the USER through the native ask tool and read only its structured selection.
 
         Per omp://tools/ask.md the result carries `details.selectedOptions`. A
         timeout auto-selects an option, so `timedOut` is never an answer; custom
         input, notes, and chat redirects are never approval evidence.
         """
-        request = json.loads(payload.decode("utf-8"))
         question = {
             "id": "semantic_review_" + sha256_bytes(payload)[:16],
-            "question": "Approve review event " + str(request.get("event_id")) + " for manifest " + str(request.get("manifest_sha256")) + "?",
+            "question": approval_text(payload, review),
             "options": [{"label": label} for label in ASK_LABELS],
         }
         try:
@@ -865,7 +890,7 @@ class _NativeCliTransport(object):
         path.mkdir(parents=True, exist_ok=False)
         return path
 
-    async def ask_user(self, payload):
+    async def ask_user(self, payload, review):
         """Present one native form in a visible client; never answer it for the USER."""
         if not self._terminal():
             return {"answer_state": "unavailable", "observation_ref": None}
@@ -873,11 +898,8 @@ class _NativeCliTransport(object):
         cwd = form_directory(self._data["form_directory"])
         self._allowance.take("a " + self.HARNESS + " USER form")
         attempt = self._fresh_dir("user")
-        request = json.loads(payload.decode("utf-8"))
-        form = {"mode": "form", "requestedSchema": APPROVAL_SCHEMA, "message": (
-            "Semantic review approval. Approve only this exact request.\n"
-            "Event: " + str(request.get("event_id")) + "\nRequest SHA-256: " + sha256_bytes(payload) +
-            "\nChallenge: " + uuid.uuid4().hex + "\nRequest: " + payload.decode("utf-8").strip())}
+        form = {"mode": "form", "requestedSchema": APPROVAL_SCHEMA,
+                "message": approval_text(payload, review) + "\nChallenge: " + uuid.uuid4().hex}
         answers = []
 
         def handler(message):

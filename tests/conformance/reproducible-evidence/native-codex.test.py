@@ -34,6 +34,7 @@ session_module = ef.load("native_evidence_session", "native-evidence-session.py"
 Refused = observer_module.ObserverRefused
 VERSION = "0.156.1"
 SERVERS = ["blender", "cua_repl", "approval-ish"]
+REVIEW = b'{"schema":"review-body/v1","outcome":"actionable","finding_inventory":[]}\n\nThe predicate ignores the source.\n'
 STAGES = {"setup": {"exit": 0}, "execution": {"exit": 0}, "predicate": {"exit": 0}, "cleanup": {"exit": 0}}
 RUN_RESULT = {"state": "observed", "observations": STAGES, "provenance": {"executable": "/usr/bin/podman"}}
 
@@ -344,7 +345,7 @@ class WorkerTests(CodexBase):
         self.addCleanup(lambda: run(transport.cancel(created["handle"])))
         self.assertEqual(allowance.remaining, 0)
         with self.assertRaises(Refused) as caught:
-            run(transport.ask_user(b'{"event_id":"e"}\n'))
+            run(transport.ask_user(b'{"event_id":"e"}\n', REVIEW))
         self.assertEqual(caught.exception.diagnostic, "native-grant-exhausted")
 
     def test_no_grant_launches_nothing(self):
@@ -390,13 +391,14 @@ class UserFormTests(CodexBase):
         attempt.mkdir(exist_ok=True)
         transport = observer_module.CodexTransport(profile, self.repo, attempt, observer_module.ClientAllowance(1),
                                                    terminal=lambda: True, ask_seconds=20)
-        return run(transport.ask_user(self.REQUEST))
+        return run(transport.ask_user(self.REQUEST, REVIEW))
 
     def test_the_tool_triggered_form_is_observed_and_bound_to_the_request(self):
         answer = self.ask(response={"action": "accept", "content": {"approval": "approve"}})
         self.assertEqual((answer["answer_state"], answer["answer"]), ("observed", "approve"))
         [form] = self.logged("forms.jsonl")
         self.assertIn(hashlib.sha256(self.REQUEST).hexdigest(), form["params"]["message"])
+        self.assertIn(REVIEW.decode("utf-8").rstrip("\n"), form["params"]["message"])
         [tools] = self.logged("tool-lists.jsonl")
         self.assertEqual([tool["name"] for tool in tools["result"]["tools"]], ["request_approval"])
         argv = self.logged("launches.jsonl")[0]["argv"]
