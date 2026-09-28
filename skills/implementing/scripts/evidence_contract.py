@@ -38,7 +38,7 @@ EVENT_ID = re.compile(r"^(unit|fix|final|standalone):[A-Za-z0-9]+(?:[._-][A-Za-z
 CLAIM_HEADER = ("ID", "Statement", "Layer", "Obligation", "Owner", "Gate", "Reviewer class")
 EMPTY_MARKER = re.compile(r"^Empty claim inventory:(.*)$")
 FENCE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
-PLAN_DATE = re.compile(r"^date:\s*(\d{4}-\d{2}-\d{2})\s*$", re.MULTILINE)
+PLAN_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 # Plans dated before the cutover predate the claim-inventory contract.
 CLAIM_INVENTORY_CUTOVER = "2026-09-23"
 EVENT_KINDS = frozenset(("unit", "fix", "final", "standalone"))
@@ -233,17 +233,44 @@ def unfenced_lines(text: str) -> list[str]:
 
 def plan_date(text: str) -> str:
     normalized = text.replace("\r\n", "\n").replace("\r", "\n")
-    if not normalized.startswith("---\n") or "\n---\n" not in normalized[4:]:
+    lines = normalized.split("\n")
+    if not lines or lines[0].rstrip() != "---":
         block("plan-date-invalid", "missing or malformed plan frontmatter date")
-    match = PLAN_DATE.search(normalized.split("---", 2)[1])
-    if match is None:
+    end = next(
+        (index for index in range(1, len(lines)) if lines[index].rstrip() == "---"),
+        None,
+    )
+    if end is None:
         block("plan-date-invalid", "missing or malformed plan frontmatter date")
-    value = match.group(1)
+
+    seen = set()
+    date_value = None
+    for line in lines[1:end]:
+        stripped = line.lstrip()
+        if not stripped or stripped.startswith("#") or line.startswith((" ", "\t")):
+            continue
+        if ":" not in line:
+            continue
+        key, _, raw_value = line.partition(":")
+        key = key.strip()
+        if key in seen:
+            if key == "date":
+                block("plan-date-duplicate", "plan frontmatter contains duplicate date keys")
+            block("plan-frontmatter-duplicate", f"duplicate top-level key '{key}'")
+        seen.add(key)
+        if key == "date":
+            value = raw_value.strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+                value = value[1:-1]
+            date_value = value
+
+    if date_value is None or not PLAN_DATE.fullmatch(date_value):
+        block("plan-date-invalid", "missing or malformed plan frontmatter date")
     try:
-        calendar_date.fromisoformat(value)
+        calendar_date.fromisoformat(date_value)
     except ValueError:
-        block("plan-date-invalid", f"'{value}' is not a valid calendar date")
-    return value
+        block("plan-date-invalid", f"'{date_value}' is not a valid calendar date")
+    return date_value
 
 
 def claim_shaped(line: str) -> bool:

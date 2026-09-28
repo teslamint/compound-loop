@@ -491,6 +491,51 @@ class SourceContracts(unittest.TestCase):
         self.addCleanup(fx.close)
         self.blocked(fx, "plan-date-invalid")
 
+    def test_duplicate_old_then_new_plan_dates_block_collection(self):
+        body = (
+            "---\nschema: plan/v1\nstatus: draft\n"
+            "date: 2026-08-31\ndate: 2026-09-24\n---\n\n"
+            "## Scope\nEmpty claim inventory: no acceptance criterion was added.\n"
+        )
+        fx = Fixture(plan_body=body)
+        self.addCleanup(fx.close)
+        self.blocked(fx, "plan-date-duplicate")
+
+    def test_duplicate_new_then_old_plan_dates_block_collection(self):
+        body = (
+            "---\nschema: plan/v1\nstatus: draft\n"
+            "date: 2026-09-24\ndate: 2026-08-31\n---\n\n"
+            "## Scope\nEmpty claim inventory: no acceptance criterion was added.\n"
+        )
+        fx = Fixture(plan_body=body)
+        self.addCleanup(fx.close)
+        self.blocked(fx, "plan-date-duplicate")
+
+    def test_quoted_valid_plan_date_accepts_collection(self):
+        for quote in ("'", '"'):
+            with self.subTest(quote=quote):
+                body = plan_text().replace(
+                    "date: 2026-09-24", "date: %s2026-09-24%s" % (quote, quote)
+                )
+                fx = Fixture(plan_body=body)
+                self.addCleanup(fx.close)
+                result = fx.collect()
+                manifest = fx.manifest(result)
+                self.assertEqual(
+                    [claim["id"] for claim in manifest["claim_inventory"]["claims"]],
+                    ["FX1", "FX2", "FX3"],
+                )
+
+    def test_quoted_invalid_plan_date_blocks_collection(self):
+        for quote in ("'", '"'):
+            with self.subTest(quote=quote):
+                body = plan_text().replace(
+                    "date: 2026-09-24", "date: %s2026-08-32%s" % (quote, quote)
+                )
+                fx = Fixture(plan_body=body)
+                self.addCleanup(fx.close)
+                self.blocked(fx, "plan-date-invalid")
+
     def test_claim_table_outside_section_does_not_certify(self):
         table = plan_text().split("## Claim inventory\n\n", 1)[1]
         body = (

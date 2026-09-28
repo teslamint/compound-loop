@@ -134,11 +134,12 @@ def extract_frontmatter(text: str) -> list[str]:
 
     return lines[1:end_idx]
 
-def parse_frontmatter(fm_lines: list[str]) -> dict:
-    """Minimal top-level-key / list-value parser. Scalars are unquoted in
-    the returned dict; list values become a list of unquoted strings."""
+def parse_frontmatter(fm_lines: list[str], issues: "list[str] | None" = None) -> dict:
+    """Parse top-level values and lists, while rejecting duplicate keys."""
     data: dict = {}
     current_key = None
+    seen = set()
+    reported_duplicates = set()
     for line in fm_lines:
         stripped = line.lstrip()
         if not stripped or stripped.startswith("#"):
@@ -158,6 +159,13 @@ def parse_frontmatter(fm_lines: list[str]) -> dict:
         key, _, val = line.partition(":")
         key = key.strip()
         val = val.strip()
+        if key in seen and key not in reported_duplicates:
+            message = "duplicate top-level frontmatter key '%s'" % key
+            if issues is None:
+                raise ValueError(message)
+            issues.append(message)
+            reported_duplicates.add(key)
+        seen.add(key)
         current_key = key
         if val:
             data[key] = _unquote(val)
@@ -806,7 +814,7 @@ def main(argv: list[str]) -> int:
     repo_root = find_repo_root(os.path.dirname(os.path.abspath(plan_path))) or os.getcwd()
 
     issues = check_parser_safety(fm_lines)
-    data = parse_frontmatter(fm_lines)
+    data = parse_frontmatter(fm_lines, issues)
     issues.extend(check_schema(data, repo_root, text))
     issues.extend(check_matrix_contract(data, text))
     issues.extend(check_claim_inventory(data, text))

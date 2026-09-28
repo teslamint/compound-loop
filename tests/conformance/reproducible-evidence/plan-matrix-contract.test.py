@@ -926,6 +926,56 @@ class ClaimInventoryTests(MatrixContractCase):
             path, "claim inventory: plan declares no claim inventory section"
         )
 
+    def test_duplicate_old_then_new_dates_are_rejected(self):
+        body = (
+            ESCAPE_SENTENCE
+            + "\n\n## Scope\nEmpty claim inventory: no acceptance criterion was added.\n"
+        )
+        path = self.write_plan(body)
+        text = path.read_text(encoding="utf-8").replace(
+            "date: %s\n" % CUTOVER_DATE,
+            "date: 2026-08-31\ndate: 2026-09-24\n",
+        )
+        path.write_text(text, encoding="utf-8")
+        self.assert_rejected(path, "duplicate top-level frontmatter key 'date'")
+
+    def test_duplicate_new_then_old_dates_are_rejected(self):
+        body = (
+            ESCAPE_SENTENCE
+            + "\n\n## Scope\nEmpty claim inventory: no acceptance criterion was added.\n"
+        )
+        path = self.write_plan(body)
+        text = path.read_text(encoding="utf-8").replace(
+            "date: %s\n" % CUTOVER_DATE,
+            "date: 2026-09-24\ndate: 2026-08-31\n",
+        )
+        path.write_text(text, encoding="utf-8")
+        self.assert_rejected(path, "duplicate top-level frontmatter key 'date'")
+
+    def test_quoted_valid_cutover_dates_are_accepted(self):
+        for quote in ("'", '"'):
+            with self.subTest(quote=quote):
+                path = self.write_plan(build_body())
+                text = path.read_text(encoding="utf-8").replace(
+                    "date: %s\n" % CUTOVER_DATE,
+                    "date: %s%s%s\n" % (quote, CUTOVER_DATE, quote),
+                )
+                path.write_text(text, encoding="utf-8")
+                self.assert_accepted(path)
+
+    def test_quoted_invalid_calendar_dates_are_rejected(self):
+        for quote in ("'", '"'):
+            with self.subTest(quote=quote):
+                path = self.write_plan(build_body())
+                text = path.read_text(encoding="utf-8").replace(
+                    "date: %s\n" % CUTOVER_DATE,
+                    "date: %s2026-08-32%s\n" % (quote, quote),
+                )
+                path.write_text(text, encoding="utf-8")
+                self.assert_rejected(
+                    path, "'date' value '2026-08-32' is not a valid calendar date"
+                )
+
     def test_schema_names_the_historical_uncertified_scope(self):
         schema = (
             ROOT / "skills" / "planning" / "schemas" / "plan-schema.md"
