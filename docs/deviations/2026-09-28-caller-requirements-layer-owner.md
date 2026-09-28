@@ -29,7 +29,11 @@ The rejected alternatives were:
 - `layer` is `unit`, `integration`, or `end-to-end`. `owner` is a non-empty single-line string.
 - `review-event-integrity.py bind-requirements` takes each row as `ID=<JSON object>` with `source_ref`, `layer`, `owner`, and `required_reviewer_class`.
 - The collector copies `layer` and `owner` into the claim. It derives `obligation: implementation-time` and `gate` from the event kind.
-- `bind-requirements` rejects a missing, unknown, or invalid selector field before it writes anything: state `argument-error`, diagnostic `invalid-arguments`.
+- `bind-requirements` writes nothing when it rejects a row. It returns state `argument-error`, diagnostic `invalid-arguments`, when a row is not `ID=<JSON object>`, has an invalid ID, has missing or unknown fields, or has a `source_ref` without the `reviewed-head:` prefix, or a bad `layer`, `owner`, or `required_reviewer_class`.
+  It returns state `blocked` with one of these diagnostics for the remaining cases:
+  - `material-path-invalid`: the `source_ref` path is empty, absolute, or contains `..`.
+  - `source-contract-missing`: the file is absent at the reviewed head.
+  - `caller-requirements-invalid`: the file is not strict UTF-8, is empty, or two rows share an ID.
 - The collector blocks a stored row with `caller-requirements-invalid` when fields are missing or unknown, or when `layer` or `owner` is null or invalid.
   A stored `source_ref` that is not `reviewed-head:<path>` blocks with `invalid-selector`. A `source_sha256` that does not match the source blocks with `material-changed`.
 - A manifest claim with a null or unknown `layer`, or an empty `owner`, blocks with `manifest-shape` for every requirement source.
