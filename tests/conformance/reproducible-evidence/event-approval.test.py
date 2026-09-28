@@ -11,14 +11,18 @@ protocol and never counts as a real observation or a real USER approval.
 
 from __future__ import annotations
 
+import asyncio
 import datetime
 import fcntl
 import json
 import os
 import re
 import sys
+import tempfile
+import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
@@ -222,29 +226,50 @@ class ApprovalCase(unittest.TestCase):
 
 
 class ApprovalTransitionLock(ApprovalCase):
-    def lock_directory(self, path):
-        previous = getattr(ef.events, "_approval_lock_directory", None)
-        had_previous = hasattr(ef.events, "_approval_lock_directory")
+    def git_common_directory(self):
+        value = Path(ef.git(self.fx.repo, "rev-parse", "--git-common-dir"))
+        if not value.is_absolute():
+            value = self.fx.repo / value
+        return value.resolve(strict=True)
 
-        def restore():
-            if had_previous:
-                ef.events._approval_lock_directory = previous
-            else:
-                del ef.events._approval_lock_directory
-
-        self.addCleanup(restore)
-        ef.events._approval_lock_directory = lambda: path
+    def lock_directory(self, euid=None):
+        euid = os.geteuid() if euid is None else euid
+        return self.git_common_directory() / "compound-loop" / ("review-event-locks-" + str(euid))
 
     def lock_path(self, directory):
         identity = (str(self.fx.repo.resolve(strict=True)) + "\0" + PROGRESS).encode("utf-8")
         lock_name = "compound-loop-review-event-" + ef.events.sha256_bytes(identity) + ".lock"
         return directory / lock_name
 
+    def fast_timeout(self):
+        originals = {
+            name: getattr(ef.events, name)
+            for name in ("_lock_monotonic", "_lock_sleep", "APPROVAL_LOCK_TIMEOUT_SECONDS", "APPROVAL_LOCK_POLL_SECONDS")
+        }
+        simulated_time = [0.0]
+
+        def restore():
+            for name, value in originals.items():
+                setattr(ef.events, name, value)
+
+        self.addCleanup(restore)
+        ef.events._lock_monotonic = lambda: simulated_time[0]
+        ef.events._lock_sleep = lambda seconds: simulated_time.__setitem__(0, simulated_time[0] + seconds)
+        ef.events.APPROVAL_LOCK_TIMEOUT_SECONDS = 0.02
+        ef.events.APPROVAL_LOCK_POLL_SECONDS = 0.01
+
+    def invoke_with_progress(self, operation, progress_path, *extra):
+        argv = [
+            operation, "--repo", str(self.fx.repo), "--progress-path", progress_path,
+            "--event", EVENT,
+        ] + list(extra)
+        return asyncio.run(ef.events.invoke(argv))
+
     def test_precreated_loose_lock_directory_is_refused(self):
-        directory = self.fx.repo / "untrusted-lock-directory"
+        directory = self.lock_directory()
+        directory.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         directory.mkdir(mode=0o700)
         directory.chmod(0o777)
-        self.lock_directory(directory)
 
         with self.assertRaises(ef.events.Blocked) as raised:
             with ef.events._approval_transition_lock(self.fx.repo, PROGRESS):
@@ -252,12 +277,19 @@ class ApprovalTransitionLock(ApprovalCase):
         self.assertEqual(raised.exception.diagnostic, "approval-lock-invalid")
 
     def test_precreated_foreign_owner_lock_directory_is_refused(self):
-        directory = self.fx.repo / "foreign-lock-directory"
+        directory = self.lock_directory()
+        directory.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         directory.mkdir(mode=0o700)
-        self.lock_directory(directory)
-        original_geteuid = os.geteuid
-        self.addCleanup(setattr, os, "geteuid", original_geteuid)
-        os.geteuid = lambda: original_geteuid() + 1
+        original_lstat = os.lstat
+
+        def foreign_owner_lstat(path, *args, **kwargs):
+            result = original_lstat(path, *args, **kwargs)
+            if Path(path) == directory:
+                return SimpleNamespace(st_mode=result.st_mode, st_uid=result.st_uid + 1)
+            return result
+
+        os.lstat = foreign_owner_lstat
+        self.addCleanup(setattr, os, "lstat", original_lstat)
 
         with self.assertRaises(ef.events.Blocked) as raised:
             with ef.events._approval_transition_lock(self.fx.repo, PROGRESS):
@@ -265,9 +297,9 @@ class ApprovalTransitionLock(ApprovalCase):
         self.assertEqual(raised.exception.diagnostic, "approval-lock-invalid")
 
     def test_precreated_loose_lock_file_is_refused(self):
-        directory = self.fx.repo / "private-lock-directory"
+        directory = self.lock_directory()
+        directory.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         directory.mkdir(mode=0o700)
-        self.lock_directory(directory)
         path = self.lock_path(directory)
         descriptor = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666)
         os.close(descriptor)
@@ -279,9 +311,9 @@ class ApprovalTransitionLock(ApprovalCase):
         self.assertEqual(raised.exception.diagnostic, "approval-lock-invalid")
 
     def test_held_lock_times_out_with_named_diagnostic(self):
-        directory = self.fx.repo / "private-lock-directory"
+        directory = self.lock_directory()
+        directory.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         directory.mkdir(mode=0o700)
-        self.lock_directory(directory)
         path = self.lock_path(directory)
         descriptor = os.open(str(path), os.O_CREAT | os.O_RDWR, 0o600)
         original_flock = fcntl.flock
@@ -296,7 +328,6 @@ class ApprovalTransitionLock(ApprovalCase):
         original_flock(descriptor, fcntl.LOCK_EX)
 
         def restore_lock_seams():
-            fcntl.flock = original_flock
             original_flock(descriptor, fcntl.LOCK_UN)
             os.close(descriptor)
             for name, existed, value in (
@@ -317,16 +348,94 @@ class ApprovalTransitionLock(ApprovalCase):
         ef.events.APPROVAL_LOCK_TIMEOUT_SECONDS = 0.02
         ef.events.APPROVAL_LOCK_POLL_SECONDS = 0.01
 
-        def contend_or_lock(fd, operation):
-            if operation == fcntl.LOCK_EX:
-                raise BlockingIOError("simulated blocking lock contention")
-            return original_flock(fd, operation)
-
-        fcntl.flock = contend_or_lock
         with self.assertRaises(ef.events.Blocked) as raised:
             with ef.events._approval_transition_lock(self.fx.repo, PROGRESS):
                 pass
         self.assertEqual(raised.exception.diagnostic, "approval-lock-timeout")
+
+    def test_equivalent_progress_paths_share_reservation_lock(self):
+        self.bound()
+        request = self.issued()
+        observer = self.observer()
+        observer.script_answer(request["request_sha256"])
+        alternate = PROGRESS.replace("/progress.md", "/./progress.md")
+        publishing = threading.Event()
+        release_publish = threading.Event()
+        original_publish = ef.events._publish_record
+
+        def pause_publish(*args, **kwargs):
+            publishing.set()
+            if not release_publish.wait(3):
+                raise AssertionError("reservation publish was not released")
+            return original_publish(*args, **kwargs)
+
+        ef.events._publish_record = pause_publish
+        self.addCleanup(setattr, ef.events, "_publish_record", original_publish)
+        outcomes = []
+        errors = []
+
+        def reserve_in_thread():
+            try:
+                outcomes.append(self.reserve(observer))
+            except Exception as exc:
+                errors.append(exc)
+
+        worker = threading.Thread(target=reserve_in_thread)
+        worker.start()
+        try:
+            self.assertTrue(publishing.wait(3), "reservation did not reach receipt publication")
+            self.fast_timeout()
+            code, envelope = self.invoke_with_progress(
+                "cancel-approval", alternate, "--reason", "withdrawn during reservation",
+            )
+            self.assert_blocked(code, envelope, "approval-lock-timeout")
+            self.assertEqual(envelope["progress_path"], PROGRESS)
+            self.assertEqual(self.row()["approval_state"], "issued")
+        finally:
+            release_publish.set()
+            worker.join(3)
+        self.assertFalse(worker.is_alive(), "reservation thread did not finish")
+        self.assertEqual(errors, [])
+        reserve_code, reserve_envelope = outcomes[0]
+        self.assert_ok(reserve_code, reserve_envelope)
+        self.assertEqual(self.row()["approval_state"], "reserved")
+
+        code, envelope = self.invoke_with_progress(
+            "cancel-approval", alternate, "--reason", "withdrawn after reservation",
+        )
+        self.assert_ok(code, envelope)
+        self.assertEqual(self.row()["approval_state"], "cancelled")
+        code, envelope = self.reserve(observer)
+        self.assert_blocked(code, envelope, "approval-cancelled")
+        self.assertFalse((self.scope_dir() / APPROVAL).exists())
+
+    def test_tempdir_squatter_does_not_block_approval(self):
+        self.bound()
+        request = self.issued()
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        temp_root = Path(temporary.name)
+        squatter = temp_root / ("compound-loop-review-event-locks-" + str(os.geteuid()))
+        squatter.mkdir(mode=0o700)
+        squatter.chmod(0o777)
+        old_tmpdir = os.environ.get("TMPDIR")
+        old_tempdir = tempfile.tempdir
+        os.environ["TMPDIR"] = str(temp_root)
+        tempfile.tempdir = None
+
+        def restore_tempdir():
+            if old_tmpdir is None:
+                os.environ.pop("TMPDIR", None)
+            else:
+                os.environ["TMPDIR"] = old_tmpdir
+            tempfile.tempdir = old_tempdir
+
+        self.addCleanup(restore_tempdir)
+        observer = self.observer()
+        observer.script_answer(request["request_sha256"])
+        code, envelope = self.reserve(observer)
+        self.assert_ok(code, envelope)
+        self.assertEqual(self.row()["approval_state"], "reserved")
 
 
 class ApprovalIssue(ApprovalCase):

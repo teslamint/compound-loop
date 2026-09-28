@@ -26,7 +26,6 @@ import secrets
 import stat
 import subprocess
 import sys
-import tempfile
 import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -153,15 +152,57 @@ def _lock_sleep(seconds):
     time.sleep(seconds)
 
 
-def _approval_lock_directory():
-    return Path(tempfile.gettempdir()) / ("compound-loop-review-event-locks-" + str(os.geteuid()))
+def _approval_lock_directory(repo):
+    try:
+        result = subprocess.run(
+            ("git", "rev-parse", "--git-common-dir"),
+            cwd=str(repo),
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+    except OSError as exc:
+        reject("approval-lock-invalid", "git common directory: " + str(exc))
+    if result.returncode != 0 or not result.stdout.strip():
+        reject("approval-lock-invalid", "git common directory is unavailable")
+    common = Path(result.stdout.strip())
+    if not common.is_absolute():
+        common = repo / common
+    try:
+        common = common.resolve(strict=True)
+        common_stat = common.stat()
+    except OSError as exc:
+        reject("approval-lock-invalid", "git common directory: " + str(exc))
+    if (not stat.S_ISDIR(common_stat.st_mode)
+            or common_stat.st_uid != os.geteuid()
+            or common_stat.st_mode & 0o022):
+        reject("approval-lock-invalid", str(common) + " is not a private repository-owned directory")
+
+    parent = common / "compound-loop"
+    try:
+        os.mkdir(str(parent), 0o700)
+    except FileExistsError:
+        pass
+    except OSError as exc:
+        reject("approval-lock-invalid", str(parent) + ": " + str(exc))
+    try:
+        parent_stat = os.lstat(str(parent))
+    except OSError as exc:
+        reject("approval-lock-invalid", str(parent) + ": " + str(exc))
+    if (not stat.S_ISDIR(parent_stat.st_mode)
+            or parent_stat.st_uid != os.geteuid()
+            or parent_stat.st_mode & 0o077):
+        reject("approval-lock-invalid", str(parent) + " is not a private user-owned directory")
+    return parent / ("review-event-locks-" + str(os.geteuid()))
 
 
 @contextmanager
 def _approval_transition_lock(repo, progress_path):
+    progress_path = evidence_contract.repo_relative(progress_path).as_posix()
     identity = (str(repo.resolve(strict=True)) + "\0" + progress_path).encode("utf-8")
     lock_name = "compound-loop-review-event-" + sha256_bytes(identity) + ".lock"
-    directory = _approval_lock_directory()
+    directory = _approval_lock_directory(repo)
     try:
         os.mkdir(str(directory), 0o700)
     except FileExistsError:
@@ -2831,6 +2872,8 @@ async def invoke(argv, observer=None):
     try:
         args = parser().parse_args(argv)
         repo = Path(args.repo).resolve(strict=True)
+        args.progress_path = evidence_contract.repo_relative(args.progress_path).as_posix()
+        progress_path = args.progress_path
         if args.operation == "allocate":
             result, reused = allocate(
                 repo, args.progress_path, args.kind, args.subject, args.head,
