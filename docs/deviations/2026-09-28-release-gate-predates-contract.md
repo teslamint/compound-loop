@@ -17,8 +17,9 @@ This release cannot write its own `review_gate`.
 - `evidence_contract.py:245-246` blocks such a plan with `historical-uncertified`.
   `skills/reviewing/schemas/replay-evidence.md:141` states the same rule: "A plan dated before 2026-09-23 without an inventory is `historical-uncertified`: it stays readable but cannot certify replay."
 - The plan body is sealed, so no inventory can be added to it.
-- A separate no-plan ledger would need one caller-requirements source file per claim.
-  `docs/deviations/2026-09-22-minimal-gate-evidence.md` forbids project-authored evidence sidecars of that kind.
+- A separate no-plan ledger binds one harness-owned `caller-requirements/v1` record per event.
+  Each row's claim statement is the whole text of a committed file (`replay-evidence.md:144`), so every claim needs its own statement file.
+  `docs/deviations/2026-09-22-minimal-gate-evidence.md` forbids project-authored evidence files of that kind.
 
 The final branch review (round 1, requirements lane) also reported the T0 to T20 observations as absent.
 Plan line 787 places those observations in an approval event's generation, and no such event can be certified for this plan.
@@ -26,7 +27,7 @@ Plan line 787 places those observations in an approval event's generation, and n
 ## USER decision
 
 On 2026-09-28 the USER chose to use the multi-lane final branch review as this release's Review gate.
-The rejected alternative was a separate no-plan standalone ledger with per-claim caller-requirement files.
+The rejected alternative was a separate no-plan standalone ledger, which needs one committed statement file per claim.
 
 ## Observable behavior
 
