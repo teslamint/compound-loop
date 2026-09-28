@@ -208,6 +208,39 @@ class EventAllocateReviewPhase(EventCase):
 class CallerRequirementsBinding(EventCase):
     phase = "review"
 
+    def requirement_value(self, ident, path, layer="integration", owner="U1", reviewer_class="independent-agent"):
+        record = {
+            "source_ref": "reviewed-head:" + path,
+            "layer": layer,
+            "owner": owner,
+            "required_reviewer_class": reviewer_class,
+        }
+        return ident + "=" + json.dumps(record, sort_keys=True, separators=(",", ":"))
+
+    def test_bind_requirements_requires_layer_and_owner(self):
+        code, allocated = self.fx.allocate()
+        self.assertEqual(code, 0, allocated)
+        value = "REQ1=" + json.dumps({
+            "source_ref": "reviewed-head:src.txt",
+            "required_reviewer_class": "independent-agent",
+        }, sort_keys=True, separators=(",", ":"))
+        code, envelope, _stderr = self.fx.cli(
+            "bind-requirements", "--event", allocated["event_id"], "--requirement", value,
+        )
+        self.assert_argument_error(code, envelope)
+        self.assertIn("layer", envelope["detail"])
+        self.assertIn("owner", envelope["detail"])
+
+    def test_bind_requirements_rejects_unknown_layer(self):
+        code, allocated = self.fx.allocate()
+        self.assertEqual(code, 0, allocated)
+        value = self.requirement_value("REQ1", "src.txt", layer="unknown")
+        code, envelope, _stderr = self.fx.cli(
+            "bind-requirements", "--event", allocated["event_id"], "--requirement", value,
+        )
+        self.assert_argument_error(code, envelope)
+        self.assertIn("layer", envelope["detail"])
+
     def test_bind_requirements_publishes_owned_sorted_source_rows_idempotently(self):
         code, allocated = self.fx.allocate()
         self.assertEqual(code, 0, allocated)
@@ -218,7 +251,7 @@ class CallerRequirementsBinding(EventCase):
         }
         args = []
         for ident, (path, reviewer_class) in sources.items():
-            args.extend(("--requirement", ident + "=reviewed-head:" + path + ":" + reviewer_class))
+            args.extend(("--requirement", self.requirement_value(ident, path, reviewer_class=reviewer_class)))
 
         code, envelope, _stderr = self.fx.cli("bind-requirements", "--event", event_id, *args)
         self.assertEqual(code, 0, envelope)
@@ -251,13 +284,43 @@ class CallerRequirementsBinding(EventCase):
         code, envelope = self.fx.dispatch(event_id, ef.FixtureObserver())
         self.assertEqual(code, 0, envelope)
 
+    def test_full_selector_and_collector_keep_layer_owner_for_colon_path(self):
+        path = "docs/claims:current.md"
+        self.fx.write(path, "The serialized claim stays bound.\n")
+        ef.git(self.fx.repo, "add", path)
+        ef.git(self.fx.repo, "commit", "-q", "-m", "add claim source")
+        self.fx.head = ef.git(self.fx.repo, "rev-parse", "HEAD")
+        code, allocated = self.fx.allocate()
+        self.assertEqual(code, 0, allocated)
+        event_id = allocated["event_id"]
+        requirement = self.requirement_value(
+            "REQ1", path, layer="end-to-end", owner="owner:team", reviewer_class="human",
+        )
+        code, envelope, _stderr = self.fx.cli(
+            "bind-requirements", "--event", event_id, "--requirement", requirement,
+        )
+        self.assertEqual(code, 0, envelope)
+
+        record_path = "evidence/caller-requirements/" + event_id.replace(":", "-") + ".json"
+        record = json.loads((self.fx.repo / SCOPE / record_path).read_text(encoding="utf-8"))
+        self.assertEqual(record["requirements"][0]["source_ref"], "reviewed-head:" + path)
+        self.assertEqual(record["requirements"][0]["layer"], "end-to-end")
+        self.assertEqual(record["requirements"][0]["owner"], "owner:team")
+
+        collected = self.fx.collect(event_id)
+        manifest = json.loads((self.fx.repo / collected["manifest_path"]).read_text(encoding="utf-8"))
+        claim = manifest["claim_inventory"]["claims"][0]
+        self.assertEqual(claim["source_anchor"], "reviewed-head:" + path)
+        self.assertEqual(claim["layer"], "end-to-end")
+        self.assertEqual(claim["owner"], "owner:team")
+
     def test_bind_requirements_rejects_duplicate_ids(self):
         code, allocated = self.fx.allocate()
         self.assertEqual(code, 0, allocated)
         code, envelope = self.fx.run(
             "bind-requirements", "--event", allocated["event_id"],
-            "--requirement", "REQ1=reviewed-head:src.txt:independent-agent",
-            "--requirement", "REQ1=reviewed-head:tests/check.sh:human",
+            "--requirement", self.requirement_value("REQ1", "src.txt"),
+            "--requirement", self.requirement_value("REQ1", "tests/check.sh", reviewer_class="human"),
         )
         self.assert_blocked(code, envelope, "caller-requirements-invalid")
 
@@ -268,7 +331,7 @@ class CallerRequirementsBinding(EventCase):
         self.assertEqual(code, 0, allocated)
         code, envelope = planned.run(
             "bind-requirements", "--event", allocated["event_id"],
-            "--requirement", "REQ1=reviewed-head:src.txt:independent-agent",
+            "--requirement", self.requirement_value("REQ1", "src.txt"),
         )
         self.assert_blocked(code, envelope, "source-contract-ambiguous")
 
@@ -284,6 +347,8 @@ class CallerRequirementsBinding(EventCase):
                 "id": "REQ1",
                 "source_ref": "reviewed-head:src.txt",
                 "source_sha256": hashlib.sha256(source).hexdigest(),
+                "layer": "integration",
+                "owner": "U1",
                 "required_reviewer_class": "human",
             }],
         }
@@ -294,7 +359,7 @@ class CallerRequirementsBinding(EventCase):
         )
         code, envelope = self.fx.run(
             "bind-requirements", "--event", event_id,
-            "--requirement", "REQ1=reviewed-head:src.txt:independent-agent",
+            "--requirement", self.requirement_value("REQ1", "src.txt"),
         )
         self.assert_blocked(code, envelope, "caller-requirements-conflict")
 
@@ -308,7 +373,7 @@ class CallerRequirementsBinding(EventCase):
         self.assertEqual(code, 0, allocated)
         code, envelope = self.fx.run(
             "bind-requirements", "--event", allocated["event_id"],
-            "--requirement", "REQ1=reviewed-head:claim.txt:independent-agent",
+            "--requirement", self.requirement_value("REQ1", "claim.txt"),
         )
         self.assert_blocked(code, envelope, "caller-requirements-invalid")
 
@@ -322,7 +387,7 @@ class CallerRequirementsBinding(EventCase):
         self.assertEqual(code, 0, allocated)
         code, envelope = self.fx.run(
             "bind-requirements", "--event", allocated["event_id"],
-            "--requirement", "REQ1=reviewed-head:claim.txt:independent-agent",
+            "--requirement", self.requirement_value("REQ1", "claim.txt"),
         )
         self.assert_blocked(code, envelope, "caller-requirements-invalid")
 
@@ -522,6 +587,8 @@ class EventBindManifest(EventCase):
                     "id": "REQ1",
                     "source_ref": "reviewed-head:src.txt",
                     "source_sha256": source_sha,
+                    "layer": "integration",
+                    "owner": "U1",
                     "required_reviewer_class": "independent-agent",
                 },
             ],

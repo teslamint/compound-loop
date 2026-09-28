@@ -140,8 +140,9 @@ A process that writes trust state directly as the operator's account replaces tr
   Claim-shaped rows outside the table block as ambiguous. Fenced code blocks are ignored.
   A plan dated before 2026-09-23 without an inventory is `historical-uncertified`: it stays readable but cannot certify replay.
 - **No-plan source.** A publisher-owned `caller-requirements/v1` record binds the event before dispatch.
-  Each row is `{id, source_ref, source_sha256, required_reviewer_class}`, with `source_ref` of the form `reviewed-head:<path>`.
-  Rows are unique and sorted by `id`. The referenced text is the claim statement. A plan and a record together are ambiguous and block.
+  Each row is `{id, source_ref, source_sha256, layer, owner, required_reviewer_class}`, with `source_ref` of the form `reviewed-head:<path>`.
+  The collector copies `layer` and `owner`, derives `obligation: implementation-time` and `gate` from the event kind, and reads the claim statement from the referenced text.
+  Rows are unique and sorted by `id`. A plan and a record together are ambiguous and block.
 - **Materials.** Captured bytes are content-addressed under `evidence/materials/<sha256>` in the event scope. Committed source is a `git` material with a selector.
   A plan source is bound as exactly one `git` `input` material at the reviewed head. At least one `recipe` or `predicate` material is required.
   Exactly one `environment` material holds `replay-environment/v1`: dimensions `{name, value, prerequisite_check}` and exclusions `{name, reason}`.

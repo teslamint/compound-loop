@@ -909,6 +909,23 @@ class ClaimInventoryTests(MatrixContractCase):
     def test_pre_cutover_plan_needs_no_inventory(self):
         self.assert_accepted(self.write_plan(build_body(), date=LEGACY_DATE))
 
+    def test_invalid_calendar_cutover_date_is_rejected(self):
+        path = self.write_plan(build_body(), date="2026-08-32")
+        self.assert_rejected(
+            path, "'date' value '2026-08-32' is not a valid calendar date"
+        )
+
+    def test_crlf_post_cutover_inventory_marker_outside_section_is_rejected(self):
+        body = (
+            ESCAPE_SENTENCE
+            + "\n\n## Scope\nEmpty claim inventory: no acceptance criterion was added.\n"
+        )
+        path = self.write_plan(body, date=CUTOVER_DATE)
+        path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
+        self.assert_rejected(
+            path, "claim inventory: plan declares no claim inventory section"
+        )
+
     def test_schema_names_the_historical_uncertified_scope(self):
         schema = (
             ROOT / "skills" / "planning" / "schemas" / "plan-schema.md"

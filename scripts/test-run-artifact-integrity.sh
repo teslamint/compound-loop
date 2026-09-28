@@ -1623,7 +1623,8 @@ class ReviewFixture:
                     "event_id": event_id,
                     "requirements": [{
                         "id": "REQ1", "source_ref": f"reviewed-head:{source}",
-                        "source_sha256": digest, "required_reviewer_class": "independent-agent",
+                        "source_sha256": digest, "layer": "integration", "owner": "U1",
+                        "required_reviewer_class": "independent-agent",
                     }],
                 }
                 scratch = self._scratch(f"caller-{slug}.json", self.ef.contract.canonical_json(record).encode("utf-8"))
@@ -1698,6 +1699,9 @@ class ReviewFixture:
         event = self.event(event_id)
         keys = [str(event["result_path"])[len(self.root) + 1:]]
         keys += [str(event[key]) for key in ("manifest_path", "dispatch_receipt_path", "authority_path", "approval_path") if event.get(key)]
+        replay_dir = self.repo / self.root / "evidence" / "replay" / self._slug(event_id)
+        if replay_dir.is_dir():
+            keys += sorted(path.relative_to(self.repo / self.root).as_posix() for path in replay_dir.iterdir() if path.is_file())
         for key in keys:
             target = self.repo / self.root / dest / "members" / key
             target.parent.mkdir(parents=True, exist_ok=True)

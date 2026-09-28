@@ -14,6 +14,7 @@ import hashlib
 import json
 import re
 import subprocess
+from datetime import date as calendar_date
 from pathlib import Path, PurePosixPath
 
 from phase_artifact_core import ArtifactBlocked
@@ -230,11 +231,19 @@ def unfenced_lines(text: str) -> list[str]:
     return lines
 
 
-def plan_date(text: str) -> str | None:
-    if not text.startswith("---\n") or "\n---\n" not in text[4:]:
-        return None
-    match = PLAN_DATE.search(text.split("---", 2)[1])
-    return match.group(1) if match else None
+def plan_date(text: str) -> str:
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    if not normalized.startswith("---\n") or "\n---\n" not in normalized[4:]:
+        block("plan-date-invalid", "missing or malformed plan frontmatter date")
+    match = PLAN_DATE.search(normalized.split("---", 2)[1])
+    if match is None:
+        block("plan-date-invalid", "missing or malformed plan frontmatter date")
+    value = match.group(1)
+    try:
+        calendar_date.fromisoformat(value)
+    except ValueError:
+        block("plan-date-invalid", f"'{value}' is not a valid calendar date")
+    return value
 
 
 def claim_shaped(line: str) -> bool:
@@ -337,10 +346,16 @@ def caller_inventory(repo: Path, root: str, head: str, event: dict[str, object],
     ids = []
     claims = []
     for row in rows:
-        if not isinstance(row, dict) or set(row) != {"id", "source_ref", "source_sha256", "required_reviewer_class"}:
+        if not isinstance(row, dict) or set(row) != {"id", "source_ref", "source_sha256", "layer", "owner", "required_reviewer_class"}:
             block("caller-requirements-invalid", "row shape")
         if not isinstance(row["id"], str) or not CLAIM_ID.fullmatch(row["id"]) or row["required_reviewer_class"] not in CLASSES:
             block("caller-requirements-invalid", f"row {row.get('id')!r}")
+        if not isinstance(row["layer"], str) or row["layer"] not in LAYERS:
+            block("caller-requirements-invalid", f"row {row['id']!r} layer")
+        owner = row["owner"]
+        if (not isinstance(owner, str) or not owner.strip() or owner != owner.strip()
+                or "\n" in owner or "\r" in owner):
+            block("caller-requirements-invalid", f"row {row['id']!r} owner")
         ids.append(row["id"])
         ref = row["source_ref"]
         if not isinstance(ref, str) or not ref.startswith("reviewed-head:"):
@@ -360,8 +375,8 @@ def caller_inventory(repo: Path, root: str, head: str, event: dict[str, object],
         if not statement:
             block("caller-requirements-invalid", f"{row['id']} source is empty")
         claims.append({
-            "id": row["id"], "source_anchor": ref, "statement": statement, "layer": None,
-            "obligation": "implementation-time", "owner": None, "gate": str(event["kind"]),
+            "id": row["id"], "source_anchor": ref, "statement": statement, "layer": row["layer"],
+            "obligation": "implementation-time", "owner": row["owner"], "gate": str(event["kind"]),
             "required_reviewer_class": row["required_reviewer_class"],
         })
     if ids != sorted(ids) or len(set(ids)) != len(ids):
@@ -558,10 +573,14 @@ def check_shape(manifest: object) -> dict:
         block("manifest-shape", "claim_inventory schema")
     for claim in inventory["claims"]:
         expect_fields(claim, CLAIM_FIELDS, "claim")
-        if claim["obligation"] not in OBLIGATIONS or claim["required_reviewer_class"] not in CLASSES:
+        if not isinstance(claim["obligation"], str) or claim["obligation"] not in OBLIGATIONS or claim["required_reviewer_class"] not in CLASSES:
             block("manifest-shape", f"claim {claim['id']!r} obligation or reviewer class")
-        if claim["layer"] is not None and claim["layer"] not in LAYERS:
+        if not isinstance(claim["layer"], str) or claim["layer"] not in LAYERS:
             block("manifest-shape", f"claim {claim['id']!r} layer")
+        owner = claim["owner"]
+        if (not isinstance(owner, str) or not owner.strip() or owner != owner.strip()
+                or "\n" in owner or "\r" in owner):
+            block("manifest-shape", f"claim {claim['id']!r} owner")
     materials = expect_fields(manifest["materials"], frozenset(("schema", "materials")), "materials")
     if materials["schema"] != MATERIALS_SCHEMA or not isinstance(materials["materials"], list):
         block("manifest-shape", "materials schema")

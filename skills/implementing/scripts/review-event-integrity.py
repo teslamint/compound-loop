@@ -16,15 +16,18 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import errno
 import fcntl
 import hashlib
 import json
 import os
 import re
 import secrets
+import stat
 import subprocess
 import sys
 import tempfile
+import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -138,20 +141,79 @@ def replace_ledger(path, text):
     os.replace(str(temporary), str(path))
 
 
+APPROVAL_LOCK_TIMEOUT_SECONDS = 5.0
+APPROVAL_LOCK_POLL_SECONDS = 0.01
+
+
+def _lock_monotonic():
+    return time.monotonic()
+
+
+def _lock_sleep(seconds):
+    time.sleep(seconds)
+
+
+def _approval_lock_directory():
+    return Path(tempfile.gettempdir()) / ("compound-loop-review-event-locks-" + str(os.geteuid()))
+
+
 @contextmanager
 def _approval_transition_lock(repo, progress_path):
     identity = (str(repo.resolve(strict=True)) + "\0" + progress_path).encode("utf-8")
     lock_name = "compound-loop-review-event-" + sha256_bytes(identity) + ".lock"
-    lock_path = Path(tempfile.gettempdir()) / lock_name
-    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
-    descriptor = os.open(str(lock_path), flags, 0o600)
+    directory = _approval_lock_directory()
     try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        os.mkdir(str(directory), 0o700)
+    except FileExistsError:
+        pass
+    except OSError as exc:
+        reject("approval-lock-invalid", str(directory) + ": " + str(exc))
+    try:
+        directory_stat = os.lstat(str(directory))
+    except OSError as exc:
+        reject("approval-lock-invalid", str(directory) + ": " + str(exc))
+    if (not stat.S_ISDIR(directory_stat.st_mode)
+            or directory_stat.st_uid != os.geteuid()
+            or directory_stat.st_mode & 0o077):
+        reject("approval-lock-invalid", str(directory) + " is not a private user-owned directory")
+
+    lock_path = directory / lock_name
+    nofollow = getattr(os, "O_NOFOLLOW", None)
+    if nofollow is None:
+        reject("approval-lock-invalid", "O_NOFOLLOW is unavailable")
+    flags = os.O_CREAT | os.O_RDWR | nofollow | getattr(os, "O_CLOEXEC", 0)
+    try:
+        descriptor = os.open(str(lock_path), flags, 0o600)
+    except OSError as exc:
+        reject("approval-lock-invalid", str(lock_path) + ": " + str(exc))
+    locked = False
+    try:
+        lock_stat = os.fstat(descriptor)
+        if (not stat.S_ISREG(lock_stat.st_mode)
+                or lock_stat.st_uid != os.geteuid()
+                or lock_stat.st_mode & 0o077):
+            reject("approval-lock-invalid", str(lock_path) + " is not a private user-owned file")
+        deadline = _lock_monotonic() + APPROVAL_LOCK_TIMEOUT_SECONDS
+        while True:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locked = True
+                break
+            except OSError as exc:
+                if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK):
+                    reject("approval-lock-unavailable", lock_name + ": " + str(exc))
+                remaining = deadline - _lock_monotonic()
+                if remaining <= 0:
+                    reject("approval-lock-timeout", lock_name)
+                _lock_sleep(min(APPROVAL_LOCK_POLL_SECONDS, remaining))
         try:
             yield
         finally:
             fcntl.flock(descriptor, fcntl.LOCK_UN)
+            locked = False
     finally:
+        if locked:
+            fcntl.flock(descriptor, fcntl.LOCK_UN)
         os.close(descriptor)
 
 
@@ -453,14 +515,36 @@ def bind_requirements(repo, progress_path, event_id, requirement_values):
     rows = []
     for value in requirement_values:
         if not isinstance(value, str):
-            raise ArgumentBlocked("--requirement must be ID=reviewed-head:<path>:<reviewer-class>")
+            raise ArgumentBlocked("--requirement must be ID=<JSON object>")
         ident, separator, selector = value.partition("=")
         if not separator or not evidence_contract.CLAIM_ID.fullmatch(ident):
             raise ArgumentBlocked("--requirement has an invalid claim ID")
-        source_ref, separator, reviewer_class = selector.rpartition(":")
-        if (not separator or not source_ref.startswith("reviewed-head:")
-                or reviewer_class not in evidence_contract.CLASSES):
-            raise ArgumentBlocked("--requirement must end in :independent-agent or :human")
+        try:
+            selector_record = json.loads(selector)
+        except json.JSONDecodeError:
+            raise ArgumentBlocked("--requirement must include a JSON object")
+        if not isinstance(selector_record, dict):
+            raise ArgumentBlocked("--requirement must include a JSON object")
+        selector_fields = {"source_ref", "layer", "owner", "required_reviewer_class"}
+        missing_fields = sorted(selector_fields - set(selector_record))
+        if missing_fields:
+            raise ArgumentBlocked("--requirement is missing " + ", ".join(missing_fields))
+        unknown_fields = sorted(set(selector_record) - selector_fields)
+        if unknown_fields:
+            raise ArgumentBlocked("--requirement has unknown fields " + ", ".join(unknown_fields))
+        source_ref = selector_record["source_ref"]
+        layer = selector_record["layer"]
+        owner = selector_record["owner"]
+        reviewer_class = selector_record["required_reviewer_class"]
+        if not isinstance(source_ref, str) or not source_ref.startswith("reviewed-head:"):
+            raise ArgumentBlocked("--requirement source_ref must use reviewed-head:<path>")
+        if not isinstance(layer, str) or layer not in evidence_contract.LAYERS:
+            raise ArgumentBlocked("--requirement layer must be unit, integration, or end-to-end")
+        if (not isinstance(owner, str) or not owner.strip() or "\n" in owner or "\r" in owner):
+            raise ArgumentBlocked("--requirement owner must be a non-empty single-line string")
+        owner = owner.strip()
+        if not isinstance(reviewer_class, str) or reviewer_class not in evidence_contract.CLASSES:
+            raise ArgumentBlocked("--requirement required_reviewer_class must be independent-agent or human")
         source_path = source_ref[len("reviewed-head:"):]
         try:
             source_path = evidence_contract.repo_relative(source_path).as_posix()
@@ -481,6 +565,8 @@ def bind_requirements(repo, progress_path, event_id, requirement_values):
             "id": ident,
             "source_ref": "reviewed-head:" + source_path,
             "source_sha256": sha256_bytes(payload),
+            "layer": layer,
+            "owner": owner,
             "required_reviewer_class": reviewer_class,
         })
     identifiers = [row["id"] for row in rows]
@@ -1176,113 +1262,143 @@ async def present_approval(repo, progress_path, event_id, observer):
 
 async def reserve_answer(repo, progress_path, event_id, observer):
     _check_observer(observer, "observed_answer")
-    root, event, _checked = _approval_context(repo, progress_path, event_id)
-    _recover_pending_publish(repo, progress_path, root, "approval-binding-mismatch")
-    state = event.get("approval_state")
-    if state == "reserved":
-        reject("answer-already-reserved", str(event.get("approval_receipt_path")))
-    if state == "consumed":
-        reject("approval-already-consumed", str(event.get("approval_path")))
-    if state == "cancelled":
-        reject("approval-cancelled", str(event.get("approval_request_path")))
-    if state != "issued":
-        reject("approval-state-conflict", event_id)
-    key = event["approval_request_path"]
-    payload = _owned_artifact(repo, root, key, event.get("approval_request_sha256"), "approval-state-conflict")
-    record = _load_record(payload, key, APPROVAL_REQUEST_SCHEMA, "approval-state-conflict")
-    request_sha256 = event["approval_request_sha256"]
-    if _stamp(now()) >= _stamp(record["expires_at"]):
-        reject("approval-expired", key)
-    slug = event_slug(event_id)
-    number = _requests_of(event)
-    receipt_key = "reviews/approvals/receipts/" + slug + "-" + str(number) + ".json"
-    owned = _owned_candidate(repo, root, receipt_key, "approval-binding-mismatch")
-    if owned is not None:
-        payload, digest = owned
-        receipt = _load_record(payload, receipt_key, ANSWER_RECEIPT_SCHEMA, "approval-binding-mismatch")
-        if payload != canonical_json(receipt).encode("utf-8"):
-            reject("approval-binding-mismatch", receipt_key + " is not canonical JSON")
+    with _approval_transition_lock(repo, progress_path):
+        root, event, _checked = _approval_context(repo, progress_path, event_id)
+        _recover_pending_publish(repo, progress_path, root, "approval-binding-mismatch")
+        state = event.get("approval_state")
+        if state == "reserved":
+            reject("answer-already-reserved", str(event.get("approval_receipt_path")))
+        if state == "consumed":
+            reject("approval-already-consumed", str(event.get("approval_path")))
+        if state == "cancelled":
+            reject("approval-cancelled", str(event.get("approval_request_path")))
+        if state != "issued":
+            reject("approval-state-conflict", event_id)
+        initial_key = event["approval_request_path"]
+        request_sha256 = event["approval_request_sha256"]
+        payload = _owned_artifact(
+            repo, root, initial_key, request_sha256, "approval-state-conflict",
+        )
+        initial_record = _load_record(
+            payload, initial_key, APPROVAL_REQUEST_SCHEMA, "approval-state-conflict",
+        )
+        if _stamp(now()) >= _stamp(initial_record["expires_at"]):
+            reject("approval-expired", initial_key)
+
     observation = await observer.observed_answer(request_sha256)
-    if (owned is not None and
-            (not isinstance(observation, dict)
-             or observation.get("request_sha256") != request_sha256
-             or observation.get("answer_state") != "observed"
-             or observation.get("answer") != "approve"
-             or observation.get("observation_ref") != receipt.get("observation_ref")
-             or observation.get("session_ref") != receipt.get("session_ref")
-             or observation.get("observed_at") != receipt.get("observed_at"))):
-        reject("approval-binding-mismatch", receipt_key + " no longer binds the live answer")
-    if not isinstance(observation, dict):
-        reject("observation-missing", request_sha256)
-    if observation.get("request_sha256") != request_sha256:
-        reject("observation-mismatch", str(observation.get("request_sha256")))
-    answer_state = observation.get("answer_state")
-    if answer_state == "declined" or observation.get("answer") == "reject":
-        reject("approval-declined", request_sha256)
-    if answer_state == "unavailable":
-        reject("observation-missing", request_sha256)
-    if answer_state not in ANSWER_STATES:
-        reject("answer-unknown", str(answer_state))
-    answer = observation.get("answer")
-    if answer not in ("approve", "reject"):
-        reject("answer-unknown", str(answer))
-    observed_at = observation.get("observed_at")
-    try:
-        _stamp(observed_at)
-    except Blocked:
-        reject("observation-mismatch", "the observation carries no canonical time")
-    if _stamp(observed_at) < _stamp(record["issued_at"]):
-        reject("observation-mismatch", "the observation predates the request")
-    observation_ref = observation.get("observation_ref")
-    session_ref = observation.get("session_ref")
-    if not isinstance(observation_ref, str) or not observation_ref:
-        reject("observation-mismatch", "the observation carries no reference")
-    if not isinstance(session_ref, str) or not session_ref:
-        reject("observation-mismatch", "the observation carries no session reference")
-    if owned is not None:
-        if any(receipt.get(field) != value for field, value in (
-            ("event_id", event_id),
-            ("request_sha256", request_sha256),
-            ("nonce", record["nonce"]),
-            ("answer", "approve"),
-            ("observation_ref", observation_ref),
-            ("session_ref", session_ref),
-            ("observed_at", observed_at),
-        )):
+    with _approval_transition_lock(repo, progress_path):
+        root, event, _checked = _approval_context(repo, progress_path, event_id)
+        _recover_pending_publish(repo, progress_path, root, "approval-binding-mismatch")
+        state = event.get("approval_state")
+        if state == "reserved":
+            reject("answer-already-reserved", str(event.get("approval_receipt_path")))
+        if state == "consumed":
+            reject("approval-already-consumed", str(event.get("approval_path")))
+        if state == "cancelled":
+            reject("approval-cancelled", str(event.get("approval_request_path")))
+        if state != "issued":
+            reject("approval-state-conflict", event_id)
+        key = event["approval_request_path"]
+        if key != initial_key or event.get("approval_request_sha256") != request_sha256:
+            reject("approval-binding-mismatch", event_id + " changed during answer observation")
+        payload = _owned_artifact(
+            repo, root, key, event.get("approval_request_sha256"), "approval-state-conflict",
+        )
+        record = _load_record(payload, key, APPROVAL_REQUEST_SCHEMA, "approval-state-conflict")
+        if _stamp(now()) >= _stamp(record["expires_at"]):
+            reject("approval-expired", key)
+        slug = event_slug(event_id)
+        number = _requests_of(event)
+        receipt_key = "reviews/approvals/receipts/" + slug + "-" + str(number) + ".json"
+        owned = _owned_candidate(repo, root, receipt_key, "approval-binding-mismatch")
+        if owned is not None:
+            payload, digest = owned
+            receipt = _load_record(payload, receipt_key, ANSWER_RECEIPT_SCHEMA, "approval-binding-mismatch")
+            if payload != canonical_json(receipt).encode("utf-8"):
+                reject("approval-binding-mismatch", receipt_key + " is not canonical JSON")
+        if (owned is not None and
+                (not isinstance(observation, dict)
+                 or observation.get("request_sha256") != request_sha256
+                 or observation.get("answer_state") != "observed"
+                 or observation.get("answer") != "approve"
+                 or observation.get("observation_ref") != receipt.get("observation_ref")
+                 or observation.get("session_ref") != receipt.get("session_ref")
+                 or observation.get("observed_at") != receipt.get("observed_at"))):
             reject("approval-binding-mismatch", receipt_key + " no longer binds the live answer")
-        reserved_at = receipt.get("reserved_at")
+        if not isinstance(observation, dict):
+            reject("observation-missing", request_sha256)
+        if observation.get("request_sha256") != request_sha256:
+            reject("observation-mismatch", str(observation.get("request_sha256")))
+        answer_state = observation.get("answer_state")
+        if answer_state == "declined" or observation.get("answer") == "reject":
+            reject("approval-declined", request_sha256)
+        if answer_state == "unavailable":
+            reject("observation-missing", request_sha256)
+        if answer_state not in ANSWER_STATES:
+            reject("answer-unknown", str(answer_state))
+        answer = observation.get("answer")
+        if answer not in ("approve", "reject"):
+            reject("answer-unknown", str(answer))
+        observed_at = observation.get("observed_at")
         try:
-            _stamp(reserved_at)
+            _stamp(observed_at)
         except Blocked:
-            reject("approval-binding-mismatch", receipt_key + " has no valid reservation time")
-    else:
-        reserved_at = now()
-        receipt = {
-            "schema": ANSWER_RECEIPT_SCHEMA,
-            "event_id": event_id,
-            "request_sha256": request_sha256,
-            "nonce": record["nonce"],
-            "answer": answer,
-            "observation_ref": observation_ref,
-            "session_ref": session_ref,
-            "observed_at": observed_at,
-            "reserved_at": reserved_at,
-        }
-        source_key = ".tmp/approvals/receipts/" + slug + "-" + str(number) + ".json"
-        digest = _publish_record(repo, progress_path, root, receipt, source_key, receipt_key, "approval-binding-mismatch")
-    timestamp = now()
-    _write_ledger(
-        repo, progress_path,
-        lambda text: _update_row(text, event_id, {
-            "approval_state": "reserved",
-            "approval_receipt_path": receipt_key,
-            "approval_receipt_sha256": digest,
-        }),
-        "reserve-answer", event_id, receipt_key, timestamp,
-    )
+            reject("observation-mismatch", "the observation carries no canonical time")
+        if _stamp(observed_at) < _stamp(record["issued_at"]):
+            reject("observation-mismatch", "the observation predates the request")
+        observation_ref = observation.get("observation_ref")
+        session_ref = observation.get("session_ref")
+        if not isinstance(observation_ref, str) or not observation_ref:
+            reject("observation-mismatch", "the observation carries no reference")
+        if not isinstance(session_ref, str) or not session_ref:
+            reject("observation-mismatch", "the observation carries no session reference")
+        if owned is not None:
+            if any(receipt.get(field) != value for field, value in (
+                ("event_id", event_id),
+                ("request_sha256", request_sha256),
+                ("nonce", record["nonce"]),
+                ("answer", "approve"),
+                ("observation_ref", observation_ref),
+                ("session_ref", session_ref),
+                ("observed_at", observed_at),
+            )):
+                reject("approval-binding-mismatch", receipt_key + " no longer binds the live answer")
+            reserved_at = receipt.get("reserved_at")
+            try:
+                _stamp(reserved_at)
+            except Blocked:
+                reject("approval-binding-mismatch", receipt_key + " has no valid reservation time")
+        else:
+            reserved_at = now()
+            receipt = {
+                "schema": ANSWER_RECEIPT_SCHEMA,
+                "event_id": event_id,
+                "request_sha256": request_sha256,
+                "nonce": record["nonce"],
+                "answer": answer,
+                "observation_ref": observation_ref,
+                "session_ref": session_ref,
+                "observed_at": observed_at,
+                "reserved_at": reserved_at,
+            }
+            source_key = ".tmp/approvals/receipts/" + slug + "-" + str(number) + ".json"
+            digest = _publish_record(
+                repo, progress_path, root, receipt, source_key, receipt_key, "approval-binding-mismatch",
+            )
+        timestamp = now()
+        _write_ledger(
+            repo, progress_path,
+            lambda text: _update_row(text, event_id, {
+                "approval_state": "reserved",
+                "approval_receipt_path": receipt_key,
+                "approval_receipt_sha256": digest,
+            }),
+            "reserve-answer", event_id, receipt_key, timestamp,
+        )
+        reservation_request_sha256 = event["approval_request_sha256"]
     recorder = getattr(observer, "record_approval_reservation", None)
     if callable(recorder):
-        await recorder(event["approval_request_sha256"], digest, receipt)
+        await recorder(reservation_request_sha256, digest, receipt)
     return {
         "receipt_path": root + "/" + receipt_key,
         "receipt_sha256": digest,

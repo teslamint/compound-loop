@@ -112,6 +112,8 @@ class MinimalProject:
                 "id": "REQ1",
                 "source_ref": "reviewed-head:tests/check.sh",
                 "source_sha256": ef.sha256((self.repo / "tests/check.sh").read_bytes()),
+                "layer": "integration",
+                "owner": "U1",
                 "required_reviewer_class": "independent-agent",
             }],
         }

@@ -418,7 +418,7 @@ class SourceContracts(unittest.TestCase):
         self.assertEqual(caught.exception.diagnostic, diagnostic, str(caught.exception))
 
     def test_missing_source_contract_blocks_before_dispatch(self):
-        fx = Fixture(plan_body="---\nschema: plan/v1\n---\n\n# No claims here\n")
+        fx = Fixture(plan_body="---\nschema: plan/v1\ndate: 2026-09-24\n---\n\n# No claims here\n")
         self.addCleanup(fx.close)
         self.blocked(fx, "source-contract-missing")
 
@@ -437,8 +437,20 @@ class SourceContracts(unittest.TestCase):
         self.addCleanup(fx.close)
         self.blocked(fx, "source-contract-invalid")
 
+    def test_manifest_claim_requires_layer_and_owner(self):
+        fx = Fixture()
+        self.addCleanup(fx.close)
+        manifest = fx.manifest(fx.collect())
+        for field in ("layer", "owner"):
+            invalid = copy.deepcopy(manifest)
+            invalid["claim_inventory"]["claims"][0][field] = None
+            with self.subTest(field=field):
+                with self.assertRaises(contract.ContractBlocked) as caught:
+                    contract.check_shape(invalid)
+                self.assertEqual(caught.exception.diagnostic, "manifest-shape")
+
     def test_reviewed_empty_inventory_requires_reason(self):
-        fx = Fixture(plan_body="---\nschema: plan/v1\n---\n\n## Claim inventory\n\nEmpty claim inventory: \n")
+        fx = Fixture(plan_body="---\nschema: plan/v1\ndate: 2026-09-24\n---\n\n## Claim inventory\n\nEmpty claim inventory: \n")
         self.addCleanup(fx.close)
         self.blocked(fx, "empty-inventory-reason")
 
@@ -457,6 +469,27 @@ class SourceContracts(unittest.TestCase):
         with self.assertRaises(contract.ContractBlocked) as caught:
             fx.collect()
         self.assertEqual(caught.exception.diagnostic, "source-contract-missing")
+
+    def test_crlf_post_cutover_inventory_marker_outside_section_blocks(self):
+        body = (
+            "---\r\nschema: plan/v1\r\nstatus: draft\r\ndate: 2026-09-24\r\n---\r\n\r\n"
+            "## Scope\r\nEmpty claim inventory: no acceptance criterion was added.\r\n"
+        )
+        fx = Fixture(plan_body=body)
+        self.addCleanup(fx.close)
+        self.blocked(fx, "source-contract-missing")
+
+    def test_invalid_calendar_plan_date_blocks_collection(self):
+        body = plan_text().replace("date: 2026-09-24", "date: 2026-08-32")
+        fx = Fixture(plan_body=body)
+        self.addCleanup(fx.close)
+        self.blocked(fx, "plan-date-invalid")
+
+    def test_missing_plan_date_blocks_collection(self):
+        body = plan_text().replace("date: 2026-09-24\n", "")
+        fx = Fixture(plan_body=body)
+        self.addCleanup(fx.close)
+        self.blocked(fx, "plan-date-invalid")
 
     def test_claim_table_outside_section_does_not_certify(self):
         table = plan_text().split("## Claim inventory\n\n", 1)[1]
@@ -510,7 +543,7 @@ class SourceContracts(unittest.TestCase):
         self.blocked(fx, "event-unknown")
 
     def test_reviewed_empty_inventory_with_reason(self):
-        fx = Fixture(plan_body="---\nschema: plan/v1\n---\n\n## Claim inventory\n\nEmpty claim inventory: documentation-only change with no behavior claim.\n")
+        fx = Fixture(plan_body="---\nschema: plan/v1\ndate: 2026-09-24\n---\n\n## Claim inventory\n\nEmpty claim inventory: documentation-only change with no behavior claim.\n")
         self.addCleanup(fx.close)
         result = fx.collect()
         manifest = fx.manifest(result)
@@ -538,8 +571,15 @@ class CallerRequirements(unittest.TestCase):
         source = self.fx.scratch("caller.json", contract.canonical_json(payload))
         phase_artifact_core.publish(self.fx.repo, PROGRESS, source, SCOPE + "/evidence/caller-requirements/standalone-fx-1.json")
 
-    def row(self, ident="REQ1", cls="independent-agent", sha=None):
-        return {"id": ident, "source_ref": "reviewed-head:docs/issue.md", "source_sha256": sha or self.issue_sha, "required_reviewer_class": cls}
+    def row(self, ident="REQ1", cls="independent-agent", sha=None, layer="integration", owner="U1"):
+        return {
+            "id": ident,
+            "source_ref": "reviewed-head:docs/issue.md",
+            "source_sha256": sha or self.issue_sha,
+            "layer": layer,
+            "owner": owner,
+            "required_reviewer_class": cls,
+        }
 
     def blocked(self, diagnostic):
         with self.assertRaises(contract.ContractBlocked) as caught:
@@ -557,7 +597,33 @@ class CallerRequirements(unittest.TestCase):
         self.assertEqual(manifest["requirements"], ["REQ1", "REQ2"])
         self.assertEqual(manifest["required_reviewer_class"], "human")
         self.assertEqual(manifest["claim_inventory"]["claims"][0]["statement"], "Imports reject duplicate keys.")
+        self.assertEqual(manifest["claim_inventory"]["claims"][0]["layer"], "integration")
+        self.assertEqual(manifest["claim_inventory"]["claims"][0]["owner"], "U1")
         contract.validate_contract(self.fx.repo, PROGRESS, result["manifest_path"])
+
+    def test_null_layer_blocks_caller_record(self):
+        self.record([self.row(layer=None)])
+        with self.assertRaises(contract.ContractBlocked) as caught:
+            self.fx.collect()
+        self.assertEqual(str(caught.exception), "caller-requirements-invalid: row 'REQ1' layer")
+
+    def test_unknown_layer_blocks_caller_record(self):
+        self.record([self.row(layer="unknown")])
+        with self.assertRaises(contract.ContractBlocked) as caught:
+            self.fx.collect()
+        self.assertEqual(str(caught.exception), "caller-requirements-invalid: row 'REQ1' layer")
+
+    def test_null_owner_blocks_caller_record(self):
+        self.record([self.row(owner=None)])
+        with self.assertRaises(contract.ContractBlocked) as caught:
+            self.fx.collect()
+        self.assertEqual(str(caught.exception), "caller-requirements-invalid: row 'REQ1' owner")
+
+    def test_empty_owner_blocks_caller_record(self):
+        self.record([self.row(owner="  ")])
+        with self.assertRaises(contract.ContractBlocked) as caught:
+            self.fx.collect()
+        self.assertEqual(str(caught.exception), "caller-requirements-invalid: row 'REQ1' owner")
 
     def test_duplicate_rows(self):
         self.record([self.row("REQ1"), self.row("REQ1")])

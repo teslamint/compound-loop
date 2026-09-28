@@ -18,7 +18,7 @@ Scope: this script checks three things, all required by schemas/plan-schema.md
      skills/compound/scripts/validate-frontmatter.py.
   2. Schema conformance — the required-keys / enum / terminal-state-evidence
      rules in schemas/plan-schema.md: `schema` pins `plan/v1`; `type`,
-     `status`, `execution` map to known enums; `date` matches YYYY-MM-DD;
+     `status`, `execution` map to known enums; `date` is a valid YYYY-MM-DD calendar date;
      `status: done` requires non-empty `completed_by`; `status: superseded`
      requires `superseded_by` resolving to an existing file; `origin`, when
      present, resolves to an existing file. Unknown fields are always valid.
@@ -41,6 +41,7 @@ import hashlib
 import os
 import re
 import sys
+from datetime import date as calendar_date
 
 TYPES = {"feat", "fix", "refactor", "chore", "docs"}
 STATUSES = {"draft", "approved", "done", "superseded"}
@@ -52,6 +53,17 @@ DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 # contract applies only to plans dated on or after the cutover so that every
 # historical approved plan body stays readable and unedited.
 MATRIX_CONTRACT_CUTOVER = "2026-09-23"
+MATRIX_CONTRACT_CUTOVER_DATE = calendar_date.fromisoformat(MATRIX_CONTRACT_CUTOVER)
+
+
+def parsed_plan_date(value: object) -> "calendar_date | None":
+    if not isinstance(value, str) or not DATE_RE.fullmatch(value):
+        return None
+    try:
+        return calendar_date.fromisoformat(value)
+    except ValueError:
+        return None
+
 MATRIX_SECTION_HEADING = "## Mutation/failure-state matrix"
 NO_CEREMONY_SENTENCE = (
     "No stateful ceremony in the deliverable; no mutation/failure-state matrix required."
@@ -107,6 +119,7 @@ def usage_fail(msg: str) -> "NoReturn":
 def extract_frontmatter(text: str) -> list[str]:
     """Return the frontmatter lines (between the two '---' delimiters), or
     raise ValueError with a diagnostic message if the delimiters are malformed."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
     lines = text.split("\n")
     if not lines or lines[0].rstrip() != "---":
         raise ValueError("file does not start with '---' frontmatter delimiter line")
@@ -239,8 +252,10 @@ def check_schema(data: dict, repo_root: str, text: str) -> list[str]:
         issues.append(f"'execution' value '{execution_val}' is not one of: {sorted(EXECUTIONS)}")
 
     date_val = scalar("date")
-    if date_val and not DATE_RE.match(date_val):
+    if date_val and not DATE_RE.fullmatch(date_val):
         issues.append(f"'date' value '{date_val}' does not match YYYY-MM-DD")
+    elif date_val and parsed_plan_date(date_val) is None:
+        issues.append(f"'date' value '{date_val}' is not a valid calendar date")
 
     if status_val == "done":
         completed_by = scalar("completed_by")
@@ -438,10 +453,10 @@ def check_claim_inventory(data: dict, text: str) -> list[str]:
     carries either one canonical claim table or one empty-inventory marker.
     """
     issues = []
-    date_val = data.get("date")
-    if not isinstance(date_val, str) or not DATE_RE.fullmatch(date_val):
+    parsed_date = parsed_plan_date(data.get("date"))
+    if parsed_date is None:
         return issues
-    if date_val < MATRIX_CONTRACT_CUTOVER:
+    if parsed_date < MATRIX_CONTRACT_CUTOVER_DATE:
         return issues
 
     lines = _unfenced_lines(text)
@@ -588,10 +603,10 @@ def check_matrix_contract(data: dict, text: str) -> list[str]:
     stateful ceremony, or that carries no matrix heading, is skipped.
     """
     issues = []
-    date_val = data.get("date")
-    if not isinstance(date_val, str) or not DATE_RE.fullmatch(date_val):
+    parsed_date = parsed_plan_date(data.get("date"))
+    if parsed_date is None:
         return issues
-    if date_val < MATRIX_CONTRACT_CUTOVER:
+    if parsed_date < MATRIX_CONTRACT_CUTOVER_DATE:
         return issues
 
     plain_text = _unfenced_text(text)

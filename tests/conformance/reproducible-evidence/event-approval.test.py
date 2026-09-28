@@ -12,6 +12,7 @@ protocol and never counts as a real observation or a real USER approval.
 from __future__ import annotations
 
 import datetime
+import fcntl
 import json
 import os
 import re
@@ -218,6 +219,114 @@ class ApprovalCase(unittest.TestCase):
 
     def row(self, event_id=EVENT):
         return self.fx.event(event_id)
+
+
+class ApprovalTransitionLock(ApprovalCase):
+    def lock_directory(self, path):
+        previous = getattr(ef.events, "_approval_lock_directory", None)
+        had_previous = hasattr(ef.events, "_approval_lock_directory")
+
+        def restore():
+            if had_previous:
+                ef.events._approval_lock_directory = previous
+            else:
+                del ef.events._approval_lock_directory
+
+        self.addCleanup(restore)
+        ef.events._approval_lock_directory = lambda: path
+
+    def lock_path(self, directory):
+        identity = (str(self.fx.repo.resolve(strict=True)) + "\0" + PROGRESS).encode("utf-8")
+        lock_name = "compound-loop-review-event-" + ef.events.sha256_bytes(identity) + ".lock"
+        return directory / lock_name
+
+    def test_precreated_loose_lock_directory_is_refused(self):
+        directory = self.fx.repo / "untrusted-lock-directory"
+        directory.mkdir(mode=0o700)
+        directory.chmod(0o777)
+        self.lock_directory(directory)
+
+        with self.assertRaises(ef.events.Blocked) as raised:
+            with ef.events._approval_transition_lock(self.fx.repo, PROGRESS):
+                pass
+        self.assertEqual(raised.exception.diagnostic, "approval-lock-invalid")
+
+    def test_precreated_foreign_owner_lock_directory_is_refused(self):
+        directory = self.fx.repo / "foreign-lock-directory"
+        directory.mkdir(mode=0o700)
+        self.lock_directory(directory)
+        original_geteuid = os.geteuid
+        self.addCleanup(setattr, os, "geteuid", original_geteuid)
+        os.geteuid = lambda: original_geteuid() + 1
+
+        with self.assertRaises(ef.events.Blocked) as raised:
+            with ef.events._approval_transition_lock(self.fx.repo, PROGRESS):
+                pass
+        self.assertEqual(raised.exception.diagnostic, "approval-lock-invalid")
+
+    def test_precreated_loose_lock_file_is_refused(self):
+        directory = self.fx.repo / "private-lock-directory"
+        directory.mkdir(mode=0o700)
+        self.lock_directory(directory)
+        path = self.lock_path(directory)
+        descriptor = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666)
+        os.close(descriptor)
+        path.chmod(0o666)
+
+        with self.assertRaises(ef.events.Blocked) as raised:
+            with ef.events._approval_transition_lock(self.fx.repo, PROGRESS):
+                pass
+        self.assertEqual(raised.exception.diagnostic, "approval-lock-invalid")
+
+    def test_held_lock_times_out_with_named_diagnostic(self):
+        directory = self.fx.repo / "private-lock-directory"
+        directory.mkdir(mode=0o700)
+        self.lock_directory(directory)
+        path = self.lock_path(directory)
+        descriptor = os.open(str(path), os.O_CREAT | os.O_RDWR, 0o600)
+        original_flock = fcntl.flock
+        original_lock_now = getattr(ef.events, "_lock_monotonic", None)
+        original_lock_sleep = getattr(ef.events, "_lock_sleep", None)
+        original_timeout = getattr(ef.events, "APPROVAL_LOCK_TIMEOUT_SECONDS", None)
+        original_poll = getattr(ef.events, "APPROVAL_LOCK_POLL_SECONDS", None)
+        had_lock_now = hasattr(ef.events, "_lock_monotonic")
+        had_lock_sleep = hasattr(ef.events, "_lock_sleep")
+        had_timeout = hasattr(ef.events, "APPROVAL_LOCK_TIMEOUT_SECONDS")
+        had_poll = hasattr(ef.events, "APPROVAL_LOCK_POLL_SECONDS")
+        original_flock(descriptor, fcntl.LOCK_EX)
+
+        def restore_lock_seams():
+            fcntl.flock = original_flock
+            original_flock(descriptor, fcntl.LOCK_UN)
+            os.close(descriptor)
+            for name, existed, value in (
+                ("_lock_monotonic", had_lock_now, original_lock_now),
+                ("_lock_sleep", had_lock_sleep, original_lock_sleep),
+                ("APPROVAL_LOCK_TIMEOUT_SECONDS", had_timeout, original_timeout),
+                ("APPROVAL_LOCK_POLL_SECONDS", had_poll, original_poll),
+            ):
+                if existed:
+                    setattr(ef.events, name, value)
+                else:
+                    delattr(ef.events, name)
+
+        self.addCleanup(restore_lock_seams)
+        simulated_time = [0.0]
+        ef.events._lock_monotonic = lambda: simulated_time[0]
+        ef.events._lock_sleep = lambda seconds: simulated_time.__setitem__(0, simulated_time[0] + seconds)
+        ef.events.APPROVAL_LOCK_TIMEOUT_SECONDS = 0.02
+        ef.events.APPROVAL_LOCK_POLL_SECONDS = 0.01
+
+        def contend_or_lock(fd, operation):
+            if operation == fcntl.LOCK_EX:
+                raise BlockingIOError("simulated blocking lock contention")
+            return original_flock(fd, operation)
+
+        fcntl.flock = contend_or_lock
+        with self.assertRaises(ef.events.Blocked) as raised:
+            with ef.events._approval_transition_lock(self.fx.repo, PROGRESS):
+                pass
+        self.assertEqual(raised.exception.diagnostic, "approval-lock-timeout")
 
 
 class ApprovalIssue(ApprovalCase):
@@ -553,6 +662,29 @@ class ApprovalReserve(ApprovalCase):
         self.assertEqual(code, 0, envelope)
         code, envelope = self.reserve(observer)
         self.assert_blocked(code, envelope, "approval-cancelled")
+
+    def test_cancellation_during_observation_prevents_reservation(self):
+        self.bound()
+        request = self.issued()
+        observer = self.observer()
+        observer.script_answer(request["request_sha256"])
+        observed_answer = observer.observed_answer
+
+        async def cancel_before_answer_returns(request_sha256):
+            code, envelope, _ = self.cancel("withdrawn during answer observation")
+            self.assertEqual(code, 0, envelope)
+            return await observed_answer(request_sha256)
+
+        observer.observed_answer = cancel_before_answer_returns
+        code, envelope = self.reserve(observer)
+        self.assert_blocked(code, envelope, "approval-cancelled")
+        self.assertEqual(self.row()["approval_state"], "cancelled")
+        self.assertFalse((self.scope_dir() / RECEIPT_ONE).exists())
+        self.assertIsNone(self.row()["approval_receipt_path"])
+
+        code, envelope = self.consume(observer)
+        self.assert_blocked_any(code, envelope, ("approval-cancelled", "approval-state-conflict"))
+        self.assertFalse((self.scope_dir() / APPROVAL).exists())
 
     def test_cli_cannot_supply_an_answer(self):
         self.bound()
