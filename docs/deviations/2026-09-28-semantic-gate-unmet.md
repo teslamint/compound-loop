@@ -23,7 +23,8 @@ The candidate policy never passed development, so the holdout never ran.
   The corpus did not converge toward controls that satisfy all 1,466 extracted policy clauses.
 
 The model runs used 61 calls: 30 under the first grant, then 31 under the second grant and its one-call extension.
-No holdout call ran.
+No candidate model call ran on the holdout.
+The holdout is not independent, though: every blind-audit round judged holdout cases, the scores were compared with their labels, and the findings drove uniform generator fixes in both splits.
 
 ## USER decision
 
@@ -45,4 +46,4 @@ The rejected alternatives were another paid dev run on corpus v4.2 and another c
 
 No release note or consumer document may claim a measured semantic-review quality bound for this feature.
 The ROADMAP carry-forward row "The frozen semantic gate (SC9) is unmet" owns the follow-up.
-A future attempt starts from dev; the holdout is still unseen and can serve as a clean held-out set.
+A future attempt needs a newly authored held-out set; the current holdout was audited against its labels and fed corpus fixes, so it cannot count as unobserved.
