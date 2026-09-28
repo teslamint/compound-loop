@@ -748,7 +748,7 @@ class MatrixT5(MatrixRow):
         record = observe_t5("success")
         self.assertEqual(record["issue_exit"], 0)
         self.assertTrue(record["gate_matches"])
-        self.assertEqual(record["ttl_seconds"], 86400)
+        self.assertEqual(record["ttl_seconds"], 3600)
         self.assertEqual(record["expected_sha256"], record["request_sha256"])
         self.assertEqual(record["approval_state"], "issued")
         self.assertEqual(record["approval_requests"], "1")

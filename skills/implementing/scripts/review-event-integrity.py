@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import fcntl
 import hashlib
 import json
 import os
@@ -23,6 +24,8 @@ import re
 import secrets
 import subprocess
 import sys
+import tempfile
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -49,7 +52,7 @@ REPLAY_RESULT_FIELDS = frozenset((
     "schema", "event_id", "claim_id", "source_revision", "material_digests", "comparison_domain",
     "stages", "outcome", "reason", "run_state", "verifier", "observed_at",
 ))
-APPROVAL_TTL_SECONDS = 86400
+APPROVAL_TTL_SECONDS = 3600
 ANSWER_STATES = ("observed", "declined", "unavailable")
 
 OID = re.compile(r"^[0-9a-f]{40}$")
@@ -133,6 +136,23 @@ def replace_ledger(path, text):
     temporary = path.with_name(path.name + ".tmp")
     temporary.write_text(text, encoding="utf-8")
     os.replace(str(temporary), str(path))
+
+
+@contextmanager
+def _approval_transition_lock(repo, progress_path):
+    identity = (str(repo.resolve(strict=True)) + "\0" + progress_path).encode("utf-8")
+    lock_name = "compound-loop-review-event-" + sha256_bytes(identity) + ".lock"
+    lock_path = Path(tempfile.gettempdir()) / lock_name
+    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    descriptor = os.open(str(lock_path), flags, 0o600)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(descriptor, fcntl.LOCK_UN)
+    finally:
+        os.close(descriptor)
 
 
 def canonical_json(value):
@@ -414,6 +434,83 @@ def allocate(repo, progress_path, kind, subject, head, re_review_of, source_revi
         repo, progress_path, lambda text: _append_row(text, row), "allocate", event_id, kind + ":" + subject, timestamp,
     )
     return {"event_id": event_id, "ordinal": ordinal, "reviewed_head": head, "result_path": result_path}, False
+
+
+def bind_requirements(repo, progress_path, event_id, requirement_values):
+    if not requirement_values:
+        raise ArgumentBlocked("bind-requirements needs at least one --requirement")
+    root, values, events = _load(repo, progress_path)
+    event = _event(events, event_id)
+    if event.get("state") != "started":
+        reject("event-not-started", event_id)
+    if values.get("plan") not in (None, "", "null") or event.get("requirements_source") != "caller-requirements":
+        reject("source-contract-ambiguous", event_id + " is not an unplanned caller-requirements event")
+    if any(event.get(field) is not None for field in ("manifest_path", "manifest_sha256", "source_inventory_sha256")):
+        reject("caller-requirements-binding-late", event_id + " already binds a manifest")
+    if str(event.get("dispatch_attempts") or "0") != "0" or event.get("dispatch_receipt_path") is not None:
+        reject("caller-requirements-binding-late", event_id + " has already been dispatched")
+
+    rows = []
+    for value in requirement_values:
+        if not isinstance(value, str):
+            raise ArgumentBlocked("--requirement must be ID=reviewed-head:<path>:<reviewer-class>")
+        ident, separator, selector = value.partition("=")
+        if not separator or not evidence_contract.CLAIM_ID.fullmatch(ident):
+            raise ArgumentBlocked("--requirement has an invalid claim ID")
+        source_ref, separator, reviewer_class = selector.rpartition(":")
+        if (not separator or not source_ref.startswith("reviewed-head:")
+                or reviewer_class not in evidence_contract.CLASSES):
+            raise ArgumentBlocked("--requirement must end in :independent-agent or :human")
+        source_path = source_ref[len("reviewed-head:"):]
+        try:
+            source_path = evidence_contract.repo_relative(source_path).as_posix()
+        except ArtifactBlocked as exc:
+            reject("material-path-invalid", str(exc))
+        if not source_path:
+            raise ArgumentBlocked("--requirement needs a reviewed-head source path")
+        payload = evidence_contract.blob_bytes(repo, event["reviewed_head"], source_path)
+        if payload is None:
+            reject("source-contract-missing", source_path + " is absent at " + event["reviewed_head"])
+        try:
+            statement = payload.decode("utf-8")
+        except UnicodeError:
+            reject("caller-requirements-invalid", source_path + " is not strict UTF-8")
+        if not statement.strip():
+            reject("caller-requirements-invalid", source_path + " is empty")
+        rows.append({
+            "id": ident,
+            "source_ref": "reviewed-head:" + source_path,
+            "source_sha256": sha256_bytes(payload),
+            "required_reviewer_class": reviewer_class,
+        })
+    identifiers = [row["id"] for row in rows]
+    if len(set(identifiers)) != len(identifiers):
+        reject("caller-requirements-invalid", "rows repeat an ID")
+    rows.sort(key=lambda row: row["id"])
+
+    record = {"schema": "caller-requirements/v1", "event_id": event_id, "requirements": rows}
+    target_key = "evidence/caller-requirements/" + event_slug(event_id) + ".json"
+    source_key = ".tmp/caller-requirements/" + event_slug(event_id) + ".json"
+    payload = canonical_json(record).encode("utf-8")
+    digest = sha256_bytes(payload)
+    _recover_pending_publish(
+        repo, progress_path, root, "caller-requirements-conflict",
+        source_key=source_key, prefix=".tmp/caller-requirements/",
+    )
+    target = guard(repo, root + "/" + target_key, root)
+    if target.exists() or target.is_symlink():
+        if target.is_symlink() or not target.is_file():
+            reject("caller-requirements-conflict", target_key + " is not a regular file")
+        if target.read_bytes() != payload:
+            reject("caller-requirements-conflict", target_key + " already holds different bytes")
+        _, _, journal = read_journal(repo, root)
+        if journal["owned"].get(target_key) != digest:
+            reject("caller-requirements-not-owned", target_key)
+        return {"requirements_path": target_key, "requirements_sha256": digest}, True
+    published = _publish_record(
+        repo, progress_path, root, record, source_key, target_key, "caller-requirements-conflict",
+    )
+    return {"requirements_path": target_key, "requirements_sha256": published}, False
 
 
 def bind_manifest(repo, progress_path, event_id, manifest):
@@ -1193,6 +1290,106 @@ async def reserve_answer(repo, progress_path, event_id, observer):
     }, False
 
 
+def _finish_consuming_answer(repo, progress_path, event_id, initial_event, request, receipt, session_ref):
+    with _approval_transition_lock(repo, progress_path):
+        root, event, checked = _approval_context(repo, progress_path, event_id)
+        state = event.get("approval_state")
+        if state == "cancelled":
+            reject("approval-cancelled", str(event.get("approval_request_path")))
+        if state == "consumed":
+            reject("approval-already-consumed", str(event.get("approval_path")))
+        if state != "reserved":
+            reject("approval-state-conflict", event_id)
+        for field in (
+            "approval_request_path", "approval_request_sha256",
+            "approval_receipt_path", "approval_receipt_sha256",
+        ):
+            if event.get(field) != initial_event.get(field):
+                reject("approval-binding-mismatch", event_id + " changed " + field)
+
+        request_key = event["approval_request_path"]
+        request_payload = _owned_artifact(
+            repo, root, request_key, event.get("approval_request_sha256"), "approval-binding-mismatch",
+        )
+        current_request = _load_record(request_payload, request_key, APPROVAL_REQUEST_SCHEMA, "approval-binding-mismatch")
+        if current_request != request or request.get("requirements") != list(checked["requirements"]):
+            reject("approval-binding-mismatch", request_key + " changed during answer consumption")
+        if _stamp(now()) >= _stamp(request["expires_at"]):
+            reject("approval-expired", request_key)
+
+        receipt_key = event["approval_receipt_path"]
+        receipt_payload = _owned_artifact(
+            repo, root, receipt_key, event.get("approval_receipt_sha256"), "approval-binding-mismatch",
+        )
+        current_receipt = _load_record(receipt_payload, receipt_key, ANSWER_RECEIPT_SCHEMA, "approval-binding-mismatch")
+        if current_receipt != receipt:
+            reject("approval-binding-mismatch", receipt_key + " changed during answer consumption")
+
+        slug = event_slug(event_id)
+        approval_key = "reviews/approvals/" + slug + ".json"
+        owned = _owned_candidate(repo, root, approval_key, "approval-binding-mismatch")
+        if owned is not None:
+            payload, digest = owned
+            approval = _load_record(payload, approval_key, APPROVAL_SCHEMA, "approval-binding-mismatch")
+            if payload != canonical_json(approval).encode("utf-8"):
+                reject("approval-binding-mismatch", approval_key + " is not canonical JSON")
+            if any(approval.get(field) != value for field, value in (
+                ("event_id", event_id),
+                ("gate_id", request["gate_id"]),
+                ("request_sha256", event["approval_request_sha256"]),
+                ("receipt_sha256", event["approval_receipt_sha256"]),
+                ("manifest_sha256", event["manifest_sha256"]),
+                ("source_inventory_sha256", event["source_inventory_sha256"]),
+                ("requirements", list(request["requirements"])),
+                ("human_requirements", list(request["human_requirements"])),
+                ("answer", "approve"),
+                ("observation_ref", receipt["observation_ref"]),
+                ("session_ref", session_ref),
+            )):
+                reject("approval-binding-mismatch", approval_key + " no longer binds the reserved answer")
+            consumed_at = approval.get("consumed_at")
+            try:
+                _stamp(consumed_at)
+            except Blocked:
+                reject("approval-binding-mismatch", approval_key + " has no valid consumption time")
+        else:
+            consumed_at = now()
+            approval = {
+                "schema": APPROVAL_SCHEMA,
+                "event_id": event_id,
+                "gate_id": request["gate_id"],
+                "request_sha256": event["approval_request_sha256"],
+                "receipt_sha256": event["approval_receipt_sha256"],
+                "manifest_sha256": event["manifest_sha256"],
+                "source_inventory_sha256": event["source_inventory_sha256"],
+                "requirements": list(request["requirements"]),
+                "human_requirements": list(request["human_requirements"]),
+                "answer": "approve",
+                "observation_ref": receipt["observation_ref"],
+                "session_ref": session_ref,
+                "consumed_at": consumed_at,
+            }
+            source_key = ".tmp/approvals/" + slug + ".json"
+            digest = _publish_record(
+                repo, progress_path, root, approval, source_key, approval_key, "approval-binding-mismatch",
+            )
+        timestamp = now()
+        _write_ledger(
+            repo, progress_path,
+            lambda text: _update_row(text, event_id, {
+                "approval_state": "consumed",
+                "approval_path": approval_key,
+                "approval_sha256": digest,
+            }),
+            "consume-answer", event_id, approval_key, timestamp,
+        )
+        return {
+            "approval_path": root + "/" + approval_key,
+            "approval_sha256": digest,
+            "consumed_at": consumed_at,
+        }, approval
+
+
 async def consume_answer(repo, progress_path, event_id, observer):
     _check_observer(observer, "current_session", "observed_answer")
     root, event, checked = _approval_context(repo, progress_path, event_id)
@@ -1237,99 +1434,43 @@ async def consume_answer(repo, progress_path, event_id, observer):
     if (not isinstance(observation, dict) or observation.get("observation_ref") != receipt.get("observation_ref")
             or observation.get("answer") != "approve" or observation.get("answer_state") != "observed"):
         reject("observation-mismatch", str(event.get("approval_request_sha256")))
-    slug = event_slug(event_id)
-    approval_key = "reviews/approvals/" + slug + ".json"
-    owned = _owned_candidate(repo, root, approval_key, "approval-binding-mismatch")
-    if owned is not None:
-        payload, digest = owned
-        approval = _load_record(payload, approval_key, APPROVAL_SCHEMA, "approval-binding-mismatch")
-        if payload != canonical_json(approval).encode("utf-8"):
-            reject("approval-binding-mismatch", approval_key + " is not canonical JSON")
-        if any(approval.get(field) != value for field, value in (
-            ("event_id", event_id),
-            ("gate_id", request["gate_id"]),
-            ("request_sha256", event["approval_request_sha256"]),
-            ("receipt_sha256", event["approval_receipt_sha256"]),
-            ("manifest_sha256", event["manifest_sha256"]),
-            ("source_inventory_sha256", event["source_inventory_sha256"]),
-            ("requirements", list(request["requirements"])),
-            ("human_requirements", list(request["human_requirements"])),
-            ("answer", "approve"),
-            ("observation_ref", receipt["observation_ref"]),
-            ("session_ref", session_ref),
-        )):
-            reject("approval-binding-mismatch", approval_key + " no longer binds the reserved answer")
-        consumed_at = approval.get("consumed_at")
-        try:
-            _stamp(consumed_at)
-        except Blocked:
-            reject("approval-binding-mismatch", approval_key + " has no valid consumption time")
-    else:
-        consumed_at = now()
-        approval = {
-            "schema": APPROVAL_SCHEMA,
-            "event_id": event_id,
-            "gate_id": request["gate_id"],
-            "request_sha256": event["approval_request_sha256"],
-            "receipt_sha256": event["approval_receipt_sha256"],
-            "manifest_sha256": event["manifest_sha256"],
-            "source_inventory_sha256": event["source_inventory_sha256"],
-            "requirements": list(request["requirements"]),
-            "human_requirements": list(request["human_requirements"]),
-            "answer": "approve",
-            "observation_ref": receipt["observation_ref"],
-            "session_ref": session_ref,
-            "consumed_at": consumed_at,
-        }
-        source_key = ".tmp/approvals/" + slug + ".json"
-        digest = _publish_record(repo, progress_path, root, approval, source_key, approval_key, "approval-binding-mismatch")
-    timestamp = now()
-    _write_ledger(
-        repo, progress_path,
-        lambda text: _update_row(text, event_id, {
-            "approval_state": "consumed",
-            "approval_path": approval_key,
-            "approval_sha256": digest,
-        }),
-        "consume-answer", event_id, approval_key, timestamp,
+    result, approval = _finish_consuming_answer(
+        repo, progress_path, event_id, event, request, receipt, session_ref,
     )
     recorder = getattr(observer, "record_approval_consumption", None)
     if callable(recorder):
-        await recorder(event["approval_request_sha256"], digest, approval)
-    return {
-        "approval_path": root + "/" + approval_key,
-        "approval_sha256": digest,
-        "consumed_at": consumed_at,
-    }, False
+        await recorder(event["approval_request_sha256"], result["approval_sha256"], approval)
+    return result, False
 
 
 def cancel_approval(repo, progress_path, event_id, reason):
     if not isinstance(reason, str) or not reason.strip():
         raise ArgumentBlocked("cancel-approval requires a nonempty reason")
-    root, event, _checked = _approval_context(repo, progress_path, event_id)
-    state = event.get("approval_state")
-    if state == "consumed":
-        reject("approval-already-consumed", str(event.get("approval_path")))
-    approval_key = "reviews/approvals/" + event_slug(event_id) + ".json"
-    if _owned_candidate(repo, root, approval_key, "approval-binding-mismatch") is not None:
-        reject("approval-already-consumed", approval_key)
-    if state == "cancelled":
+    with _approval_transition_lock(repo, progress_path):
+        root, event, _checked = _approval_context(repo, progress_path, event_id)
+        state = event.get("approval_state")
+        if state == "consumed":
+            reject("approval-already-consumed", str(event.get("approval_path")))
+        approval_key = "reviews/approvals/" + event_slug(event_id) + ".json"
+        if _owned_candidate(repo, root, approval_key, "approval-binding-mismatch") is not None:
+            reject("approval-already-consumed", approval_key)
+        if state == "cancelled":
+            return {
+                "cancelled_request_sha256": event.get("approval_request_sha256"),
+                "reason": reason,
+            }, True
+        if state not in ("issued", "reserved"):
+            reject("approval-state-conflict", event_id)
+        timestamp = now()
+        _write_ledger(
+            repo, progress_path,
+            lambda text: _update_row(text, event_id, {"approval_state": "cancelled"}),
+            "cancel-approval", event_id, reason, timestamp,
+        )
         return {
             "cancelled_request_sha256": event.get("approval_request_sha256"),
             "reason": reason,
-        }, True
-    if state not in ("issued", "reserved"):
-        reject("approval-state-conflict", event_id)
-    timestamp = now()
-    _write_ledger(
-        repo, progress_path,
-        lambda text: _update_row(text, event_id, {"approval_state": "cancelled"}),
-        "cancel-approval", event_id, reason, timestamp,
-    )
-    return {
-        "cancelled_request_sha256": event.get("approval_request_sha256"),
-        "reason": reason,
-    }, False
+        }, False
 
 
 # Completion, dispositions, and gates (U2.3) ---------------------------------
@@ -1470,12 +1611,23 @@ def _check_inventory(inventory, diagnostic, label):
 
 def _body_manifest(body, diagnostic):
     first = body.split(b"\n", 1)[0]
+
+    def unique_object(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate JSON key")
+            result[key] = value
+        return result
+
     try:
-        manifest = json.loads(first.decode("utf-8"))
+        manifest = json.loads(first.decode("utf-8"), object_pairs_hook=unique_object)
     except (UnicodeError, ValueError):
-        reject(diagnostic, "reviewer body has no review-body/v1 manifest line")
+        reject(diagnostic, "reviewer body has no unambiguous review-body/v1 manifest line")
     if not isinstance(manifest, dict) or set(manifest) != {"schema", "outcome", "finding_inventory"} or manifest["schema"] != "review-body/v1":
         reject(diagnostic, "reviewer body manifest is not review-body/v1")
+    if first != canonical_json(manifest).encode("utf-8")[:-1]:
+        reject(diagnostic, "reviewer body manifest line is not canonical JSON")
     if manifest["outcome"] not in BODY_OUTCOMES:
         reject(diagnostic, "reviewer body outcome " + str(manifest["outcome"]) + " is unknown")
     _check_inventory(manifest["finding_inventory"], diagnostic, "reviewer body")
@@ -1608,6 +1760,8 @@ def _consumed_approval_chain(repo, progress_path, root, event, checked, authorit
             raise Blocked("approval-required", "request expiry differs from its issued time")
     except Blocked:
         reject("approval-required", request_key + " has invalid request times")
+    if _stamp(now()) >= expires:
+        reject("approval-expired", request_key)
 
     receipt_payload = _owned_artifact(
         repo, root, receipt_key, event.get("approval_receipt_sha256"), "approval-required",
@@ -2059,17 +2213,22 @@ def _legacy_source(repo, root, source, adoption_key):
     _, _, state = read_journal(repo, root)
     payload = _owned_artifact(repo, root, adoption_key, state["owned"].get(adoption_key), "legacy-adoption-invalid")
     adoption = _load_record(payload, adoption_key, LEGACY_ADOPTION_SCHEMA, "legacy-adoption-invalid")
+    source_outcome = source.get("outcome")
+    source_inventory = _field_json(source, "finding_inventory", [])
+    if source_outcome not in BODY_OUTCOMES:
+        reject("legacy-adoption-invalid", str(source["id"]) + " has no recorded legacy outcome")
+    _check_inventory(source_inventory, "legacy-adoption-invalid", "legacy source")
     expected = {
         "schema": LEGACY_ADOPTION_SCHEMA,
         "source_event": source["id"],
         "result_path": source["result_path"],
         "result_sha256": source.get("result_sha256"),
         "reviewed_head": source["reviewed_head"],
-        "outcome": adoption.get("outcome"),
-        "finding_inventory": adoption.get("finding_inventory"),
+        "outcome": source_outcome,
+        "finding_inventory": source_inventory,
     }
-    if adoption != expected or adoption["outcome"] not in BODY_OUTCOMES:
-        reject("legacy-adoption-invalid", adoption_key + " does not bind " + str(source["id"]))
+    if adoption != expected:
+        reject("legacy-adoption-invalid", adoption_key + " does not match source metadata for " + str(source["id"]))
     _check_inventory(adoption["finding_inventory"], "legacy-adoption-invalid", "legacy adoption")
     try:
         result = guard(repo, source["result_path"], root)
@@ -2456,6 +2615,11 @@ def parser():
     allocate_parser.add_argument("--head", required=True)
     allocate_parser.add_argument("--re-review-of")
     allocate_parser.add_argument("--source-review-event")
+    requirements_parser = subs.add_parser("bind-requirements")
+    requirements_parser.add_argument("--repo", required=True)
+    requirements_parser.add_argument("--progress-path", required=True)
+    requirements_parser.add_argument("--event", required=True)
+    requirements_parser.add_argument("--requirement", action="append", required=True)
     bind_parser = subs.add_parser("bind-manifest")
     bind_parser.add_argument("--repo", required=True)
     bind_parser.add_argument("--progress-path", required=True)
@@ -2556,6 +2720,8 @@ async def invoke(argv, observer=None):
                 repo, args.progress_path, args.kind, args.subject, args.head,
                 args.re_review_of, args.source_review_event,
             )
+        elif args.operation == "bind-requirements":
+            result, reused = bind_requirements(repo, args.progress_path, args.event, args.requirement)
         elif args.operation == "bind-manifest":
             result, reused = bind_manifest(repo, args.progress_path, args.event, args.manifest)
         elif args.operation == "dispatch":

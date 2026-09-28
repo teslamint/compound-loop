@@ -1089,6 +1089,24 @@ class AnchoredGateHuman(AnchoredGate):
         self.assertTrue((self.fx.repo / ef.SCOPE / restored / "members" / approval).is_file())
         paths = [item["path"] for item in json.loads((self.fx.repo / ef.SCOPE / restored / "generation.json").read_bytes())["members"]]
         self.assertIn(approval, paths)
+    def test_persisted_human_gate_expires_at_the_request_boundary(self):
+        event_id, _, restored = self.anchored()
+        code, envelope = self.gate("set-gate", event_id, restored)
+        self.assertEqual(code, 0, envelope)
+        request = self.fx.event(event_id)["approval_request_path"]
+        record = json.loads((self.fx.repo / ef.SCOPE / request).read_bytes())
+
+        original = ef.events.now
+        self.addCleanup(setattr, ef.events, "now", original)
+        ef.events.now = lambda: shift(record["expires_at"], -1)
+        code, envelope = self.gate("verify-gate", event_id, restored)
+        self.assertEqual(code, 0, envelope)
+
+        before = self.fx.ledger_bytes()
+        ef.events.now = lambda: record["expires_at"]
+        code, envelope = self.gate("verify-gate", event_id, restored)
+        self.assertEqual((code, envelope.get("diagnostic")), (1, "approval-expired"), envelope)
+        self.assertEqual(self.fx.ledger_bytes(), before)
 
 
 class SealingObserver(ef.FixtureObserver):
@@ -1196,6 +1214,27 @@ class AuthorityRegression(AuthorityCase):
         self.assert_blocked(code, envelope, "finding-still-present")
         self.assertIsNone(self.row(source)["source_adoption_path"], self.row(source))
 
+    def test_review_body_rejects_duplicate_manifest_keys(self):
+        observer = ef.FixtureObserver()
+        body = (
+            b'{"schema":"review-body/v1","outcome":"blocked",'
+            b'"finding_inventory":[{"fingerprint":"fp-p0","severity":"P0","source":"review-body"}],'
+            b'"outcome":"clean","finding_inventory":[]}\nReviewer notes.\n'
+        )
+        event_id, _ = self.spawn(observer, body)
+        before = self.fx.ledger_bytes()
+        code, envelope = self.complete(event_id, observer)
+        self.assert_blocked(code, envelope, "review-body-invalid")
+        self.assertEqual(self.fx.ledger_bytes(), before)
+
+    def test_review_body_requires_a_canonical_manifest_line(self):
+        observer = ef.FixtureObserver()
+        body = b'{ "schema": "review-body/v1", "outcome": "clean", "finding_inventory": [] }\nReviewer notes.\n'
+        event_id, _ = self.spawn(observer, body)
+        code, envelope = self.complete(event_id, observer)
+        self.assert_blocked(code, envelope, "review-body-invalid")
+        self.assertEqual(self.row(event_id)["state"], "started")
+
     def test_a_fingerprint_the_frontmatter_cannot_hold_is_rejected(self):
         observer = ef.FixtureObserver()
         event_id, body_source = self.spawn(observer, ef.review_body("actionable", [ef.finding("x---y", "P1")]))
@@ -1283,6 +1322,23 @@ class AuthorityRegression(AuthorityCase):
         self.assertEqual(self.row(event_id)["result_sha256"], digest)
         return digest
 
+    def test_a_legacy_adoption_cannot_erase_recorded_findings(self):
+        source, _ = self.approved(outcome="actionable", inventory=[ef.finding("fp-a", "P1")])
+        re_review, _ = self.approved(outcome="clean", inventory=[], re_review_of=source)
+        self.rebind_result(source, b"legacy pre-wrapper review output\nfinding: fp-a P1\n")
+        adoption = self.forged_adoption(source)
+        published = self.publish_as_user(SCOPE + "/" + adoption, SCOPE + "/reviews/adoptions/erased.json")
+        self.assertEqual(published.returncode, 0, published.stderr)
+
+        before = self.fx.ledger_bytes()
+        code, envelope = self.fx.run(
+            "verify-re-review", "--event", re_review, "--legacy-adoption", "reviews/adoptions/erased.json",
+        )
+        self.assert_blocked(code, envelope, "legacy-adoption-invalid")
+        self.assertIn("source metadata", envelope["detail"], envelope)
+        self.assertEqual(self.fx.ledger_bytes(), before)
+        self.assertIsNone(self.row(source)["source_adoption_path"], self.row(source))
+
     def test_a_pre_wrapper_source_adopts_once_and_then_reuses(self):
         """A genuine legacy adoption is bound to the source, and a replay is a no-op."""
         source, _ = self.approved(outcome="actionable", inventory=[ef.finding("fp-a", "P1")])
@@ -1296,8 +1352,8 @@ class AuthorityRegression(AuthorityCase):
             "result_path": row["result_path"],
             "result_sha256": digest,
             "reviewed_head": row["reviewed_head"],
-            "outcome": "clean",
-            "finding_inventory": [],
+            "outcome": "actionable",
+            "finding_inventory": [ef.finding("fp-a", "P1")],
         }
         self.fx.write(SCOPE + "/.tmp/adoption.json",
                       json.dumps(adoption, sort_keys=True, separators=(",", ":")) + "\n")
@@ -1329,7 +1385,7 @@ class AuthorityRegression(AuthorityCase):
         self.fx.write(SCOPE + "/.tmp/adoption.json", json.dumps({
             "schema": ADOPTION_SCHEMA, "source_event": source, "result_path": row["result_path"],
             "result_sha256": digest, "reviewed_head": row["reviewed_head"],
-            "outcome": "clean", "finding_inventory": [],
+            "outcome": "actionable", "finding_inventory": [ef.finding("fp-a", "P1")],
         }, sort_keys=True, separators=(",", ":")) + "\n")
         self.assertEqual(self.publish_as_user(SCOPE + "/.tmp/adoption.json",
                                              SCOPE + "/reviews/adoptions/one.json").returncode, 0)

@@ -205,6 +205,127 @@ class EventAllocateReviewPhase(EventCase):
         )
 
 
+class CallerRequirementsBinding(EventCase):
+    phase = "review"
+
+    def test_bind_requirements_publishes_owned_sorted_source_rows_idempotently(self):
+        code, allocated = self.fx.allocate()
+        self.assertEqual(code, 0, allocated)
+        event_id = allocated["event_id"]
+        sources = {
+            "REQ2": ("src.txt", "independent-agent"),
+            "REQ1": ("tests/check.sh", "human"),
+        }
+        args = []
+        for ident, (path, reviewer_class) in sources.items():
+            args.extend(("--requirement", ident + "=reviewed-head:" + path + ":" + reviewer_class))
+
+        code, envelope, _stderr = self.fx.cli("bind-requirements", "--event", event_id, *args)
+        self.assertEqual(code, 0, envelope)
+        self.assertFalse(envelope["reused"], envelope)
+        row = self.fx.event(event_id)
+        self.assertEqual(row["state"], "started")
+        self.assertIsNone(row["manifest_path"])
+        target = "evidence/caller-requirements/" + event_id.replace(":", "-") + ".json"
+        payload = (self.fx.repo / SCOPE / target).read_bytes()
+        record = json.loads(payload)
+        self.assertEqual([item["id"] for item in record["requirements"]], ["REQ1", "REQ2"])
+        for item in record["requirements"]:
+            path = item["source_ref"].split(":", 1)[1]
+            source = ef.contract.blob_bytes(self.fx.repo, self.fx.head, path)
+            self.assertEqual(item["source_sha256"], hashlib.sha256(source).hexdigest())
+        self.assertEqual(self.fx.journal()["owned"][target], hashlib.sha256(payload).hexdigest())
+
+        before = self.fx.ledger_bytes()
+        code, envelope = self.fx.run("bind-requirements", "--event", event_id, *args)
+        self.assertEqual(code, 0, envelope)
+        self.assertTrue(envelope["reused"], envelope)
+        self.assertEqual(self.fx.ledger_bytes(), before)
+
+        collected = self.fx.collect(event_id)
+        self.assertEqual(collected["manifest_path"], SCOPE + "/evidence/manifests/" + event_id.replace(":", "-") + ".json")
+        code, envelope = self.fx.bind(event_id, collected["manifest_path"])
+        self.assertEqual(code, 0, envelope)
+        code, envelope = self.fx.run("bind-requirements", "--event", event_id, *args)
+        self.assert_blocked(code, envelope, "caller-requirements-binding-late")
+        code, envelope = self.fx.dispatch(event_id, ef.FixtureObserver())
+        self.assertEqual(code, 0, envelope)
+
+    def test_bind_requirements_rejects_duplicate_ids(self):
+        code, allocated = self.fx.allocate()
+        self.assertEqual(code, 0, allocated)
+        code, envelope = self.fx.run(
+            "bind-requirements", "--event", allocated["event_id"],
+            "--requirement", "REQ1=reviewed-head:src.txt:independent-agent",
+            "--requirement", "REQ1=reviewed-head:tests/check.sh:human",
+        )
+        self.assert_blocked(code, envelope, "caller-requirements-invalid")
+
+    def test_bind_requirements_refuses_events_with_a_plan(self):
+        planned = ef.EventFixture(phase="plan")
+        self.addCleanup(planned.close)
+        code, allocated = planned.allocate()
+        self.assertEqual(code, 0, allocated)
+        code, envelope = planned.run(
+            "bind-requirements", "--event", allocated["event_id"],
+            "--requirement", "REQ1=reviewed-head:src.txt:independent-agent",
+        )
+        self.assert_blocked(code, envelope, "source-contract-ambiguous")
+
+    def test_bind_requirements_refuses_different_existing_bytes(self):
+        code, allocated = self.fx.allocate()
+        self.assertEqual(code, 0, allocated)
+        event_id = allocated["event_id"]
+        source = ef.contract.blob_bytes(self.fx.repo, self.fx.head, "src.txt")
+        record = {
+            "schema": "caller-requirements/v1",
+            "event_id": event_id,
+            "requirements": [{
+                "id": "REQ1",
+                "source_ref": "reviewed-head:src.txt",
+                "source_sha256": hashlib.sha256(source).hexdigest(),
+                "required_reviewer_class": "human",
+            }],
+        }
+        scratch = self.fx.write(SCOPE + "/.tmp/conflicting-requirements.json", ef.events.canonical_json(record))
+        target = SCOPE + "/evidence/caller-requirements/" + event_id.replace(":", "-") + ".json"
+        ef.phase_artifact_core.publish(
+            self.fx.repo, PROGRESS, scratch.relative_to(self.fx.repo).as_posix(), target,
+        )
+        code, envelope = self.fx.run(
+            "bind-requirements", "--event", event_id,
+            "--requirement", "REQ1=reviewed-head:src.txt:independent-agent",
+        )
+        self.assert_blocked(code, envelope, "caller-requirements-conflict")
+
+    def test_bind_requirements_rejects_non_utf8_source_bytes(self):
+        source = self.fx.repo / "claim.txt"
+        source.write_bytes(b"\xff\n")
+        ef.git(self.fx.repo, "add", "claim.txt")
+        ef.git(self.fx.repo, "commit", "-q", "-m", "invalid claim encoding")
+        self.fx.head = ef.git(self.fx.repo, "rev-parse", "HEAD")
+        code, allocated = self.fx.allocate()
+        self.assertEqual(code, 0, allocated)
+        code, envelope = self.fx.run(
+            "bind-requirements", "--event", allocated["event_id"],
+            "--requirement", "REQ1=reviewed-head:claim.txt:independent-agent",
+        )
+        self.assert_blocked(code, envelope, "caller-requirements-invalid")
+
+    def test_bind_requirements_rejects_empty_source_text(self):
+        source = self.fx.repo / "claim.txt"
+        source.write_bytes(b" \n\t\n")
+        ef.git(self.fx.repo, "add", "claim.txt")
+        ef.git(self.fx.repo, "commit", "-q", "-m", "empty claim text")
+        self.fx.head = ef.git(self.fx.repo, "rev-parse", "HEAD")
+        code, allocated = self.fx.allocate()
+        self.assertEqual(code, 0, allocated)
+        code, envelope = self.fx.run(
+            "bind-requirements", "--event", allocated["event_id"],
+            "--requirement", "REQ1=reviewed-head:claim.txt:independent-agent",
+        )
+        self.assert_blocked(code, envelope, "caller-requirements-invalid")
+
 class EventEnvelope(EventCase):
     def test_ok_envelope_has_exactly_the_contract_keys(self):
         code, envelope, stderr = self.fx.cli("allocate", "--kind", "standalone", "--subject", FEATURE, "--head", self.fx.head)

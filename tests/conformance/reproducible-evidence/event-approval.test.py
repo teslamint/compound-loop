@@ -41,7 +41,7 @@ APPROVAL = "reviews/approvals/" + SLUG + ".json"
 REQUEST_SCHEMA = "semantic-review-approval-request/v1"
 RECEIPT_SCHEMA = "semantic-review-answer-receipt/v1"
 APPROVAL_SCHEMA = "semantic-review-approval/v1"
-TTL_SECONDS = 86400
+TTL_SECONDS = 3600
 
 APPROVAL_STATES = (None, "issued", "reserved", "consumed", "cancelled")
 
@@ -668,6 +668,22 @@ class ApprovalConsume(ApprovalCase):
         code, envelope = self.consume(observer)
         self.assert_blocked_any(code, envelope, ("approval-cancelled", "approval-state-conflict"))
 
+
+    def test_cancellation_during_observation_wins_over_consumption(self):
+        self.bound()
+        observer, _, _ = self.reserved()
+        current_session = observer.current_session
+
+        async def cancel_then_return_session():
+            code, envelope, _ = self.cancel("withdrawn during answer check")
+            self.assertEqual(code, 0, envelope)
+            return await current_session()
+
+        observer.current_session = cancel_then_return_session
+        code, envelope = self.consume(observer)
+        self.assert_blocked(code, envelope, "approval-cancelled")
+        self.assertEqual(self.row()["approval_state"], "cancelled")
+        self.assertFalse((self.scope_dir() / APPROVAL).exists())
 
 class ApprovalCancel(ApprovalCase):
     def test_cancel_requires_a_nonempty_reason(self):
