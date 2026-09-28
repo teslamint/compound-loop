@@ -95,7 +95,7 @@ def commit_into_ref(fx, path, payload):
     return commit
 
 
-def crafted_member_bundle(fx, member_path, suffix):
+def crafted_member_bundle(fx, member_path, suffix, record_payload=None):
     """Build a bundle whose raw Git tree contains one hostile member path."""
     hostile = fx.custody / ("hostile-" + suffix)
     hostile.mkdir()
@@ -123,7 +123,9 @@ def crafted_member_bundle(fx, member_path, suffix):
 
     member_bytes = b"hostile member\n"
     member = {"path": member_path, "sha256": sha256_bytes(member_bytes), "size": len(member_bytes)}
-    record_payload = store.canonical_json({"schema": store.GENERATION_SCHEMA, "members": [member]}).encode("utf-8")
+    record_payload = record_payload if record_payload is not None else store.canonical_json(
+        {"schema": store.GENERATION_SCHEMA, "members": [member]}
+    ).encode("utf-8")
     generation = sha256_bytes(record_payload)
     tree_path = "members/" + member_path
     if member_path.startswith("/") or "//" in member_path:
@@ -631,6 +633,68 @@ class RestoreTests(CustodyCase):
         self.assert_blocked(fx.restore, "generation-invalid", "0" * 64, destination, bundle)
         self.assertFalse(destination.exists())
 
+    def test_restore_retries_short_member_writes(self):
+        fx = self.fixture()
+        observer = ef.FixtureObserver()
+        generation = fx.archive(fx.completed(observer))["generation_sha256"]
+        fx.export(generation)
+        record_path = "generations/" + generation + "/generation.json"
+        expected = fx.ref_blob(record_path)
+        destination = fx.custody / "short-write"
+        real_member = store._write_member
+        real_write = os.write
+        shortened = []
+
+        def write_short_once(fd, payload):
+            if not shortened:
+                shortened.append(True)
+                return real_write(fd, bytes(payload)[:-1])
+            return real_write(fd, payload)
+
+        def short_member(directory, path, *args):
+            store.os.write = write_short_once
+            try:
+                return real_member(directory, path, *args)
+            finally:
+                store.os.write = real_write
+
+        with patch_store("_write_member", short_member):
+            fx.restore(generation, destination)
+        self.assertTrue(shortened)
+        self.assertEqual((destination / "generation.json").read_bytes(), expected)
+
+    def test_restore_blocks_malformed_generation_record_shapes_before_writing(self):
+        fx = self.fixture(profile=False)
+        malformed = (
+            b"[]",
+            store.canonical_json({"schema": store.GENERATION_SCHEMA, "members": [
+                {"path": [], "sha256": "0" * 64, "size": 1},
+            ]}).encode("utf-8"),
+            store.canonical_json({"schema": store.GENERATION_SCHEMA, "members": [
+                {"path": "safe/path", "sha256": [], "size": 1},
+            ]}).encode("utf-8"),
+            store.canonical_json({"schema": store.GENERATION_SCHEMA, "members": [
+                {"path": "safe/path", "sha256": "0" * 64, "size": "1"},
+            ]}).encode("utf-8"),
+        )
+        real_member = store._write_member
+        for index, payload in enumerate(malformed):
+            with self.subTest(index=index):
+                generation, bundle = crafted_member_bundle(
+                    fx, "safe/path", "shape-" + str(index), record_payload=payload,
+                )
+                destination = fx.custody / ("malformed-" + str(index))
+                writes = []
+
+                def record_write(*args):
+                    writes.append(args[1])
+                    return real_member(*args)
+
+                with patch_store("_write_member", record_write):
+                    self.assert_blocked(fx.restore, "generation-invalid", generation, destination, bundle)
+                self.assertEqual(writes, [])
+                self.assertFalse(destination.exists())
+
     def test_restore_rejects_handmade_tree_member_paths_before_writing(self):
         fx = self.fixture(profile=False)
         for index, member_path in enumerate(("../escape", "/abs", "a//b")):
@@ -664,16 +728,19 @@ class RestoreTests(CustodyCase):
         self.assertEqual(after["custody"], "anchored")
         self.assertEqual(after["bundle_tip"], fx.ref_tip())
 
-    def test_export_rerun_clears_partial_and_collision(self):
+    def test_export_preserves_and_blocks_an_unowned_partial_collision(self):
         fx = self.fixture()
         observer = ef.FixtureObserver()
         generation = fx.archive(fx.completed(observer))["generation_sha256"]
         partial = fx.bundle_root / ("." + generation + ".bundle.partial")
-        partial.write_bytes(b"garbage\n")
+        partial.write_bytes(b"foreign keep\n")
+        final = fx.bundle_root / (generation + ".bundle")
+        self.assert_blocked(fx.export, "bundle-collision", generation)
+        self.assertEqual(partial.read_bytes(), b"foreign keep\n")
+        self.assertFalse(final.exists())
+        partial.unlink()
         first = fx.export(generation)
-        self.assertFalse(partial.exists())
-        final = Path(first["bundle_path"])
-        self.assertTrue(final.is_file())
+        self.assertTrue(Path(first["bundle_path"]).is_file())
         final.write_bytes(b"not a bundle\n")
         self.assert_blocked(fx.export, "bundle-collision", generation)
         self.assertEqual(final.read_bytes(), b"not a bundle\n")
@@ -961,6 +1028,29 @@ class RestoreTests(CustodyCase):
         self.assertEqual(packet["local_oid"], tip)
         self.assertEqual(packet["command"], ["git", "push", "custody", tip + ":" + cf.EVIDENCE_REF])
         self.assertEqual(ef.git(fx.remote, "for-each-ref", "--format=%(refname) %(objectname)"), "")
+
+    def test_verify_remote_cli_requires_consent_before_ls_remote(self):
+        fx = self.fixture()
+        observer = ef.FixtureObserver()
+        fx.archive(fx.completed(observer))
+        packet_path = fx.custody / "push-packet.json"
+        packet_path.write_text(json.dumps(store.prepare_push(fx.repo)), encoding="utf-8")
+        real_git = store._git
+        remote_calls = []
+
+        def track_remote(repo, *args, **kwargs):
+            if args[:1] == ("ls-remote",):
+                remote_calls.append(args)
+            return real_git(repo, *args, **kwargs)
+
+        with patch_store("_git", track_remote):
+            code, envelope = store.run([
+                "verify-remote", "--repo", str(fx.repo), "--progress-path", ef.PROGRESS,
+                "--packet", str(packet_path),
+            ])
+        self.assertEqual((code, envelope["state"], envelope["diagnostic"]),
+                         (1, "blocked", "remote-consent-required"), envelope)
+        self.assertEqual(remote_calls, [])
 
     def test_prepare_fetch_packet_schema(self):
         fx = self.fixture()

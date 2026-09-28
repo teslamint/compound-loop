@@ -10,6 +10,13 @@ from __future__ import annotations
 
 import asyncio
 import sys
+import hashlib
+import json
+import os
+import socket
+import subprocess
+import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -21,6 +28,7 @@ import custody_fixture as cf  # noqa: E402
 import event_fixture as ef  # noqa: E402
 
 observer_module = ef.load("evidence_observer", "evidence_observer.py")
+session_module = ef.load("native_evidence_session", "native-evidence-session.py")
 ObserverSession = observer_module.ObserverSession
 Refused = observer_module.ObserverRefused
 
@@ -147,6 +155,109 @@ class SessionCase(unittest.TestCase):
             "stage_results_sha256": worker.run["stage_results_sha256"], "approval_request_sha256": None,
             "approval_receipt_sha256": None, "approval_sha256": None,
         }
+
+
+class ProcessSafetyTests(SessionCase):
+    def test_mcp_request_id_cannot_escape_its_connection_directory(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            connection_root = root / "connections"
+            connection_root.mkdir()
+            socket_path = root / "relay.sock"
+            listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            listener.bind(str(socket_path))
+            listener.listen(1)
+            process = subprocess.Popen(
+                [sys.executable, str(Path(session_module.__file__)), "serve-mcp", "--mode", "replay",
+                 "--socket", str(socket_path), "--connection-root", str(connection_root)],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            )
+            peer = None
+            try:
+                peer, _ = listener.accept()
+                directory = next(connection_root.iterdir())
+                (directory / "tool-call-").mkdir()
+                victim = connection_root / "escape.json"
+                victim.write_text("keep\n", encoding="utf-8")
+                process.stdin.write((json.dumps({
+                    "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                    "params": {"protocolVersion": "2025-11-25", "capabilities": {}},
+                }) + "\n").encode("utf-8"))
+                process.stdin.flush()
+                self.assertIn(b'"result"', process.stdout.readline())
+                process.stdin.write((json.dumps({
+                    "jsonrpc": "2.0", "id": "/../../escape", "method": "tools/call",
+                    "params": {"name": "run_replay", "arguments": {}},
+                }) + "\n").encode("utf-8"))
+                process.stdin.flush()
+                relay_file = peer.makefile("rb")
+                relayed = json.loads(relay_file.readline())
+                self.assertEqual(relayed["op"], "replay")
+                peer.sendall(b'{"text":"observed"}\n')
+                self.assertIn(b'"observed"', process.stdout.readline())
+                self.assertEqual(victim.read_text(encoding="utf-8"), "keep\n")
+                recordings = list(directory.glob("tool-call-*.json"))
+                self.assertEqual(len(recordings), 1)
+                record = json.loads(recordings[0].read_text(encoding="utf-8"))
+                self.assertEqual(record["request"]["id"], "/../../escape")
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+                process.communicate(timeout=5)
+                if peer is not None:
+                    peer.close()
+                listener.close()
+
+    def test_sigterm_closes_the_native_worker(self):
+        client = self.custody.custody / "signal-client"
+        client.mkdir()
+        executable = client / "fake-claude"
+        pid_path = client / "worker.pid"
+        stopped_path = client / "worker-stopped"
+        version = "9.9.0"
+        executable.write_text(
+            "#!" + sys.executable + "\n"
+            "import pathlib, signal, sys, time\n"
+            "if sys.argv[1:] == ['--version']:\n"
+            "    print(" + repr(version + " (Claude Code)") + ")\n"
+            "    raise SystemExit(0)\n"
+            "pathlib.Path(" + repr(str(pid_path)) + ").write_text(str(__import__('os').getpid()))\n"
+            "def stop(signum, frame):\n"
+            "    pathlib.Path(" + repr(str(stopped_path)) + ").write_text('stopped')\n"
+            "    raise SystemExit(0)\n"
+            "signal.signal(signal.SIGTERM, stop)\n"
+            "while True:\n"
+            "    time.sleep(0.05)\n",
+            encoding="utf-8",
+        )
+        executable.chmod(0o755)
+        form = self.custody.custody / "form"
+        form.mkdir()
+        for key, value in (
+            ("claudeexecutable", str(executable)),
+            ("claudeversion", version),
+            ("claudesha256", hashlib.sha256(executable.read_bytes()).hexdigest()),
+            ("formdirectory", str(form)),
+        ):
+            ef.git(self.fx.repo, "config", "--local", "compound-loop-native." + key, value)
+        event_id = self.fx.bound_event()
+        process = subprocess.Popen(
+            [sys.executable, str(Path(session_module.__file__)), "--repo", str(self.fx.repo),
+             "--progress-path", ef.PROGRESS, "--event", event_id, "--harness", "claude",
+             "--client-allowance", "1"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        deadline = time.monotonic() + 10
+        while not pid_path.exists() and process.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.02)
+        if not pid_path.exists():
+            process.terminate()
+            stdout, stderr = process.communicate(timeout=10)
+            self.fail("native worker was not launched: " + stdout + stderr)
+        process.terminate()
+        stdout, stderr = process.communicate(timeout=10)
+        self.assertEqual(process.returncode, 1, stdout + stderr)
+        self.assertTrue(stopped_path.exists(), stdout + stderr)
 
 
 class OrderingTests(SessionCase):

@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 import uuid
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -118,7 +119,145 @@ class ReplayFixture(object):
         self.fx.close()
 
 
+class EngineSelectorTests(unittest.TestCase):
+    def test_docker_commands_bind_to_the_verified_endpoint_and_recheck_daemon(self):
+        endpoint = "unix:///tmp/fake-docker.sock"
+        observed = {"endpoint": endpoint, "daemon": "daemon-1"}
+        profile = {
+            "dockerexecutable": "/fake/docker",
+            "dockerimage": "sha256:" + "a" * 64,
+            "dockercontext": "fixture-context",
+            "dockerendpoint": endpoint,
+            "dockerdaemonid": "daemon-1",
+        }
+        original_resolve, original_capture = runner._resolve_executable, runner._capture
+
+        def capture(argv, what, timeout=60.0):
+            if "context" in argv and "inspect" in argv:
+                return json.dumps([{"Endpoints": {"docker": {"Host": observed["endpoint"]}}}])
+            if "info" in argv:
+                return observed["daemon"]
+            if argv[-1:] == ["version"]:
+                return "Docker fixture"
+            if "image" in argv and "inspect" in argv:
+                return json.dumps([{"RootFS": {"Layers": ["layer-a"]}}])
+            raise AssertionError((what, argv))
+
+        runner._resolve_executable = lambda _profile, _engine: "/fake/docker"
+        runner._capture = capture
+        try:
+            resolved = runner.resolve_engine(profile, "docker")
+            self.assertEqual(resolved["prefix"], ["/fake/docker", "--host", endpoint])
+            observed["daemon"] = "daemon-changed"
+            with self.assertRaises(runner.RunnerBlocked) as caught:
+                runner._revalidate_engine(profile, resolved)
+            self.assertEqual(caught.exception.diagnostic, "engine-identity-mismatch")
+        finally:
+            runner._resolve_executable, runner._capture = original_resolve, original_capture
+
+    def test_podman_commands_bind_and_revalidate_the_selected_connection(self):
+        uri = "unix:///tmp/fake-podman.sock"
+        connection = {"uri": uri}
+        host = {
+            "hostname": "host-a", "os": "linux", "arch": "arm64", "kernel": "kernel-a",
+            "distribution": {"distribution": "distro-a", "version": "1"},
+            "remoteSocket": {"path": "/tmp/fake-podman.sock"},
+        }
+        profile = {
+            "podmanexecutable": "/fake/podman",
+            "podmanimage": "sha256:" + "b" * 64,
+            "podmanhostidentity": "host-a|linux|arm64|kernel-a|distro-a|1|/tmp/fake-podman.sock",
+            "podmanversion": "5.0",
+            "podmanmachineidentity": "machine-a|created-a",
+        }
+        original_resolve, original_capture = runner._resolve_executable, runner._capture
+
+        def capture(argv, what, timeout=60.0):
+            if "system" in argv and "connection" in argv:
+                return json.dumps([{
+                    "Name": "fixture-local", "URI": connection["uri"], "IsMachine": True, "Default": True,
+                }])
+            if "machine" in argv and "inspect" in argv:
+                return json.dumps([{
+                    "Name": "machine-a", "Created": "created-a",
+                    "ConnectionInfo": {"PodmanSocket": {"Path": "/tmp/fake-podman.sock"}},
+                }])
+            if "info" in argv and "--format" in argv:
+                return json.dumps({"host": host, "version": {"Version": "5.0"}})
+            if argv[-1:] == ["version"]:
+                return "Podman fixture"
+            if "image" in argv and "inspect" in argv:
+                return json.dumps([{"RootFS": {"Layers": ["layer-a"]}}])
+            raise AssertionError((what, argv))
+
+        runner._resolve_executable = lambda _profile, _engine: "/fake/podman"
+        runner._capture = capture
+        try:
+            resolved = runner.resolve_engine(profile, "podman")
+            self.assertEqual(resolved["prefix"], ["/fake/podman", "--connection", "fixture-local"])
+            connection["uri"] = "unix:///tmp/changed-podman.sock"
+            with self.assertRaises(runner.RunnerBlocked) as caught:
+                runner._revalidate_engine(profile, resolved)
+            self.assertEqual(caught.exception.diagnostic, "engine-identity-mismatch")
+        finally:
+            runner._resolve_executable, runner._capture = original_resolve, original_capture
+
+
 class EngineBoundaryTests(unittest.TestCase):
+    def test_sigterm_runs_replay_resource_cleanup(self):
+        fixture = ReplayFixture()
+        self.addCleanup(fixture.close)
+        created = fixture.repo / ".runner-resource-created"
+        cleaned = fixture.repo / ".runner-resource-cleaned"
+        child = r'''
+import importlib.util, json, pathlib, sys, time
+spec = importlib.util.spec_from_file_location("runner_child", sys.argv[1])
+runner = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(runner)
+created, cleaned = pathlib.Path(sys.argv[5]), pathlib.Path(sys.argv[6])
+runner.resolve_engines = lambda profile: dict(
+    (name, {"engine": name, "executable": "fake", "version": "fixture", "context": None,
+            "endpoint": None, "daemon_identity": {}, "image_id": "sha256:" + "a" * 64,
+            "layers": [], "prefix": ["fake", name]})
+    for name in ("podman", "docker")
+)
+runner._revalidate_engine = lambda profile, resolved: None
+runner.owned_names = lambda *args: ([], [])
+def setup(*args):
+    created.write_text("owned")
+    while True:
+        time.sleep(0.05)
+runner._run_setup = setup
+def cleanup(owned, results):
+    cleaned.write_text("cleanup")
+    if created.exists():
+        created.unlink()
+    return {"remaining": [], "argv": [], "exit": 0, "duration_ms": 0,
+            "stdout_sha256": runner.sha256_bytes(b""), "stderr_sha256": runner.sha256_bytes(b""),
+            "truncated": False, "timed_out": False}
+runner._run_cleanup = cleanup
+print(json.dumps(runner.run_replay(sys.argv[2], sys.argv[3], sys.argv[4], "podman")))
+'''
+        process = subprocess.Popen(
+            [sys.executable, "-c", child, str(Path(runner.__file__).resolve()), str(fixture.repo),
+             ef.PROGRESS, fixture.manifest, str(created), str(cleaned)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        deadline = time.monotonic() + 10
+        while not created.exists() and process.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.02)
+        if not created.exists():
+            process.terminate()
+            stdout, stderr = process.communicate(timeout=10)
+            detail = json.loads(stdout).get("diagnostic", "no result") if stdout else "no result"
+            self.fail("replay setup did not create its owned resource: " + detail + stderr)
+        process.terminate()
+        stdout, stderr = process.communicate(timeout=10)
+        self.assertEqual(process.returncode, 0, stderr)
+        self.assertTrue(cleaned.exists())
+        self.assertFalse(created.exists())
+        self.assertEqual(json.loads(stdout)["diagnostic"], "replay-interrupted")
+
     def assert_no_acceptance(self, result):
         self.assertNotIn("accepted", result)
         self.assertNotIn("accepted", result.values())

@@ -86,7 +86,7 @@ Store each profile in the repository's local Git config with `git config --local
 
 - [`evidence_store.py`](skills/implementing/scripts/evidence_store.py) `export` writes a bundle. `restore` restores a generation. `discard-restore` removes only a destination covered by its restore claim.
 - `prepare-push` and `prepare-fetch` create transfer packets; neither command performs network transfer.
-- Obtain first-hand USER consent before `verify-remote`; it runs `git ls-remote` against the configured remote.
+- `verify-remote` always blocks with `remote-consent-required` before it contacts a remote, because no native path records first-hand USER consent for `git ls-remote` yet. Use an exported bundle for durable custody.
 - Actual outward push or fetch requires separate first-hand USER consent. Provider calls require separate first-hand USER consent.
 - Human approval counts only for the USER's first-hand answer through a native surface. Each surface shows the review body verbatim and its SHA-256 before the request.
 - Container engines, kernels, repository custody, and orchestrator identity sources are trusted prerequisites.

@@ -61,8 +61,7 @@ def clean_event_resources(fixture):
         resolved = runner.resolve_engine(profile, engine)
         prefix = boundary.owned_prefix(fixture, engine)
         containers, volumes = matching_resources(engine, prefix)
-        remaining.extend(runner.clean_owned(resolved["executable"], engine, resolved["context"],
-                                            containers + volumes))
+        remaining.extend(runner.clean_owned(resolved, containers + volumes))
     return remaining
 
 

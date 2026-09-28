@@ -397,7 +397,10 @@ def _generation_at(repo, commit, generation):
         return None
     if sha256_bytes(payload) != generation:
         reject("generation-invalid", generation + " record bytes differ from its digest")
-    return json.loads(payload.decode("utf-8")), payload
+    record = json.loads(payload.decode("utf-8"))
+    if not isinstance(record, dict):
+        reject("generation-invalid", generation + " record is not an object")
+    return record, payload
 
 
 # Archive ---------------------------------------------------------------------------
@@ -696,7 +699,9 @@ def export_generation(repo, generation, bundle_out=None):
         worktree = _worktree(repo)
         if resolved == worktree or worktree in resolved.parents:
             reject("bundle-destination-invalid", "a bundle inside the producer worktree is not durable")
-    temporary = directory / ("." + final.name + ".partial")
+    legacy_temporary = directory / ("." + final.name + ".partial")
+    if os.path.lexists(legacy_temporary):
+        reject("bundle-collision", str(legacy_temporary) + " is not an owned temporary bundle")
     anchor = _anchors(repo, tip).get("anchors/" + generation + ".json")
     custody = "anchored" if bundle_out is None and anchor is not None else "archived-local"
     result = {"generation_sha256": generation, "bundle_path": str(final), "custody": custody}
@@ -711,25 +716,22 @@ def export_generation(repo, generation, bundle_out=None):
         if held is None or not _commit_exists(repo, held) or _git(repo, "merge-base", "--is-ancestor", held, tip, check=False).returncode:
             reject("bundle-collision", str(final) + " holds different content")
         replace = True
-    if os.path.lexists(temporary):
-        if not stat.S_ISREG(os.lstat(temporary).st_mode):
-            reject("bundle-collision", str(temporary) + " is not an owned temporary bundle")
-        os.unlink(temporary)
-    _git(repo, "bundle", "create", "-q", str(temporary), EVIDENCE_REF)
+    temporary_dir = Path(tempfile.mkdtemp(prefix="." + final.name + ".", suffix=".partial", dir=str(directory)))
+    temporary = temporary_dir / "bundle"
     try:
+        _git(repo, "bundle", "create", "-q", str(temporary), EVIDENCE_REF)
         if os.path.getsize(temporary) > MAX_BUNDLE_BYTES:
             reject("restore-limit-exceeded", "the bundle exceeds 1 GiB")
         if _bundle_heads(repo, temporary) != {EVIDENCE_REF: tip}:
             reject("bundle-invalid", str(temporary) + " does not hold the evidence tip")
-    except StoreBlocked:
-        os.unlink(temporary)
-        raise
-    if replace:
-        _publish_bundle(temporary, final, replace=True)
-    else:
-        _publish_bundle(temporary, final)
-    result.update({"bundle_sha256": _file_sha256(final), "bundle_tip": tip, "reused": False})
-    return result
+        if replace:
+            _publish_bundle(temporary, final, replace=True)
+        else:
+            _publish_bundle(temporary, final)
+        result.update({"bundle_sha256": _file_sha256(final), "bundle_tip": tip, "reused": False})
+        return result
+    finally:
+        shutil.rmtree(str(temporary_dir), ignore_errors=True)
 
 
 def _file_sha256(path):
@@ -791,7 +793,7 @@ def _write_member(directory, path, oid, size, digest, repo):
             if written > size:
                 reject("restore-limit-exceeded", path + " streams more bytes than recorded")
             hasher.update(chunk)
-            os.write(handle, chunk)
+            _write_all(handle, chunk)
     finally:
         process.stdout.close()
         if process.poll() is None:
@@ -985,7 +987,9 @@ def restore_generation(repo, generation, destination, bundle=None):
             reject("restore-limit-exceeded", "more than 10,000 members")
         total = 0
         for item in members:
-            if not isinstance(item, dict) or set(item) != {"path", "sha256", "size"} or not isinstance(item["size"], int):
+            if (not isinstance(item, dict) or set(item) != {"path", "sha256", "size"}
+                    or not isinstance(item["path"], str) or not isinstance(item["sha256"], str)
+                    or not re.fullmatch(r"[0-9a-f]{64}", item["sha256"]) or type(item["size"]) is not int):
                 reject("generation-invalid", "member entry shape")
             _check_member_path(item["path"])
             if item["size"] < 0 or item["size"] > MAX_MEMBER_BYTES:
@@ -1281,9 +1285,7 @@ def run(argv):
         elif args.operation == "prepare-fetch":
             result = prepare_fetch(args.repo)
         else:
-            with open(args.packet, "rb") as handle:
-                packet = json.loads(handle.read().decode("utf-8"))
-            result = verify_remote(args.repo, args.progress_path, packet)
+            reject("remote-consent-required", "verify-remote needs first-hand USER consent through a supported native path")
     except ArgumentBlocked as exc:
         return 2, {"schema": ENVELOPE_SCHEMA, "operation": operation, "state": "argument-error",
                    "diagnostic": "invalid-arguments", "detail": str(exc)}

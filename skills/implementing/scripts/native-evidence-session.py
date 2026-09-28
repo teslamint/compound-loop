@@ -24,9 +24,11 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import secrets
 import socket
 import sys
+import signal
 import uuid
 from pathlib import Path
 
@@ -57,8 +59,12 @@ APPROVAL_RECORDED = "The USER response went to the review controller."
 
 def serve_mcp(mode, socket_path, connection_root):
     connection = "connection-" + secrets.token_hex(16)
-    directory = Path(connection_root) / connection
+    connection_root = Path(connection_root).resolve()
+    directory = connection_root / connection
     directory.mkdir(parents=True, exist_ok=False)
+    directory = directory.resolve(strict=True)
+    if connection_root not in directory.parents:
+        raise ValueError("connection directory escaped its root")
     relay = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     relay.connect(socket_path)
     replies = relay.makefile("rb")
@@ -74,7 +80,16 @@ def serve_mcp(mode, socket_path, connection_root):
         return reply if isinstance(reply, dict) else {"error": "relay-closed"}
 
     def record(name, value):
-        (directory / name).write_text(json.dumps(value, indent=2, sort_keys=True) + "\n")
+        if not isinstance(name, str) or Path(name).name != name or name in ("", ".", ".."):
+            raise ValueError("unsafe connection record name")
+        target = directory / name
+        if target.parent.resolve(strict=True) != directory:
+            raise ValueError("connection record escaped its directory")
+        fd = os.open(
+            str(target), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600,
+        )
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(value, indent=2, sort_keys=True) + "\n")
 
     def send(value):
         sys.stdout.write(json.dumps(value, separators=(",", ":")) + "\n")
@@ -89,6 +104,7 @@ def serve_mcp(mode, socket_path, connection_root):
     capabilities = {}
     pending = None
     used = False
+    tool_call_sequence = 0
     while True:
         raw = sys.stdin.buffer.readline(LINE_LIMIT + 1)
         if not raw:
@@ -130,7 +146,9 @@ def serve_mcp(mode, socket_path, connection_root):
                 error(request_id, -32602, "unknown tool")
                 continue
             reply = ask({"op": "replay", "arguments": params.get("arguments") if params.get("arguments") is not None else {}})
-            record("tool-call-" + str(request_id) + ".json", {"request": message, "reply": reply})
+            tool_call_sequence += 1
+            record("tool-call-" + format(tool_call_sequence, "06d") + ".json",
+                   {"request": message, "reply": reply})
             if "text" in reply:
                 result(request_id, {"content": [{"type": "text", "text": reply["text"]}], "isError": False})
             else:
@@ -222,8 +240,24 @@ async def run_controller(repo, progress_path, event_id, harness, client_allowanc
         if session is not None:
             await session.close()
 
+async def _run_controller_with_sigterm(repo, progress_path, event_id, harness, client_allowance, terminal=None):
+    """Cancel the controller task on SIGTERM so run_controller closes its live session."""
+    loop = asyncio.get_running_loop()
+    task = asyncio.current_task()
+    try:
+        loop.add_signal_handler(signal.SIGTERM, task.cancel)
+    except (NotImplementedError, RuntimeError):
+        return _blocked("native-signal-handler-unavailable", "the event loop cannot handle SIGTERM")
+    try:
+        return await run_controller(repo, progress_path, event_id, harness, client_allowance, terminal)
+    except asyncio.CancelledError:
+        return _blocked("native-controller-interrupted", "SIGTERM requested graceful controller shutdown")
+    finally:
+        loop.remove_signal_handler(signal.SIGTERM)
+
 
 def main(argv=None):
+
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv[:1] == ["serve-mcp"]:
         parser = argparse.ArgumentParser(prog="native-evidence-session.py serve-mcp")
@@ -240,7 +274,9 @@ def main(argv=None):
     parser.add_argument("--harness", choices=("claude", "codex"), required=True)
     parser.add_argument("--client-allowance", type=int, default=0)
     args = parser.parse_args(argv)
-    decision = asyncio.run(run_controller(args.repo, args.progress_path, args.event, args.harness, args.client_allowance))
+    decision = asyncio.run(_run_controller_with_sigterm(
+        args.repo, args.progress_path, args.event, args.harness, args.client_allowance,
+    ))
     print(json.dumps({"schema": CONTROLLER_SCHEMA, "event_id": args.event, "harness": args.harness, "decision": decision},
                      sort_keys=True, separators=(",", ":")))
     return 0 if decision["state"] in ("completed", "accepted") else 1

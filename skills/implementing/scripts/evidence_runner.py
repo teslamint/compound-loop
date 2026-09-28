@@ -16,6 +16,7 @@ from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 import re
 import selectors
+import signal
 import shutil
 import subprocess
 import sys
@@ -234,10 +235,15 @@ def _engine_env():
     return {key: value for key, value in os.environ.items() if key not in ENGINE_CONNECTION_VARS}
 
 
-def engine_prefix(executable, engine, context=None):
+def engine_prefix(executable, engine, context=None, endpoint=None, connection=None):
     prefix = [executable]
     if engine == "docker":
-        prefix += ["--context", context]
+        if endpoint is not None:
+            prefix += ["--host", endpoint]
+        else:
+            prefix += ["--context", context]
+    elif engine == "podman" and connection is not None:
+        prefix += ["--connection", connection]
     return prefix
 
 
@@ -434,10 +440,12 @@ def observed_profile(docker_context):
         values[engine + "sha256"] = _file_sha256(executable)
     podman = engine_prefix(values["podmanexecutable"], "podman")
     connection = _podman_default_connection(podman)
-    values["podmanmachineidentity"] = _observed_podman_machine(podman, connection)
-    values["podmanhostidentity"], values["podmanversion"] = _observed_podman_info(podman)
-    docker = engine_prefix(values["dockerexecutable"], "docker", docker_context)
-    values["dockerendpoint"] = _observed_docker_endpoint(docker, docker_context)
+    bound_podman = engine_prefix(values["podmanexecutable"], "podman", connection=connection["name"])
+    values["podmanmachineidentity"] = _observed_podman_machine(bound_podman, connection)
+    values["podmanhostidentity"], values["podmanversion"] = _observed_podman_info(bound_podman)
+    docker_context_prefix = engine_prefix(values["dockerexecutable"], "docker", docker_context)
+    values["dockerendpoint"] = _observed_docker_endpoint(docker_context_prefix, docker_context)
+    docker = engine_prefix(values["dockerexecutable"], "docker", endpoint=values["dockerendpoint"])
     values["dockerdaemonid"] = _capture(docker + ["info", "--format", "{{.ID}}"], "docker daemon identity")
     return values
 
@@ -452,7 +460,7 @@ def _docker_endpoint(prefix, context, profile):
     return endpoint
 
 
-def _verify_daemon(profile, prefix, engine):
+def _verify_daemon(profile, prefix, engine, expected_connection=None):
     if engine == "docker":
         expected = _required_pin(profile, "dockerdaemonid")
         identity = _capture(prefix + ["info", "--format", "{{.ID}}"], "docker daemon identity")
@@ -461,7 +469,11 @@ def _verify_daemon(profile, prefix, engine):
         return {"id": identity}
     expected_identity = _required_pin(profile, "podmanhostidentity")
     expected_version = _required_pin(profile, "podmanversion")
-    connection = _podman_default_connection(prefix)
+    inventory_prefix = engine_prefix(prefix[0], "podman")
+    connection = _podman_default_connection(inventory_prefix)
+    if expected_connection is not None and (
+            connection["name"] != expected_connection["name"] or connection["uri"] != expected_connection["uri"]):
+        block("engine-identity-mismatch", "podman default connection changed during verification")
     machine_identity = _podman_machine_identity(profile, prefix, connection)
     identity, version = _observed_podman_info(prefix)
     if identity != expected_identity or version != expected_version:
@@ -477,13 +489,20 @@ def resolve_engine(profile, engine):
     executable = _resolve_executable(profile, engine)
     image = profile.get(engine + "image")
     context = None
+    connection = None
+    endpoint = None
     if engine == "docker":
         context = _required_pin(profile, "dockercontext")
     if not image or not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
         block("engine-profile-invalid", "image ID for " + engine + " must be a full sha256 digest")
-    prefix = engine_prefix(executable, engine, context)
-    endpoint = _docker_endpoint(prefix, context, profile) if engine == "docker" else None
-    daemon_identity = _verify_daemon(profile, prefix, engine)
+    if engine == "docker":
+        context_prefix = engine_prefix(executable, engine, context)
+        endpoint = _docker_endpoint(context_prefix, context, profile)
+        prefix = engine_prefix(executable, engine, endpoint=endpoint)
+    else:
+        connection = _podman_default_connection(engine_prefix(executable, engine))
+        prefix = engine_prefix(executable, engine, connection=connection["name"])
+    daemon_identity = _verify_daemon(profile, prefix, engine, expected_connection=connection)
     version_output = _capture(prefix + ["version"], engine + " version")
     image_output = _capture(prefix + ["image", "inspect", image], engine + " image inspect")
     try:
@@ -495,7 +514,24 @@ def resolve_engine(profile, engine):
         block("engine-unavailable", engine + " image has no filesystem layers")
     return {"engine": engine, "executable": executable, "version": version_output,
             "context": context, "endpoint": endpoint, "daemon_identity": daemon_identity,
-            "image_id": image, "layers": layers, "prefix": prefix}
+            "connection_name": connection["name"] if connection is not None else None,
+            "image_id": image, "layers": layers, "prefix": prefix, "_profile": profile}
+
+
+def _revalidate_engine(profile, resolved):
+    """Confirm that the bound endpoint still has the daemon identity resolved earlier."""
+    engine = resolved["engine"]
+    if engine == "docker":
+        if resolved["endpoint"] != _required_pin(profile, "dockerendpoint"):
+            block("engine-identity-mismatch", "docker endpoint differs from the resolved endpoint")
+        identity = _verify_daemon(profile, resolved["prefix"], engine)
+    else:
+        connection = _podman_default_connection(engine_prefix(resolved["executable"], "podman"))
+        if connection["name"] != resolved["connection_name"] or connection["uri"] != resolved["daemon_identity"]["connection"]:
+            block("engine-identity-mismatch", "podman default connection changed after resolution")
+        identity = _verify_daemon(profile, resolved["prefix"], engine, expected_connection=connection)
+    if identity != resolved["daemon_identity"]:
+        block("engine-identity-mismatch", engine + " daemon identity changed after resolution")
 
 
 def resolve_engines(profile):
@@ -854,16 +890,16 @@ def _aggregate_records(stage, records, stdout_parts, stderr_parts):
             "operations": records}
 
 
-def owned_names(prefix, executable, engine, context):
-    base = engine_prefix(executable, engine, context)
+def owned_names(prefix, resolved):
+    base = resolved["prefix"]
     containers = _capture(base + ["ps", "-a", "--format", "{{.Names}}"], "container listing").splitlines()
     volumes = _capture(base + ["volume", "ls", "--format", "{{.Name}}"], "volume listing").splitlines()
     return _owned_filter(prefix, containers), _owned_filter(prefix, volumes)
 
 
-def clean_owned(executable, engine, context, names):
+def clean_owned(resolved, names):
     """Remove only caller-supplied owned names and return any remaining names."""
-    base = engine_prefix(executable, engine, context)
+    base = resolved["prefix"]
     volumes = set(_capture(base + ["volume", "ls", "--format", "{{.Name}}"], "volume cleanup check").splitlines())
     for name in names:
         args = ["volume", "rm", name] if name in volumes else ["rm", "-f", name]
@@ -1164,6 +1200,12 @@ def _run_cleanup(owned_by_engine, results_dir):
     remaining = []
     for engine in ("podman", "docker"):
         owned = owned_by_engine[engine]
+        try:
+            _revalidate_engine(owned.resolved["_profile"], owned.resolved)
+        except RunnerBlocked:
+            remaining.extend("container " + name for name in owned.containers)
+            remaining.extend("volume " + name for name in owned.volumes)
+            continue
         for name in owned.containers:
             argv = owned.resolved["prefix"] + ["rm", "-f", name]
             operation = "cleanup-op-" + uuid.uuid4().hex
@@ -1195,6 +1237,11 @@ def _cleanup_after_interrupt(owned_by_engine):
     remaining = []
     for engine in ("podman", "docker"):
         owned = owned_by_engine[engine]
+        try:
+            _revalidate_engine(owned.resolved["_profile"], owned.resolved)
+        except RunnerBlocked:
+            remaining.extend(owned.containers + owned.volumes)
+            continue
         remaining.extend(_remaining_owned(owned.resolved, owned.containers, owned.volumes))
     return sorted(set(remaining))
 
@@ -1217,22 +1264,37 @@ def _result_from_block(generation, observations, resolved, exc, predicate=None):
 # --- replay API -------------------------------------------------------------
 
 
+def _sigterm_as_keyboard_interrupt(signum, frame):
+    raise KeyboardInterrupt()
+
+
 def run_replay(repo, progress_path, manifest_path, engine, deadline_seconds=None):
     """Validate and observe a manifest on one real engine; never return acceptance."""
     import evidence_contract
 
+    previous_handler = None
+    handler_installed = False
     try:
-        repo = Path(repo).resolve(strict=True)
-        validated = evidence_contract.validate_contract(repo, str(PurePosixPath(str(progress_path))), manifest_path)
-        scope = repo / PurePosixPath(str(progress_path)).parent.as_posix()
-        with _event_lock(scope, validated["event_id"]):
-            return _run_replay_locked(repo, progress_path, manifest_path, engine, deadline_seconds)
-    except RunnerBlocked as exc:
-        return _make_result("blocked", None, _observations(), None, diagnostic=exc.diagnostic)
-    except core.ArtifactBlocked as exc:
-        return _make_result("blocked", None, _observations(), None,
-                            diagnostic=getattr(exc, "diagnostic", None) or str(exc).partition(": ")[0])
-
+        previous_handler = signal.getsignal(signal.SIGTERM)
+        signal.signal(signal.SIGTERM, _sigterm_as_keyboard_interrupt)
+        handler_installed = True
+    except ValueError:
+        pass
+    try:
+        try:
+            repo = Path(repo).resolve(strict=True)
+            validated = evidence_contract.validate_contract(repo, str(PurePosixPath(str(progress_path))), manifest_path)
+            scope = repo / PurePosixPath(str(progress_path)).parent.as_posix()
+            with _event_lock(scope, validated["event_id"]):
+                return _run_replay_locked(repo, progress_path, manifest_path, engine, deadline_seconds)
+        except RunnerBlocked as exc:
+            return _make_result("blocked", None, _observations(), None, diagnostic=exc.diagnostic)
+        except core.ArtifactBlocked as exc:
+            return _make_result("blocked", None, _observations(), None,
+                                diagnostic=getattr(exc, "diagnostic", None) or str(exc).partition(": ")[0])
+    finally:
+        if handler_installed:
+            signal.signal(signal.SIGTERM, previous_handler)
 
 def _final_cleanup(owned_by_engine, results_dir, observations):
     """Clean this run's owned resources after an unplanned exit; return the names that remain."""
@@ -1278,11 +1340,14 @@ def _run_replay_locked(repo, progress_path, manifest_path, engine, deadline_seco
         # general compound-replay-* resource from another scope, event, or caller.
         for engine_name in ("podman", "docker"):
             item = engines[engine_name]
-            stale_containers, stale_volumes = owned_names(_resource_prefix(repo / scope, validated["event_id"], engine_name),
-                                                           item["executable"], engine_name, item["context"])
+            _revalidate_engine(profile, item)
+            stale_containers, stale_volumes = owned_names(
+                _resource_prefix(repo / scope, validated["event_id"], engine_name), item,
+            )
             stale = stale_containers + stale_volumes
             if stale:
-                remaining = clean_owned(item["executable"], engine_name, item["context"], stale)
+                _revalidate_engine(profile, item)
+                remaining = clean_owned(item, stale)
                 if remaining:
                     observations["cleanup"] = {"argv": [], "exit": 1, "duration_ms": 0,
                         "stdout_sha256": sha256_bytes(b""), "stderr_sha256": sha256_bytes(b""),
@@ -1297,12 +1362,14 @@ def _run_replay_locked(repo, progress_path, manifest_path, engine, deadline_seco
         recipe = stage_materials(repo, repo / scope, manifest, manifest["head"], staging)
         deadline = STAGE_DEADLINE_SECONDS if deadline_seconds is None else deadline_seconds
         try:
+            _revalidate_engine(profile, resolved)
             setup, volumes = _run_setup(engines, engine, owned_by_engine, staging, results_dir, deadline)
             observations["setup"] = setup
             setup["prerequisites"] = []
             dimensions = environment_dimensions(repo, repo / scope, manifest, manifest["head"])
             _run_prerequisites(resolved, owned_by_engine[engine], volumes[engine],
                                dimensions, results_dir, deadline, setup["prerequisites"])
+            _revalidate_engine(profile, resolved)
             execution = _run_recipe(resolved, owned_by_engine[engine], volumes[engine], recipe,
                                     results_dir, deadline)
             observations["execution"] = execution
