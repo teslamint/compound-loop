@@ -13,6 +13,7 @@ import sys
 import hashlib
 import json
 import os
+import select
 import socket
 import subprocess
 import tempfile
@@ -31,6 +32,60 @@ observer_module = ef.load("evidence_observer", "evidence_observer.py")
 session_module = ef.load("native_evidence_session", "native-evidence-session.py")
 ObserverSession = observer_module.ObserverSession
 Refused = observer_module.ObserverRefused
+
+def _accept_relay_connection(listener, process, timeout=5.0):
+    """Wait for a child relay without letting a dead server strand the test."""
+    deadline = time.monotonic() + timeout
+    listener.settimeout(min(0.1, timeout))
+    while True:
+        if process.poll() is not None:
+            process.communicate(timeout=1)
+            raise RuntimeError("MCP relay exited before connecting")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("MCP relay did not connect before the deadline")
+        try:
+            return listener.accept()
+        except socket.timeout:
+            pass
+
+
+def _read_relay_line(stream, process, timeout=5.0):
+    """Read one framed line while checking child liveness and a fixed deadline."""
+    deadline = time.monotonic() + timeout
+    payload = bytearray()
+    descriptor = stream.fileno()
+    while True:
+        if process.poll() is not None:
+            raise RuntimeError("MCP relay exited before returning a response")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("MCP relay response timed out")
+        ready, _, _ = select.select([descriptor], [], [], min(0.1, remaining))
+        if not ready:
+            continue
+        try:
+            chunk = os.read(descriptor, 4096)
+        except BlockingIOError:
+            continue
+        if not chunk:
+            raise RuntimeError("MCP relay closed before returning a response")
+        payload.extend(chunk)
+        newline = payload.find(b"\n")
+        if newline >= 0:
+            return bytes(payload[:newline + 1])
+
+
+def _stop_process(process):
+    if process.poll() is None:
+        process.terminate()
+    try:
+        process.communicate(timeout=5)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.communicate(timeout=5)
+
+
 
 def stage(exit_code=0, argv=()):
     return {"argv": list(argv), "exit": exit_code, "duration_ms": 1,
@@ -167,14 +222,16 @@ class ProcessSafetyTests(SessionCase):
             listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             listener.bind(str(socket_path))
             listener.listen(1)
-            process = subprocess.Popen(
-                [sys.executable, str(Path(session_module.__file__)), "serve-mcp", "--mode", "replay",
-                 "--socket", str(socket_path), "--connection-root", str(connection_root)],
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            )
+            process = None
             peer = None
             try:
-                peer, _ = listener.accept()
+                process = subprocess.Popen(
+                    [sys.executable, str(Path(session_module.__file__)), "serve-mcp", "--mode", "replay",
+                     "--socket", str(socket_path), "--connection-root", str(connection_root)],
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                )
+                peer, _ = _accept_relay_connection(listener, process)
+                peer.settimeout(5)
                 directory = next(connection_root.iterdir())
                 (directory / "tool-call-").mkdir()
                 victim = connection_root / "escape.json"
@@ -184,29 +241,47 @@ class ProcessSafetyTests(SessionCase):
                     "params": {"protocolVersion": "2025-11-25", "capabilities": {}},
                 }) + "\n").encode("utf-8"))
                 process.stdin.flush()
-                self.assertIn(b'"result"', process.stdout.readline())
+                self.assertIn(b'"result"', _read_relay_line(process.stdout, process))
                 process.stdin.write((json.dumps({
                     "jsonrpc": "2.0", "id": "/../../escape", "method": "tools/call",
                     "params": {"name": "run_replay", "arguments": {}},
                 }) + "\n").encode("utf-8"))
                 process.stdin.flush()
-                relay_file = peer.makefile("rb")
-                relayed = json.loads(relay_file.readline())
+                relayed = json.loads(_read_relay_line(peer, process))
                 self.assertEqual(relayed["op"], "replay")
                 peer.sendall(b'{"text":"observed"}\n')
-                self.assertIn(b'"observed"', process.stdout.readline())
+                self.assertIn(b'"observed"', _read_relay_line(process.stdout, process))
                 self.assertEqual(victim.read_text(encoding="utf-8"), "keep\n")
                 recordings = list(directory.glob("tool-call-*.json"))
                 self.assertEqual(len(recordings), 1)
                 record = json.loads(recordings[0].read_text(encoding="utf-8"))
                 self.assertEqual(record["request"]["id"], "/../../escape")
             finally:
-                if process.poll() is None:
-                    process.terminate()
-                process.communicate(timeout=5)
+                if process is not None:
+                    _stop_process(process)
                 if peer is not None:
                     peer.close()
                 listener.close()
+
+    def test_mcp_listener_fails_fast_when_child_exits_before_connecting(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            listener.bind(str(Path(temporary) / "relay.sock"))
+            listener.listen(1)
+            process = subprocess.Popen(
+                [sys.executable, "-c", "pass"],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            )
+            started = time.monotonic()
+            try:
+                with self.assertRaisesRegex(RuntimeError, "exited before connecting"):
+                    _accept_relay_connection(listener, process, timeout=3.0)
+                self.assertLess(time.monotonic() - started, 2.0)
+                self.assertIsNotNone(process.poll())
+            finally:
+                _stop_process(process)
+                listener.close()
+            self.assertEqual(listener.fileno(), -1)
 
     def test_sigterm_closes_the_native_worker(self):
         client = self.custody.custody / "signal-client"

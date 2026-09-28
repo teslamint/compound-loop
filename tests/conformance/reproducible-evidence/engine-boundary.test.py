@@ -11,6 +11,7 @@ import tempfile
 import unittest
 import uuid
 import time
+import types
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -201,6 +202,166 @@ class EngineSelectorTests(unittest.TestCase):
             self.assertEqual(caught.exception.diagnostic, "engine-identity-mismatch")
         finally:
             runner._resolve_executable, runner._capture = original_resolve, original_capture
+
+    def test_all_stage_launches_use_resolved_engine_selectors(self):
+        endpoint = "unix:///tmp/fake-docker.sock"
+        uri = "unix:///tmp/fake-podman.sock"
+        daemon = {"docker": "docker-daemon-a"}
+        host = {
+            "hostname": "host-a", "os": "linux", "arch": "arm64", "kernel": "kernel-a",
+            "distribution": {"distribution": "distro-a", "version": "1"},
+            "remoteSocket": {"path": "/tmp/fake-podman.sock"},
+        }
+        profile = {
+            "dockerexecutable": "/fake/docker", "dockerimage": "sha256:" + "a" * 64,
+            "dockercontext": "fixture-context", "dockerendpoint": endpoint,
+            "dockerdaemonid": "docker-daemon-a",
+            "podmanexecutable": "/fake/podman", "podmanimage": "sha256:" + "b" * 64,
+            "podmanhostidentity": "host-a|linux|arm64|kernel-a|distro-a|1|/tmp/fake-podman.sock",
+            "podmanversion": "5.0", "podmanmachineidentity": "machine-a|created-a",
+        }
+        original_resolve = runner._resolve_executable
+        original_capture = runner._capture
+        original_subprocess = runner.subprocess
+        original_revalidate = runner._revalidate_engine
+        real_popen = subprocess.Popen
+        launches = []
+        probe = json.dumps({"checks": {"mount_allowlist": True, "run_secrets_empty": True}, "mounts": []})
+
+        def capture(argv, what, timeout=60.0):
+            if argv[0] == "/fake/docker":
+                if "context" in argv and "inspect" in argv:
+                    return json.dumps([{"Endpoints": {"docker": {"Host": endpoint}}}])
+                if "info" in argv:
+                    return daemon["docker"] if argv[-1] == "{{.ID}}" else "docker-host"
+                if argv[-1:] == ["version"]:
+                    return "Docker fixture"
+                if "image" in argv and "inspect" in argv:
+                    return json.dumps([{"RootFS": {"Layers": ["layer-a"]}}])
+            if argv[0] == "/fake/podman":
+                if "system" in argv and "connection" in argv:
+                    return json.dumps([{"Name": "fixture-local", "URI": uri,
+                                        "IsMachine": True, "Default": True}])
+                if "machine" in argv and "inspect" in argv:
+                    return json.dumps([{"Name": "machine-a", "Created": "created-a",
+                                        "ConnectionInfo": {"PodmanSocket": {"Path": "/tmp/fake-podman.sock"}}}])
+                if "info" in argv:
+                    if argv[-1] == "json":
+                        return json.dumps({"host": host, "version": {"Version": "5.0"}})
+                    return "host-a"
+                if argv[-1:] == ["version"]:
+                    return "Podman fixture"
+                if "image" in argv and "inspect" in argv:
+                    return json.dumps([{"RootFS": {"Layers": ["layer-a"]}}])
+            if "ps" in argv or "volume" in argv and "ls" in argv:
+                return ""
+            raise AssertionError((what, argv))
+
+        def record_popen(argv, stdout=None, stderr=None, env=None):
+            launches.append(list(argv))
+            output = probe if runner.PROBE in argv else ""
+            child_code = "import sys; sys.stdout.write(" + repr(output) + ")"
+            return real_popen([sys.executable, "-c", child_code],
+                              stdout=stdout, stderr=stderr, env=env)
+
+        try:
+            runner._resolve_executable = lambda _profile, engine: "/fake/" + engine
+            runner._capture = capture
+            runner._revalidate_engine = lambda _profile, _resolved: None
+            runner.subprocess = types.SimpleNamespace(
+                Popen=record_popen, PIPE=subprocess.PIPE, TimeoutExpired=subprocess.TimeoutExpired,
+            )
+            engines = runner.resolve_engines(profile)
+            with tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                for selected in ("podman", "docker"):
+                    work = root / selected
+                    work.mkdir()
+                    staging = work / "staging"
+                    staging.mkdir()
+                    results = work / "results"
+                    results.mkdir()
+                    owned = {
+                        engine: runner.OwnedResources(engines[engine], work, "event-1")
+                        for engine in ENGINES
+                    }
+                    setup, volumes = runner._run_setup(
+                        engines, selected, owned, staging, results, 30.0,
+                    )
+                    self.assertEqual(setup["exit"], 0)
+                    for engine in ENGINES:
+                        runner._run_prerequisites(
+                            engines[engine], owned[engine], volumes[engine],
+                            [{"name": "fixture", "value": "ready", "prerequisite_check": "true"}],
+                            results, 30.0, [],
+                        )
+                    runner._run_recipe(engines[selected], owned[selected], volumes[selected],
+                                       "/inputs/recipe", results, 30.0)
+                    runner._run_predicate(engines[selected], owned[selected], volumes[selected], results, 30.0)
+                    cleanup = runner._run_cleanup(owned, results)
+                    self.assertEqual(cleanup["remaining"], [])
+            docker = [argv for argv in launches if argv[0] == "/fake/docker"]
+            podman = [argv for argv in launches if argv[0] == "/fake/podman"]
+            self.assertTrue(docker)
+            self.assertTrue(podman)
+            self.assertTrue(all(argv[1:3] == ["--host", endpoint] for argv in docker), docker)
+            self.assertTrue(all(argv[1:3] == ["--connection", "fixture-local"] for argv in podman), podman)
+        finally:
+            runner._resolve_executable = original_resolve
+            runner._capture = original_capture
+            runner.subprocess = original_subprocess
+            runner._revalidate_engine = original_revalidate
+
+    def test_daemon_identity_drift_blocks_before_the_first_launch(self):
+        endpoint = "unix:///tmp/fake-docker.sock"
+        observed = {"endpoint": endpoint, "daemon": "daemon-1"}
+        profile = {
+            "dockerexecutable": "/fake/docker",
+            "dockerimage": "sha256:" + "a" * 64,
+            "dockercontext": "fixture-context",
+            "dockerendpoint": endpoint,
+            "dockerdaemonid": "daemon-1",
+        }
+        original_resolve, original_capture = runner._resolve_executable, runner._capture
+        original_subprocess = runner.subprocess
+        real_popen = subprocess.Popen
+        launches = []
+
+        def capture(argv, what, timeout=60.0):
+            if "context" in argv and "inspect" in argv:
+                return json.dumps([{"Endpoints": {"docker": {"Host": observed["endpoint"]}}}])
+            if "info" in argv:
+                return observed["daemon"]
+            if argv[-1:] == ["version"]:
+                return "Docker fixture"
+            if "image" in argv and "inspect" in argv:
+                return json.dumps([{"RootFS": {"Layers": ["layer-a"]}}])
+            raise AssertionError((what, argv))
+
+        def record_popen(argv, stdout=None, stderr=None, env=None):
+            launches.append(list(argv))
+            return real_popen([sys.executable, "-c", "pass"],
+                              stdout=stdout, stderr=stderr, env=env)
+
+        runner._resolve_executable = lambda _profile, _engine: "/fake/docker"
+        runner._capture = capture
+        runner.subprocess = types.SimpleNamespace(
+            Popen=record_popen, PIPE=subprocess.PIPE, TimeoutExpired=subprocess.TimeoutExpired,
+        )
+        try:
+            resolved = runner.resolve_engine(profile, "docker")
+            observed["daemon"] = "daemon-changed"
+            with tempfile.TemporaryDirectory() as temporary:
+                results = Path(temporary)
+                owned = runner.OwnedResources(resolved, results, "event-1")
+                with self.assertRaises(runner.RunnerBlocked) as caught:
+                    runner._revalidate_engine(profile, resolved)
+                    runner._run_recipe(resolved, owned, "volume", "/inputs/recipe", results, 30.0)
+            self.assertEqual(caught.exception.diagnostic, "engine-identity-mismatch")
+            self.assertEqual(launches, [])
+        finally:
+            runner._resolve_executable, runner._capture = original_resolve, original_capture
+            runner.subprocess = original_subprocess
 
 
 class EngineBoundaryTests(unittest.TestCase):
