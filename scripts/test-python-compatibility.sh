@@ -205,6 +205,14 @@ committed|fix-event-migration-validator|skills/release-loop/scripts/validate-fix
 committed|phase-artifact-integrity-cli|skills/implementing/scripts/phase-artifact-integrity.py
 committed|release-phase-artifact-core|skills/release-loop/scripts/phase_artifact_core.py
 committed|implementing-phase-artifact-core|skills/implementing/scripts/phase_artifact_core.py
+committed|evidence-contract|skills/implementing/scripts/evidence_contract.py
+committed|evidence-observer|skills/implementing/scripts/evidence_observer.py
+committed|evidence-runner|skills/implementing/scripts/evidence_runner.py
+committed|evidence-store|skills/implementing/scripts/evidence_store.py
+committed|native-evidence-session|skills/implementing/scripts/native-evidence-session.py
+committed|replay-evidence|skills/implementing/scripts/replay-evidence.py
+committed|review-event-integrity|skills/implementing/scripts/review-event-integrity.py
+committed|reproducible-evidence-semantic-eval|tests/conformance/reproducible-evidence/semantic-eval.py
 generated|release-publication-engine|scripts/release-publication.sh|RELEASE_PUBLICATION_ENGINE_PY|RELEASE_PUBLICATION_ENGINE_PY
 REGISTRY
 }
@@ -535,7 +543,7 @@ case_endpoint_failures() {
 
 make_fixture_repo() {
   local destination="$1"
-  mkdir -p "$destination/scripts" "$destination/schemas" "$destination/skills/compound/scripts" "$destination/skills/planning/scripts" "$destination/skills/release-loop/scripts" "$destination/skills/implementing/scripts" "$destination/tmp"
+  mkdir -p "$destination/scripts" "$destination/schemas" "$destination/skills/compound/scripts" "$destination/skills/planning/scripts" "$destination/skills/release-loop/scripts" "$destination/skills/implementing/scripts" "$destination/tests/conformance/reproducible-evidence" "$destination/tmp"
   cp "$SELF" "$destination/scripts/test-python-compatibility.sh"
   cp "$ROOT/schemas/python-support.json" "$destination/schemas/python-support.json"
   cp "$ROOT/skills/compound/scripts/validate-frontmatter.py" "$destination/skills/compound/scripts/validate-frontmatter.py"
@@ -546,6 +554,14 @@ make_fixture_repo() {
   cp "$ROOT/skills/release-loop/scripts/phase_artifact_core.py" "$destination/skills/release-loop/scripts/phase_artifact_core.py"
   cp "$ROOT/skills/implementing/scripts/phase-artifact-integrity.py" "$destination/skills/implementing/scripts/phase-artifact-integrity.py"
   cp "$ROOT/skills/implementing/scripts/phase_artifact_core.py" "$destination/skills/implementing/scripts/phase_artifact_core.py"
+  cp "$ROOT/skills/implementing/scripts/evidence_contract.py" "$destination/skills/implementing/scripts/evidence_contract.py"
+  cp "$ROOT/skills/implementing/scripts/evidence_observer.py" "$destination/skills/implementing/scripts/evidence_observer.py"
+  cp "$ROOT/skills/implementing/scripts/evidence_runner.py" "$destination/skills/implementing/scripts/evidence_runner.py"
+  cp "$ROOT/skills/implementing/scripts/evidence_store.py" "$destination/skills/implementing/scripts/evidence_store.py"
+  cp "$ROOT/skills/implementing/scripts/native-evidence-session.py" "$destination/skills/implementing/scripts/native-evidence-session.py"
+  cp "$ROOT/skills/implementing/scripts/replay-evidence.py" "$destination/skills/implementing/scripts/replay-evidence.py"
+  cp "$ROOT/skills/implementing/scripts/review-event-integrity.py" "$destination/skills/implementing/scripts/review-event-integrity.py"
+  cp "$ROOT/tests/conformance/reproducible-evidence/semantic-eval.py" "$destination/tests/conformance/reproducible-evidence/semantic-eval.py"
   cp "$ROOT/scripts/release-publication.sh" "$destination/scripts/release-publication.sh"
 }
 
@@ -569,7 +585,7 @@ invoke_validation_fixture_repo() {
   PYTHON_OLDEST="${PYTHON_OLDEST_OVERRIDE:-$(command -v python3.9)}" \
     PYTHON_NEWEST="${PYTHON_NEWEST_OVERRIDE:-$(command -v python3.14)}" \
     PYTHON_SUPPORT_FILE="${PYTHON_SUPPORT_OVERRIDE:-$destination/schemas/python-support.json}" \
-    TMPDIR="$destination/tmp" bash "$destination/scripts/validate.sh" 2>&1
+    COMPOUND_LOOP_NESTED_PYTHON_COMPAT=1 TMPDIR="$destination/tmp" bash "$destination/scripts/validate.sh" 2>&1
 }
 
 invoke_fixture_repo() {
@@ -594,6 +610,14 @@ case_real_artifacts_and_bytes() {
   [[ "$entries" == *'committed|run-artifact-integrity-cli|skills/release-loop/scripts/run-artifact-integrity.py'* ]] || result=1
   [[ "$entries" == *'committed|matrix-evidence-regenerator|skills/release-loop/scripts/regenerate-matrix-evidence.py'* ]] || result=1
   [[ "$entries" == *'committed|fix-event-migration-validator|skills/release-loop/scripts/validate-fix-event-migration.py'* ]] || result=1
+  [[ "$entries" == *'committed|evidence-contract|skills/implementing/scripts/evidence_contract.py'* ]] || result=1
+  [[ "$entries" == *'committed|evidence-observer|skills/implementing/scripts/evidence_observer.py'* ]] || result=1
+  [[ "$entries" == *'committed|evidence-runner|skills/implementing/scripts/evidence_runner.py'* ]] || result=1
+  [[ "$entries" == *'committed|evidence-store|skills/implementing/scripts/evidence_store.py'* ]] || result=1
+  [[ "$entries" == *'committed|native-evidence-session|skills/implementing/scripts/native-evidence-session.py'* ]] || result=1
+  [[ "$entries" == *'committed|replay-evidence|skills/implementing/scripts/replay-evidence.py'* ]] || result=1
+  [[ "$entries" == *'committed|review-event-integrity|skills/implementing/scripts/review-event-integrity.py'* ]] || result=1
+  [[ "$entries" == *'committed|reproducible-evidence-semantic-eval|tests/conformance/reproducible-evidence/semantic-eval.py'* ]] || result=1
   [[ "$entries" == *'committed|phase-artifact-integrity-cli|skills/implementing/scripts/phase-artifact-integrity.py'* ]] || result=1
   while IFS= read -r line; do
     [[ -n "$line" ]] || continue; class="${line%%|*}"; path="$(materialize_entry "$line")" || return 1
@@ -607,7 +631,7 @@ case_real_artifacts_and_bytes() {
     out="$(compile_artifact "$line" "$path" 2>&1)"; rc=$?; [[ $rc -eq 0 ]] || { printf '%s\n' "$out"; result=1; }
     count=$((count + $(printf '%s\n' "$out" | grep -c 'status=pass')))
   done <<< "$entries"
-  [[ $count -eq 18 ]] || { echo "  expected eighteen artifact pass records, got $count"; result=1; }
+  [[ $count -eq 34 ]] || { echo "  expected thirty-four artifact pass records, got $count"; result=1; }
   return "$result"
 }
 
@@ -707,7 +731,7 @@ case_validate_all_registered_artifacts() {
   [[ $rc -eq 0 ]] || { printf '%s\n' "$out"; return 1; }
   [[ $(printf '%s\n' "$out" | grep -c 'endpoint role=oldest') -eq 1 ]] || result=1
   [[ $(printf '%s\n' "$out" | grep -c 'endpoint role=newest') -eq 1 ]] || result=1
-  [[ $(printf '%s\n' "$out" | grep -c 'artifact class=.*status=pass') -eq 18 ]] || result=1
+  [[ $(printf '%s\n' "$out" | grep -c 'artifact class=.*status=pass') -eq 34 ]] || result=1
   [[ $(printf '%s\n' "$out" | grep -c '^ALL CHECKS PASSED$') -eq 1 ]] || result=1
   assert_contains "$out" 'label=compound-frontmatter-validator' 'registered committed artifact' || result=1
   assert_contains "$out" 'label=plan-frontmatter-validator' 'registered committed artifact' || result=1
@@ -717,6 +741,14 @@ case_validate_all_registered_artifacts() {
   assert_contains "$out" 'label=phase-artifact-integrity-cli' 'registered standalone implementing artifact' || result=1
   assert_contains "$out" 'label=release-phase-artifact-core' 'registered release publisher core' || result=1
   assert_contains "$out" 'label=implementing-phase-artifact-core' 'registered standalone publisher core' || result=1
+  assert_contains "$out" 'label=evidence-contract' 'registered evidence contract module' || result=1
+  assert_contains "$out" 'label=evidence-observer' 'registered evidence observer module' || result=1
+  assert_contains "$out" 'label=evidence-runner' 'registered evidence runner module' || result=1
+  assert_contains "$out" 'label=evidence-store' 'registered evidence store module' || result=1
+  assert_contains "$out" 'label=native-evidence-session' 'registered native evidence CLI' || result=1
+  assert_contains "$out" 'label=replay-evidence' 'registered replay evidence CLI' || result=1
+  assert_contains "$out" 'label=review-event-integrity' 'registered review event integrity CLI' || result=1
+  assert_contains "$out" 'label=reproducible-evidence-semantic-eval' 'registered semantic evaluation harness' || result=1
   assert_contains "$out" 'label=release-publication-engine' 'registered generated artifact' || result=1
   [[ -z "$(find "$d/tmp" -mindepth 1 -print -quit)" ]] || result=1
   return "$result"

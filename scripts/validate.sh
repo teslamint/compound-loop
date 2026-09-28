@@ -1278,6 +1278,23 @@ if ! git_identity_unchanged "$ROOT" "$IDENTITY_BEFORE"; then
   FAIL=1
 fi
 
+# 17. Reproducible-evidence unit, integration, and matrix contracts.
+# The Python-compatibility fixture reruns validate.sh inside a clone to compile
+# registered artifacts; the outer run already executes these suites there.
+if [ "${COMPOUND_LOOP_NESTED_PYTHON_COMPAT:-}" = "1" ]; then
+  echo "skip: reproducible-evidence suites (nested python-compatibility fixture)"
+else
+  if ! bash "$ROOT/scripts/test-reproducible-evidence.sh" unit; then
+    fail "reproducible-evidence unit checks failed"
+  fi
+  if ! bash "$ROOT/scripts/test-reproducible-evidence.sh" integration; then
+    fail "reproducible-evidence integration checks failed"
+  fi
+  if ! bash "$ROOT/scripts/test-reproducible-evidence.sh" matrix; then
+    fail "reproducible-evidence matrix checks failed"
+  fi
+fi
+
 echo
 if [ "$FAIL" -eq 0 ]; then
   echo "ALL CHECKS PASSED"

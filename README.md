@@ -53,6 +53,45 @@ Skills are invoked as `/name` in Claude Code and `$name` in Codex.
 - Every parallel dispatch degrades: native parallel subagents → sequential passes → single-call fallback.
 - Plan documents follow a single schema (frontmatter + stable U-IDs + categorized test scenarios) shared by `planning`, `implementing`, and `reviewing`. See `schemas/`.
 
+## Replay evidence
+
+Use these profiles and commands for approval-bearing replay. See the [replay evidence schema](skills/reviewing/schemas/replay-evidence.md) for the full contract.
+
+### Bootstrap
+
+Store each profile in the repository's local Git config with `git config --local <section>.<key> <value>`. Loaders reject unknown keys.
+
+- `compound-loop-replay.*` ([loader](skills/implementing/scripts/evidence_runner.py)): Podman keys are `podmanimage`, `podmanexecutable`, `podmansha256`, `podmanversion`, `podmanhostidentity`, and `podmanmachineidentity`. Docker keys are `dockercontext`, `dockerendpoint`, `dockerimage`, `dockerexecutable`, `dockersha256`, and `dockerdaemonid`.
+- Both engine executables must use absolute real paths and matching SHA-256 values. Both image keys require full `sha256:` IDs. Podman also pins its version, host identity, and machine identity. Docker pins its context, local Unix endpoint, and daemon ID.
+- `evidence_runner.observed_profile(<docker context>)` returns this host's current engine pins, except the image IDs. Record its values once; later replays compare the host against them.
+- `compound-loop-native.*` ([loader](skills/implementing/scripts/evidence_observer.py)): OMP uses `ompexecutable` and `ompversion`. Claude uses `claudeexecutable`, `claudeversion`, `claudesha256`, and `formdirectory`. Codex uses `codexexecutable`, `codexversion`, `codexsha256`, and `formdirectory`.
+- Claude and Codex executables require absolute real paths and matching SHA-256 values. All native profiles pin their client version.
+- `compound-loop-evidence.*` ([loader](skills/implementing/scripts/evidence_store.py)) accepts `bundleroot`, `retentionowner`, `supportlifetimedays`, and optional `remote`.
+- `bundleroot` must be an existing absolute directory outside the worktree and temporary roots. `supportlifetimedays` must be positive. `remote` must name a configured Git remote.
+
+### Replay and review events
+
+- [`replay-evidence.py`](skills/implementing/scripts/replay-evidence.py) supports `validate`, `run`, `archive`, `restore`, and `verify`.
+- `validate`, `run`, and `archive` take `--repo`, `--progress-path`, and `--manifest`. `run` also takes `--engine podman` or `--engine docker`.
+- `restore` takes `--repo`, `--generation`, and `--destination`; `--bundle` is optional. `verify` takes `--repo`, `--progress-path`, `--manifest`, and `--restored`.
+- `verify` returns `accepted`, `blocked`, or `historical-uncertified`. Only `accepted` advances a consumer; the other states exit nonzero.
+- Common engine diagnostics include `engine-profile-invalid`, `engine-identity-mismatch`, `engine-endpoint-not-local`, and `engine-image-mismatch`.
+- Other common diagnostics include `native-runtime-unavailable`, `custody-profile-invalid`, `custody-unproved`, `replay-outcome-mismatch`, and `replay-predicate-failed`.
+- Approval and restore diagnostics include `approval-required`, `approval-review-unobserved`, `authority-unobserved`, `restore-target-occupied`, and `restore-target-foreign`.
+- [`review-event-integrity.py`](skills/implementing/scripts/review-event-integrity.py) manages events with `allocate`, `bind-manifest`, `dispatch`, and `complete`.
+- Approval operations are `issue-approval`, `present-approval`, `reserve-answer`, `consume-answer`, and `cancel-approval`.
+- `verify-re-review`, `defer`, `set-gate`, `verify-gate`, and `approve-plan` resolve findings and acceptance.
+
+### Retrieval and consent
+
+- [`evidence_store.py`](skills/implementing/scripts/evidence_store.py) `export` writes a bundle. `restore` restores a generation. `discard-restore` removes only a destination covered by its restore claim.
+- `prepare-push` and `prepare-fetch` create transfer packets; neither command performs network transfer.
+- Obtain first-hand USER consent before `verify-remote`; it runs `git ls-remote` against the configured remote.
+- Actual outward push or fetch requires separate first-hand USER consent. Provider calls require separate first-hand USER consent.
+- Human approval counts only for the USER's first-hand answer through a native surface. Each surface shows the review body verbatim and its SHA-256 before the request.
+- Container engines, kernels, repository custody, and orchestrator identity sources are trusted prerequisites.
+- The certification claim does not cover a hostile process running as the same OS account or one that directly replaces trust state.
+
 ## Python compatibility gate
 
 The supported interpreter boundary is declared once in

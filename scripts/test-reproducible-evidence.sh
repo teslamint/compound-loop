@@ -100,6 +100,54 @@ fi
 if [ -n "$fault" ]; then
   selector="${selector}:${fault}"
 fi
+run_aggregate() {
+  local aggregate_mode="$1"
+  shift
+  local name
+  local status
+  for name in "$@"; do
+    if [ "$aggregate_mode" = "matrix" ]; then
+      if bash "$0" "$aggregate_mode" --transition "$name" --outcome all; then
+        printf 'PASS: [reproducible-evidence] %s:%s\n' "$aggregate_mode" "$name"
+      else
+        status=$?
+        printf 'FAIL: [reproducible-evidence] %s:%s\n' "$aggregate_mode" "$name" >&2
+        return "$status"
+      fi
+    else
+      if bash "$0" "$aggregate_mode" --case "$name"; then
+        printf 'PASS: [reproducible-evidence] %s:%s\n' "$aggregate_mode" "$name"
+      else
+        status=$?
+        printf 'FAIL: [reproducible-evidence] %s:%s\n' "$aggregate_mode" "$name" >&2
+        return "$status"
+      fi
+    fi
+  done
+}
+
+if [ -z "$case_name" ] && [ -z "$transition" ]; then
+  case "$mode" in
+    unit)
+      run_aggregate unit corpus grader source-contract plan-matrix-contract event-binding event-approval \
+        event-authority engine-boundary custody custody-archive custody-anchor publisher
+      exit $?
+      ;;
+    integration)
+      # semantic-evaluation stays an explicit selector: the gate is unmet
+      # (docs/deviations/2026-09-28-semantic-gate-unmet.md).
+      run_aggregate integration native-session native-omp native-claude native-codex native-chain \
+        fake-recordings consumer-gates envelope-consumers issue37 scenario-chains \
+        minimal-gate-evidence integration-materials
+      exit $?
+      ;;
+    matrix)
+      run_aggregate matrix T0 T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12 T13 T14 T15 T16 T17 T18 T19 T20
+      exit $?
+      ;;
+  esac
+fi
+
 
 case "$mode:$case_name" in
   unit:corpus)
@@ -159,6 +207,28 @@ case "$mode:$case_name" in
     ;;
   integration:scenario-chains)
     cd "$ROOT" && exec python3 "$HARNESS_DIR/scenario-chains.test.py"
+    ;;
+  integration:minimal-gate-evidence)
+    cd "$ROOT" && exec python3 "$HARNESS_DIR/minimal-gate-evidence.test.py"
+    ;;
+  integration:integration-materials)
+    cd "$ROOT" && bash scripts/test-release-loop-conformance.sh static \
+      && python3 "$HARNESS_DIR/semantic-eval.py" check
+    exit $?
+    ;;
+  integration:semantic-evaluation)
+    response_root="$ROOT/$HARNESS_DIR/eval-outputs"
+    for split in dev holdout; do
+      if [ ! -d "$response_root/$split" ]; then
+        echo "FAIL: [reproducible-evidence] semantic-evaluation missing eval outputs for $split: $response_root/$split" >&2
+        exit 1
+      fi
+    done
+    cd "$ROOT" && python3 "$HARNESS_DIR/semantic-eval.py" grade \
+      --responses "$HARNESS_DIR/eval-outputs/dev" --split dev \
+      && python3 "$HARNESS_DIR/semantic-eval.py" grade \
+        --responses "$HARNESS_DIR/eval-outputs/holdout" --split holdout
+    exit $?
     ;;
   unit:custody)
     cd "$ROOT" && exec python3 "$HARNESS_DIR/custody.test.py"
