@@ -29,7 +29,9 @@ The rejected alternatives were:
 - `layer` is `unit`, `integration`, or `end-to-end`. `owner` is a non-empty single-line string.
 - `review-event-integrity.py bind-requirements` takes each row as `ID=<JSON object>` with `source_ref`, `layer`, `owner`, and `required_reviewer_class`.
 - The collector copies `layer` and `owner` into the claim. It derives `obligation: implementation-time` and `gate` from the event kind.
-- A row with a missing, null, or unknown field blocks with `caller-requirements-invalid`.
+- `bind-requirements` rejects a missing, unknown, or invalid selector field before it writes anything: state `argument-error`, diagnostic `invalid-arguments`.
+- The collector blocks a stored row with `caller-requirements-invalid` when fields are missing or unknown, or when `layer` or `owner` is null or invalid.
+  A stored `source_ref` that is not `reviewed-head:<path>` blocks with `invalid-selector`. A `source_sha256` that does not match the source blocks with `material-changed`.
 - A manifest claim with a null or unknown `layer`, or an empty `owner`, blocks with `manifest-shape` for every requirement source.
 - The schema name stays `caller-requirements/v1`. No durable four-field record exists: `caller-requirements` is absent from the base branch and `origin/main`.
 
