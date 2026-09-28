@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 # Deterministic entry point for the reproducible-evidence conformance harness.
 #
-# Usage: bash scripts/test-reproducible-evidence.sh <unit|integration|matrix> [--case NAME]
-#        [--transition Tn] [--outcome all|forced-failure] [--fault NAME]
+# Usage: bash scripts/test-reproducible-evidence.sh <unit|integration> [--case NAME]
+#        bash scripts/test-reproducible-evidence.sh matrix [--transition Tn [--outcome all|forced-failure] [--fault NAME]]
 #
-# Implemented selectors dispatch below. Every other selector exits 1 with a
-# named "case not implemented" diagnostic; an unknown mode exits 2 with usage.
+# Implemented selectors dispatch below. Invalid selector combinations exit 2.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -13,7 +12,8 @@ HARNESS_DIR="tests/conformance/reproducible-evidence"
 
 usage() {
   cat >&2 <<'USAGE'
-usage: bash scripts/test-reproducible-evidence.sh <unit|integration|matrix> [--case NAME] [--transition Tn] [--outcome all|forced-failure] [--fault NAME]
+usage: bash scripts/test-reproducible-evidence.sh <unit|integration> [--case NAME]
+       bash scripts/test-reproducible-evidence.sh matrix [--transition Tn [--outcome all|forced-failure] [--fault NAME]]
 USAGE
 }
 
@@ -29,6 +29,10 @@ case_name=""
 transition=""
 outcome="all"
 fault=""
+case_selected=0
+transition_selected=0
+outcome_selected=0
+fault_selected=0
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -38,6 +42,7 @@ while [ "$#" -gt 0 ]; do
         exit 2
       fi
       case_name="$2"
+      case_selected=1
       shift 2
       ;;
     --transition)
@@ -46,6 +51,7 @@ while [ "$#" -gt 0 ]; do
         exit 2
       fi
       transition="$2"
+      transition_selected=1
       shift 2
       ;;
     --outcome)
@@ -54,6 +60,7 @@ while [ "$#" -gt 0 ]; do
         exit 2
       fi
       outcome="$2"
+      outcome_selected=1
       shift 2
       ;;
     --fault)
@@ -62,6 +69,7 @@ while [ "$#" -gt 0 ]; do
         exit 2
       fi
       fault="$2"
+      fault_selected=1
       shift 2
       ;;
     *)
@@ -89,6 +97,28 @@ case "$outcome" in
     exit 2
     ;;
 esac
+
+if [ "$case_selected" -eq 1 ] && [ "$transition_selected" -eq 1 ]; then
+  echo "FAIL: [reproducible-evidence] conflicting selectors: use either --case or --transition" >&2
+  exit 2
+fi
+if [ "$mode" = "matrix" ]; then
+  if [ "$case_selected" -eq 1 ]; then
+    echo "FAIL: [reproducible-evidence] matrix mode requires --transition, not --case" >&2
+    exit 2
+  fi
+  if [ "$transition_selected" -eq 0 ] && { [ "$outcome_selected" -eq 1 ] || [ "$fault_selected" -eq 1 ]; }; then
+    echo "FAIL: [reproducible-evidence] --outcome and --fault require a matrix --transition selector" >&2
+    exit 2
+  fi
+  if [ "$fault_selected" -eq 1 ] && [ "$outcome" != "forced-failure" ]; then
+    echo "FAIL: [reproducible-evidence] --fault requires --outcome forced-failure" >&2
+    exit 2
+  fi
+elif [ "$transition_selected" -eq 1 ] || [ "$outcome_selected" -eq 1 ] || [ "$fault_selected" -eq 1 ]; then
+  echo "FAIL: [reproducible-evidence] --transition, --outcome, and --fault are matrix selectors" >&2
+  exit 2
+fi
 
 selector="${mode}"
 if [ -n "$case_name" ]; then
@@ -126,11 +156,11 @@ run_aggregate() {
   done
 }
 
-if [ -z "$case_name" ] && [ -z "$transition" ]; then
+if [ "$case_selected" -eq 0 ] && [ "$transition_selected" -eq 0 ]; then
   case "$mode" in
     unit)
       run_aggregate unit corpus grader source-contract plan-matrix-contract event-binding event-approval \
-        event-authority engine-boundary custody custody-archive custody-anchor publisher
+        event-authority engine-boundary custody custody-archive custody-anchor publisher driver-selectors
       exit $?
       ;;
     integration)
@@ -160,6 +190,9 @@ case "$mode:$case_name" in
     ;;
   unit:source-contract)
     cd "$ROOT" && exec python3 "$HARNESS_DIR/source-contract.test.py"
+    ;;
+  unit:driver-selectors)
+    cd "$ROOT" && exec python3 "$HARNESS_DIR/driver-selectors.test.py"
     ;;
   unit:plan-matrix-contract)
     cd "$ROOT" && exec python3 "$HARNESS_DIR/plan-matrix-contract.test.py"

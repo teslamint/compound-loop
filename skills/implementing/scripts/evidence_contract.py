@@ -36,7 +36,7 @@ CLAIM_ID = re.compile(r"^[A-Za-z][A-Za-z0-9._:-]*$")
 EVENT_ID = re.compile(r"^(unit|fix|final|standalone):[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*:[1-9][0-9]*$")
 CLAIM_HEADER = ("ID", "Statement", "Layer", "Obligation", "Owner", "Gate", "Reviewer class")
 EMPTY_MARKER = re.compile(r"^Empty claim inventory:(.*)$")
-FENCE = re.compile(r"^\s*(```|~~~)")
+FENCE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
 PLAN_DATE = re.compile(r"^date:\s*(\d{4}-\d{2}-\d{2})\s*$", re.MULTILINE)
 # Plans dated before the cutover predate the claim-inventory contract.
 CLAIM_INVENTORY_CUTOVER = "2026-09-23"
@@ -215,10 +215,16 @@ def unfenced_lines(text: str) -> list[str]:
     for index, line in enumerate(lines):
         match = FENCE.match(line)
         if fence is None and match:
-            fence = match.group(1)
+            token = match.group(1)
+            fence = (token[0], len(token))
             lines[index] = ""
         elif fence is not None:
-            if line.strip().startswith(fence):
+            if (
+                match
+                and match.group(1)[0] == fence[0]
+                and len(match.group(1)) >= fence[1]
+                and not match.group(2).strip()
+            ):
                 fence = None
             lines[index] = ""
     return lines
@@ -236,12 +242,44 @@ def claim_shaped(line: str) -> bool:
     return cells is not None and len(cells) == len(CLAIM_HEADER) and bool(CLAIM_ID.fullmatch(cells[0])) and cells[0] != CLAIM_HEADER[0]
 
 
+def claim_header_shaped(line: str) -> bool:
+    cells = split_row(line)
+    return (
+        cells is not None
+        and cells[0] == CLAIM_HEADER[0]
+        and any(cell in ("Statement", "Layer", "Obligation", "Gate", "Reviewer class") for cell in cells[1:])
+    )
+
+
 def plan_inventory(path: str, text: str) -> dict[str, object]:
     lines = unfenced_lines(text)
-    headers = [index for index, line in enumerate(lines) if split_row(line) == list(CLAIM_HEADER)]
-    markers = [index for index, line in enumerate(lines) if EMPTY_MARKER.match(line.strip())]
+    date = plan_date(text)
+    current_contract = date is not None and date >= CLAIM_INVENTORY_CUTOVER
+    first = 0
+    last = len(lines)
+    if current_contract:
+        sections = [index for index, line in enumerate(lines) if line.rstrip() == "## Claim inventory"]
+        if not sections:
+            block("source-contract-missing", f"{path} declares no claim inventory section")
+        if len(sections) != 1:
+            block("source-contract-ambiguous", f"{path} declares more than one claim inventory section")
+        first = sections[0] + 1
+        last = next((index for index in range(first, len(lines)) if lines[index].startswith("## ")), len(lines))
+        outside = lines[:first - 1] + lines[last:]
+        if any(
+            split_row(line) == list(CLAIM_HEADER)
+            or claim_header_shaped(line)
+            or EMPTY_MARKER.match(line.strip())
+            or claim_shaped(line)
+            for line in outside
+        ):
+            block("source-contract-ambiguous", f"{path} declares claim inventory content outside its section")
+
+    indices = range(first, last) if current_contract else range(len(lines))
+    headers = [index for index in indices if split_row(lines[index]) == list(CLAIM_HEADER)]
+    indices = range(first, last) if current_contract else range(len(lines))
+    markers = [index for index in indices if EMPTY_MARKER.match(lines[index].strip())]
     if len(headers) + len(markers) == 0:
-        date = plan_date(text)
         if date is not None and date < CLAIM_INVENTORY_CUTOVER:
             block("historical-uncertified", f"{path} dated {date} predates the claim-inventory contract")
         block("source-contract-missing", f"{path} declares no claim inventory")
@@ -251,7 +289,7 @@ def plan_inventory(path: str, text: str) -> dict[str, object]:
         reason = EMPTY_MARKER.match(lines[markers[0]].strip()).group(1).strip()
         if not reason:
             block("empty-inventory-reason", path)
-        if any(claim_shaped(line) for line in lines):
+        if any(claim_shaped(lines[index]) for index in (range(first, last) if current_contract else range(len(lines)))):
             block("source-contract-ambiguous", f"{path} declares an empty inventory and claim rows")
         return {"schema": INVENTORY_SCHEMA, "empty_reason": reason, "claims": []}
     start = headers[0]
@@ -315,7 +353,10 @@ def caller_inventory(repo: Path, root: str, head: str, event: dict[str, object],
         data = blob_bytes(repo, head, source_path)
         if data is None or sha256_bytes(data) != row["source_sha256"]:
             block("material-changed", f"{row['id']} source {source_path}")
-        statement = data.decode("utf-8", "replace").strip()
+        try:
+            statement = data.decode("utf-8").strip()
+        except UnicodeDecodeError:
+            block("caller-requirements-invalid", f"{row['id']} source is not valid UTF-8")
         if not statement:
             block("caller-requirements-invalid", f"{row['id']} source is empty")
         claims.append({

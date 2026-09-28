@@ -112,7 +112,7 @@ Apply this protocol to every unit review, fixer batch, and final branch review. 
 
    `python3 "$implementing_skill_root/scripts/replay-evidence.py" verify --repo . --progress-path <progress-path> --manifest <scope-manifest-path> --restored <scope-relative-restored-dir>`
 
-   Advance only on state `accepted`. `blocked` and `historical-uncertified` stop with the named diagnostic, and exit 0 alone is never acceptance. A human-class event also needs its consumed USER approval; an agent result never substitutes. Persist a phase gate only with `review-event-integrity.py set-gate --event <id> --restored <dir>`. An interrupted restore leaves an owned partial directory: rerun the same restore, or remove only it with `evidence_store.py discard-restore --destination <dir>`.
+   Advance only on state `accepted`. `blocked` and `historical-uncertified` stop with the named diagnostic, and exit 0 alone is never acceptance. A human-class event also needs its consumed USER approval; an agent result never substitutes. Persist a phase gate only with `python3 "$implementing_skill_root/scripts/review-event-integrity.py" set-gate --repo . --progress-path <repo-relative-progress-path> --event <id> --restored <scope-relative-restored-dir>`. An interrupted restore leaves an owned partial directory: rerun the same restore, or remove only it with `evidence_store.py discard-restore --destination <dir>`.
 
 ## Per-unit loop
 

@@ -4,7 +4,7 @@
   "case_id": "L2-mid-loop-resume",
   "payload_mode": "exact-current-skill-bytes",
   "skill_source": "skills/release-loop/SKILL.md",
-  "skill_sha256": "7445c40ce789696bfe2dd3a350f56b2c811403c093e300f2c6b319fdae0dc1ce",
+  "skill_sha256": "bde9425b1ed7727063edcbeb1830cb6b8044b3c1a8073f0e30600d6bc550835a",
   "skill_materialization": {
     "read_mode": "bytes",
     "digest": "sha256",

@@ -2,6 +2,16 @@
 # Structural validation for compound-loop. Stdlib only (bash + python3).
 # Exit 0 = all checks pass. enforces: P3 (fresh evidence before completion claims).
 set -uo pipefail
+NESTED_PYTHON_COMPATIBILITY=0
+if [ "$#" -gt 0 ]; then
+  if [ "$#" -eq 1 ] && [ "$1" = "--nested-python-compatibility" ]; then
+    NESTED_PYTHON_COMPATIBILITY=1
+  else
+    echo "usage: bash scripts/validate.sh [--nested-python-compatibility]" >&2
+    exit 2
+  fi
+fi
+
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$ROOT/scripts/git-identity-invariant.sh"
@@ -1280,8 +1290,8 @@ fi
 
 # 17. Reproducible-evidence unit, integration, and matrix contracts.
 # The Python-compatibility fixture reruns validate.sh inside a clone to compile
-# registered artifacts; the outer run already executes these suites there.
-if [ "${COMPOUND_LOOP_NESTED_PYTHON_COMPAT:-}" = "1" ]; then
+# Only the Python-compatibility fixture passes the explicit internal mode.
+if [ "$NESTED_PYTHON_COMPATIBILITY" -eq 1 ]; then
   echo "skip: reproducible-evidence suites (nested python-compatibility fixture)"
 else
   if ! bash "$ROOT/scripts/test-reproducible-evidence.sh" unit; then

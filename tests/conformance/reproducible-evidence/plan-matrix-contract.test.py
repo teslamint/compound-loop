@@ -809,7 +809,11 @@ class ClaimInventoryTests(MatrixContractCase):
         self.assert_accepted(self.write_plan(build_body(claim_mode="empty")))
 
     def test_empty_inventory_beside_claim_rows_is_rejected(self):
-        body = build_body() + "\n" + EMPTY_INVENTORY_LINE + "\n"
+        body = build_body().replace(
+            "## Mutation/failure-state matrix",
+            EMPTY_INVENTORY_LINE + "\n\n## Mutation/failure-state matrix",
+            1,
+        )
         self.assert_rejected(
             self.write_plan(body),
             "claim inventory: plan declares an empty inventory and claim rows",

@@ -1091,6 +1091,86 @@ EOF
   return $result
 }
 
+write_cutover_plan() {
+  local plan="$1" body="$2"
+  cat >"$plan" <<'EOF'
+---
+schema: plan/v1
+title: Cutover inventory fixture
+type: feat
+status: draft
+date: 2026-09-24
+execution: code
+---
+EOF
+  printf '%s\n' "$body" >>"$plan"
+}
+
+case_39_inventory_marker_requires_section() {
+  local dir plan result=0
+  dir="$(setup_dir)" || return 1
+  plan="$dir/docs/plans/case-39.md"
+  write_cutover_plan "$plan" $'No stateful ceremony in the deliverable; no mutation/failure-state matrix required.\n\n## Scope\nEmpty claim inventory: no acceptance criterion was added.'
+  PARITY_MODE=0
+  run_validator "$plan"
+  [[ $RV_CODE -eq 1 ]] || { echo "  expected exit 1, got $RV_CODE"; result=1; }
+  assert_contains "$RV_STDERR" "claim inventory" "names missing section" || result=1
+  rm -rf "$dir"
+  return $result
+}
+
+case_40_claim_table_requires_section() {
+  local dir plan result=0
+  dir="$(setup_dir)" || return 1
+  plan="$dir/docs/plans/case-40.md"
+  write_cutover_plan "$plan" $'No stateful ceremony in the deliverable; no mutation/failure-state matrix required.\n\n## Scope\n| ID | Statement | Layer | Obligation | Owner | Gate | Reviewer class |\n|---|---|---|---|---|---|---|\n| C1 | Scope claim | unit | implementation-time | implementer | test | independent-agent |'
+  PARITY_MODE=0
+  run_validator "$plan"
+  [[ $RV_CODE -eq 1 ]] || { echo "  expected exit 1, got $RV_CODE"; result=1; }
+  assert_contains "$RV_STDERR" "claim inventory" "names missing section" || result=1
+  rm -rf "$dir"
+  return $result
+}
+
+case_41_duplicate_inventory_sections_rejected() {
+  local dir plan result=0
+  dir="$(setup_dir)" || return 1
+  plan="$dir/docs/plans/case-41.md"
+  write_cutover_plan "$plan" $'No stateful ceremony in the deliverable; no mutation/failure-state matrix required.\n\n## Claim inventory\n| ID | Statement | Layer | Obligation | Owner | Gate | Reviewer class |\n|---|---|---|---|---|---|---|\n| C1 | Scope claim | unit | implementation-time | implementer | test | independent-agent |\n\n## Claim inventory\n'
+  PARITY_MODE=0
+  run_validator "$plan"
+  [[ $RV_CODE -eq 1 ]] || { echo "  expected exit 1, got $RV_CODE"; result=1; }
+  assert_contains "$RV_STDERR" "claim inventory" "names duplicate section" || result=1
+  rm -rf "$dir"
+  return $result
+}
+
+case_42_nested_fence_inventory_example_rejected() {
+  local dir plan result=0
+  dir="$(setup_dir)" || return 1
+  plan="$dir/docs/plans/case-42.md"
+  write_cutover_plan "$plan" $'No stateful ceremony in the deliverable; no mutation/failure-state matrix required.\n\n## Scope\n````markdown\n```\n## Claim inventory\nEmpty claim inventory: example only\n```\n````'
+  PARITY_MODE=0
+  run_validator "$plan"
+  [[ $RV_CODE -eq 1 ]] || { echo "  expected exit 1, got $RV_CODE"; result=1; }
+  assert_contains "$RV_STDERR" "claim inventory" "names missing section" || result=1
+  rm -rf "$dir"
+  return $result
+}
+
+case_43_malformed_claim_table_outside_section_rejected() {
+  local dir plan result=0
+  dir="$(setup_dir)" || return 1
+  plan="$dir/docs/plans/case-43.md"
+  write_cutover_plan "$plan" $'No stateful ceremony in the deliverable; no mutation/failure-state matrix required.\n\n## Claim inventory\n| ID | Statement | Layer | Obligation | Owner | Gate | Reviewer class |\n|---|---|---|---|---|---|---|\n| C1 | Scope claim | unit | implementation-time | implementer | test | independent-agent |\n\n## Scope\n| ID | Statement |\n|---|---|'
+  PARITY_MODE=0
+  run_validator "$plan"
+  [[ $RV_CODE -eq 1 ]] || { echo "  expected exit 1, got $RV_CODE"; result=1; }
+  assert_contains "$RV_STDERR" "claim inventory" "names declaration outside section" || result=1
+  rm -rf "$dir"
+  return $result
+}
+
 run_case 08 case_08_status_abandoned
 run_case 09 case_09_done_without_completed_by
 run_case 10 case_10_superseded_without_superseded_by
@@ -1122,6 +1202,12 @@ run_case 35 case_35_impossible_extraction_red
 run_case 36 case_36_missing_print_path
 run_case 37 case_37_extra_cli_argument
 run_case 38 case_38_cwd_print_seal_ambiguity_red
+
+run_case 39 case_39_inventory_marker_requires_section
+run_case 40 case_40_claim_table_requires_section
+run_case 41 case_41_duplicate_inventory_sections_rejected
+run_case 42 case_42_nested_fence_inventory_example_rejected
+run_case 43 case_43_malformed_claim_table_outside_section_rejected
 
 echo
 if [[ $FAIL_COUNT -eq 0 ]]; then

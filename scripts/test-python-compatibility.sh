@@ -585,7 +585,7 @@ invoke_validation_fixture_repo() {
   PYTHON_OLDEST="${PYTHON_OLDEST_OVERRIDE:-$(command -v python3.9)}" \
     PYTHON_NEWEST="${PYTHON_NEWEST_OVERRIDE:-$(command -v python3.14)}" \
     PYTHON_SUPPORT_FILE="${PYTHON_SUPPORT_OVERRIDE:-$destination/schemas/python-support.json}" \
-    COMPOUND_LOOP_NESTED_PYTHON_COMPAT=1 TMPDIR="$destination/tmp" bash "$destination/scripts/validate.sh" 2>&1
+    TMPDIR="$destination/tmp" bash "$destination/scripts/validate.sh" --nested-python-compatibility 2>&1
 }
 
 invoke_fixture_repo() {
@@ -761,6 +761,7 @@ case_validate_missing_oldest_endpoint() {
   out="$(PYTHON_OLDEST_OVERRIDE="$d/missing-python" invoke_validation_fixture_repo "$d")"; rc=$?
   [[ $rc -ne 0 ]] || result=1
   assert_contains "$out" 'endpoint role=oldest expected=3.9' 'validation missing oldest' || result=1
+  assert_contains "$out" 'skip: reproducible-evidence suites (nested python-compatibility fixture)' 'explicit nested mode skips duplicate suites' || result=1
   assert_contains "$out" 'endpoint role=newest expected=3.14' 'validation still checks newest' || result=1
   assert_contains "$out" 'CHECKS FAILED' 'validation aggregate failure' || result=1
   assert_not_contains "$out" 'ALL CHECKS PASSED' 'validation no false success' || result=1

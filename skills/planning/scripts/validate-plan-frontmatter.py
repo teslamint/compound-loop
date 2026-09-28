@@ -77,7 +77,7 @@ FAULT_NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)+$")
 INJECTION_TOKEN_RE = re.compile(r"`[a-z0-9]+(?:-[a-z0-9]+)+`")
 SEPARATOR_RE = re.compile(r"[:–—]\s*\S")
 STATE_SEPARATOR_RE = re.compile(r"[:–—]")
-FENCE_RE = re.compile(r"^\s*(```|~~~)")
+FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
 FAULT_UNIQUE_TOKENS = ("Fault control", "Mechanism check")
 
 # Claim inventory (schemas/plan-schema.md, hard-floor item 7). The claim
@@ -292,15 +292,20 @@ def _unfenced_lines(text: str) -> list:
     fence = None
     for line in text.splitlines():
         match = FENCE_RE.match(line)
-        if match:
+        if fence is None and match:
             token = match.group(1)
-            if fence is None:
-                fence = token
-            elif fence == token:
+            fence = (token[0], len(token))
+            continue
+        if fence is not None:
+            if (
+                match
+                and match.group(1)[0] == fence[0]
+                and len(match.group(1)) >= fence[1]
+                and not match.group(2).strip()
+            ):
                 fence = None
             continue
-        if fence is None:
-            lines.append(line)
+        lines.append(line)
     return lines
 
 
@@ -417,6 +422,14 @@ def _claim_shaped(line: str) -> bool:
     return bool(CLAIM_ID_RE.fullmatch(cells[0])) and cells[0] != CLAIM_INVENTORY_COLUMNS[0]
 
 
+def _claim_header_shaped(header: list) -> bool:
+    return bool(
+        header
+        and header[0] == CLAIM_INVENTORY_COLUMNS[0]
+        and any(column in header[1:] for column in ("Statement", "Layer", "Obligation", "Gate", "Reviewer class"))
+    )
+
+
 def check_claim_inventory(data: dict, text: str) -> list[str]:
     """Enforce the claim-inventory hard floor (plan-schema.md item 7).
 
@@ -432,21 +445,51 @@ def check_claim_inventory(data: dict, text: str) -> list[str]:
         return issues
 
     lines = _unfenced_lines(text)
-    headers = [index for index, line in enumerate(lines) if _split_row(line) == list(CLAIM_INVENTORY_COLUMNS)]
-    markers = [index for index, line in enumerate(lines) if EMPTY_INVENTORY_RE.match(line.strip())]
-    claim_rows_present = any(_claim_shaped(line) for line in lines)
+    sections = [index for index, line in enumerate(lines) if line.rstrip() == CLAIM_INVENTORY_HEADING]
+    if not sections:
+        issues.append(f"{CLAIM_INVENTORY_LABEL}: plan declares no claim inventory section")
+        return issues
+    if len(sections) != 1:
+        issues.append(f"{CLAIM_INVENTORY_LABEL}: plan declares more than one claim inventory section")
+        return issues
+
+    section_start = sections[0]
+    section_end = next(
+        (index for index in range(section_start + 1, len(lines)) if lines[index].startswith("## ")),
+        len(lines),
+    )
+    outside_lines = lines[:section_start] + lines[section_end:]
+    if any(
+        _split_row(line) == CLAIM_INVENTORY_COLUMNS
+        or EMPTY_INVENTORY_RE.match(line.strip())
+        or _claim_shaped(line)
+        for line in outside_lines
+    ) or any(
+        _claim_header_shaped(header)
+        for header, _rows in _markdown_tables("\n".join(outside_lines))
+    ):
+        issues.append(f"{CLAIM_INVENTORY_LABEL}: declarations appear outside the claim inventory section")
+        return issues
+
+    section_lines = lines[section_start + 1:section_end]
+    headers = [
+        index for index in range(section_start + 1, section_end)
+        if _split_row(lines[index]) == list(CLAIM_INVENTORY_COLUMNS)
+    ]
+    markers = [
+        index for index in range(section_start + 1, section_end)
+        if EMPTY_INVENTORY_RE.match(lines[index].strip())
+    ]
+    claim_rows_present = any(_claim_shaped(line) for line in section_lines)
 
     if not headers and not markers:
-        section = _claim_section(text)
-        if section is not None:
-            for header, _rows in _markdown_tables(section):
-                if header and header[0] == CLAIM_INVENTORY_COLUMNS[0]:
-                    issues.append(
-                        f"{CLAIM_INVENTORY_LABEL}: claim table header is not the canonical header"
-                    )
-                    break
-            else:
-                issues.append(f"{CLAIM_INVENTORY_LABEL}: plan declares no claim inventory")
+        section = "\n".join(lines[section_start:section_end])
+        for header, _rows in _markdown_tables(section):
+            if header and header[0] == CLAIM_INVENTORY_COLUMNS[0]:
+                issues.append(
+                    f"{CLAIM_INVENTORY_LABEL}: claim table header is not the canonical header"
+                )
+                break
         else:
             issues.append(f"{CLAIM_INVENTORY_LABEL}: plan declares no claim inventory")
         return issues

@@ -447,6 +447,56 @@ class SourceContracts(unittest.TestCase):
         self.addCleanup(fx.close)
         self.blocked(fx, "source-contract-ambiguous")
 
+    def test_claim_inventory_marker_outside_section_does_not_certify(self):
+        body = (
+            "---\nschema: plan/v1\nstatus: draft\ndate: 2026-09-24\n---\n\n"
+            "## Scope\nEmpty claim inventory: no acceptance criterion was added.\n"
+        )
+        fx = Fixture(plan_body=body)
+        self.addCleanup(fx.close)
+        with self.assertRaises(contract.ContractBlocked) as caught:
+            fx.collect()
+        self.assertEqual(caught.exception.diagnostic, "source-contract-missing")
+
+    def test_claim_table_outside_section_does_not_certify(self):
+        table = plan_text().split("## Claim inventory\n\n", 1)[1]
+        body = (
+            "---\nschema: plan/v1\nstatus: draft\ndate: 2026-09-24\n---\n\n"
+            "## Scope\n" + table
+        )
+        fx = Fixture(plan_body=body)
+        self.addCleanup(fx.close)
+        with self.assertRaises(contract.ContractBlocked) as caught:
+            fx.collect()
+        self.assertEqual(caught.exception.diagnostic, "source-contract-missing")
+
+    def test_fenced_nested_inventory_example_does_not_certify(self):
+        body = (
+            "---\nschema: plan/v1\nstatus: draft\ndate: 2026-09-24\n---\n\n"
+            "## Scope\n\n````markdown\n```\n## Claim inventory\n"
+            "Empty claim inventory: example only\n```\n````\n"
+        )
+        fx = Fixture(plan_body=body)
+        self.addCleanup(fx.close)
+        with self.assertRaises(contract.ContractBlocked) as caught:
+            fx.collect()
+        self.assertEqual(caught.exception.diagnostic, "source-contract-missing")
+
+    def test_duplicate_claim_inventory_sections_are_ambiguous(self):
+        fx = Fixture(plan_body=plan_text() + "\n## Claim inventory\n")
+        self.addCleanup(fx.close)
+        with self.assertRaises(contract.ContractBlocked) as caught:
+            fx.collect()
+        self.assertEqual(caught.exception.diagnostic, "source-contract-ambiguous")
+
+    def test_malformed_claim_table_outside_section_is_ambiguous(self):
+        body = plan_text() + "\n## Scope\n| ID | Statement |\n|---|---|\n"
+        fx = Fixture(plan_body=body)
+        self.addCleanup(fx.close)
+        with self.assertRaises(contract.ContractBlocked) as caught:
+            fx.collect()
+        self.assertEqual(caught.exception.diagnostic, "source-contract-ambiguous")
+
     def test_historical_plan_without_inventory_is_uncertified(self):
         fx = Fixture(plan_body="---\nschema: plan/v1\nstatus: approved\ndate: 2026-09-22\n---\n\n# Old plan\n")
         self.addCleanup(fx.close)
@@ -524,6 +574,17 @@ class CallerRequirements(unittest.TestCase):
     def test_source_digest_mismatch(self):
         self.record([self.row(sha="0" * 64)])
         self.blocked("material-changed")
+    def test_invalid_utf8_source_blocks_caller_requirements(self):
+        source = self.fx.repo / "docs" / "issue.md"
+        source.write_bytes(b"\xff")
+        git(self.fx.repo, "add", "docs/issue.md")
+        git(self.fx.repo, "commit", "-qm", "invalid text source")
+        self.fx.head = git(self.fx.repo, "rev-parse", "HEAD")
+        self.fx.set_progress(plan=None)
+        digest = hashlib.sha256(b"\xff").hexdigest()
+        self.record([self.row(sha=digest)])
+        self.blocked("caller-requirements-invalid")
+
 
     def test_unowned_record(self):
         payload = {"schema": "caller-requirements/v1", "event_id": EVENT, "requirements": [self.row()]}
