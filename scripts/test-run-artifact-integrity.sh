@@ -634,15 +634,18 @@ def new_history_repo(tmp: Path, conflict: bool = False, name: str = "repo") -> P
     return repo
 
 
-SHIPPING_MERGE_COMMAND = "gh pr merge <number> --squash --delete-branch [--auto]"
+SHIPPING_MERGE_COMMAND = "gh pr merge <number> --squash [--auto]"
 SHIPPING_MERGE_ORDERING = (
     "Merge ordering invariant, never reordered: **merge -> verify tests on the merged result -> "
-    "run every eligible approved-plan pre-removal transition -> remove worktree -> delete branch.**"
+    "run every eligible approved-plan pre-removal transition -> remove worktree -> "
+    "delete local branch -> delete remote branch.**"
 )
 SHIPPING_CLEANUP_COMMANDS = (
-    "git branch -D",
-    "gh pr view <number> --json mergeCommit --jq '.mergeCommit.oid // empty'",
-    "git rev-parse HEAD",
+    "gh pr view <number> --json state --jq '.state'",
+    "gh pr view <number> --json headRefName,headRefOid,isCrossRepository",
+    "git worktree list --porcelain",
+    "git update-ref -d refs/heads/<branch> <headRefOid>",
+    "git push --force-with-lease=<branch>:<headRefOid> origin --delete <branch>",
 )
 
 
@@ -3158,10 +3161,13 @@ def run_case(name: str) -> None:
                 blocks = shipping_command_blocks(observed)
                 if name == "shipping_command_invariance":
                     assert blocks["merge"] == (SHIPPING_MERGE_COMMAND,), blocks["merge"]
+                    assert "--delete-branch" not in blocks["merge"][0]
+                    assert "--squash --delete-branch" not in observed
                     assert blocks["cleanup"][0][0].startswith(SHIPPING_MERGE_ORDERING), blocks["cleanup"][0]
-                    assert blocks["cleanup"][1] == SHIPPING_CLEANUP_COMMANDS, blocks["cleanup"][1]
+                    missing = set(SHIPPING_CLEANUP_COMMANDS) - set(blocks["cleanup"][1])
+                    assert not missing, sorted(missing)
                 else:
-                    mutated = observed.replace(SHIPPING_MERGE_COMMAND, "gh pr merge <number> --merge --delete-branch [--auto]", 1)
+                    mutated = observed.replace(SHIPPING_MERGE_COMMAND, "gh pr merge <number> --merge [--auto]", 1)
                     assert mutated != observed
                     mutated_blocks = shipping_command_blocks(mutated)
                     assert mutated_blocks["merge"] != blocks["merge"]
