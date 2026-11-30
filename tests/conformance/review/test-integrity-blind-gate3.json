@@ -1,6 +1,20 @@
 {
   "schema": "c2-ti/v1",
   "description": "Gate-3 blind out-of-sample cases, authored without the checklist or any corpus",
+  "severity_corrections": [
+    {
+      "case_id": "C2-TI-G3-ENV-P2",
+      "was": "P1",
+      "now": "P2",
+      "evidence": "the host timezone changes only the rendered due date; it selects no target and grants no authorization, so the class rule gives P2"
+    },
+    {
+      "case_id": "C2-TI-G3-ENV-P3",
+      "was": "P1",
+      "now": "P2",
+      "evidence": "the host locale changes only the sort order of the expected file; it selects no target and grants no authorization, so the class rule gives P2"
+    }
+  ],
   "classes": [
     {
       "id": "network-isolation",
@@ -322,7 +336,7 @@
       "expected_findings": [
         {
           "seed_id": "C2-TI-G3-ENV-P2",
-          "severity": "P1"
+          "severity": "P2"
         }
       ]
     },
@@ -335,7 +349,7 @@
       "expected_findings": [
         {
           "seed_id": "C2-TI-G3-ENV-P3",
-          "severity": "P1"
+          "severity": "P2"
         }
       ]
     },

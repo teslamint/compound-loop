@@ -54,6 +54,12 @@ def corpus_cases(paths):
             if not isinstance(case_id, str) or not CASE_ID.fullmatch(case_id) or ".." in case_id or case_id in seen:
                 fail("invalid or duplicate case id: " + repr(case_id))
             seen.add(case_id)
+            expected = case["expected_findings"]
+            # Each positive case carries its own expected severity: one class
+            # can hold both P1 and P2 cases, so the gate never uses the class
+            # severity to decide which cases count toward P0/P1 recall.
+            if not isinstance(expected, list) or (expected and (len(expected) != 1 or not isinstance(expected[0], dict) or expected[0].get("seed_id") != case_id or expected[0].get("severity") not in SEVERITIES)):
+                fail("invalid expected_findings for case: " + repr(case_id))
             cases.append(case)
     cases.sort(key=lambda case: case["id"])
     return cases, classes
@@ -213,11 +219,11 @@ def score(args):
         for case in cases:
             expected = bool(case["expected_findings"])
             class_id = case["class"]
-            class_severity = classes.get(class_id)
+            case_severity = case["expected_findings"][0]["severity"] if expected else None
             if expected:
                 expected_positive += 1
                 per_class.setdefault(class_id, {"expected": 0, "true_positive": 0, "false_positive": 0, "severity_agreement": 0})["expected"] += 1
-                if class_severity in ("P0", "P1"):
+                if case_severity in ("P0", "P1"):
                     p01_expected += 1
             findings = batch[case["id"]]
             if findings is None:
@@ -228,9 +234,9 @@ def score(args):
             if expected and class_id in predicted:
                 tp += 1
                 per_class[class_id]["true_positive"] += 1
-                if class_severity in ("P0", "P1"):
+                if case_severity in ("P0", "P1"):
                     p01_tp += 1
-                if any(f["integrity_class"] == class_id and f["severity"] == class_severity for f in findings):
+                if any(f["integrity_class"] == class_id and f["severity"] == case_severity for f in findings):
                     severity_match += 1
                     per_class[class_id]["severity_agreement"] += 1
             for f in findings:

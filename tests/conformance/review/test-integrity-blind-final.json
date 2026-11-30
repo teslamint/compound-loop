@@ -1,6 +1,14 @@
 {
   "schema": "c2-ti/v1",
   "description": "Final out-of-sample blind holdouts",
+  "severity_corrections": [
+    {
+      "case_id": "C2-TI-ENV-FINAL-P2",
+      "was": "P1",
+      "now": "P2",
+      "evidence": "the host locale changes only the sort order and the cmp verdict; it selects no target and grants no authorization, so the class rule gives P2"
+    }
+  ],
   "classes": [
     {
       "id": "network-isolation",
@@ -186,7 +194,7 @@
       "expected_findings": [
         {
           "seed_id": "C2-TI-ENV-FINAL-P2",
-          "severity": "P1"
+          "severity": "P2"
         }
       ]
     },

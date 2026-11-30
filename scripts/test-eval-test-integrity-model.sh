@@ -191,6 +191,34 @@ with tempfile.TemporaryDirectory(prefix="c2ti-model-test-") as temporary:
     # The same directory cannot stand in for several repeats.
     call(["score", "--plan", str(plan_path), "--responses", str(good), str(good), "--corpus", str(corpus), "--repeat", "2"], expected=1)
 
+    # P0/P1 recall counts each case by its own expected severity: a missed P2
+    # case in a P1 class is not a P0/P1 miss, and a P2 finding on it agrees.
+    mixed_cases = [
+        dict(cases[0]),
+        {"id": "CASE-MIXED-P2", "class": "network-isolation", "kind": "holdout", "file": "order.sh", "source": "sort names.txt", "expected_findings": [{"seed_id": "CASE-MIXED-P2", "severity": "P2"}]},
+        dict(cases[1]),
+    ]
+    mixed_corpus = base / "mixed.json"
+    mixed_corpus.write_text(json.dumps({"schema": "c2-ti/v1", "classes": classes, "cases": mixed_cases}), encoding="utf-8")
+    mixed_plan = base / "mixed-plan"
+    call(["plan", "--corpus", str(mixed_corpus), "--out", str(mixed_plan)])
+    def write_mixed(name, p2_findings):
+        directory = base / name
+        directory.mkdir()
+        (directory / "CASE-SECRET-1.json").write_text(json.dumps({"findings": [hit]}), encoding="utf-8")
+        (directory / "CASE-MIXED-P2.json").write_text(json.dumps({"findings": p2_findings}), encoding="utf-8")
+        (directory / "CASE-SECRET-CLEAN.json").write_text('{"findings": []}', encoding="utf-8")
+        return directory
+    missed_p2 = json.loads(call(["score", "--plan", str(mixed_plan / "plan.json"), "--responses", str(write_mixed("mixed-miss", [])), "--corpus", str(mixed_corpus)]).stdout)
+    assert missed_p2["p0_p1_recall"] == 1.0 and missed_p2["positive_recall"] == 0.5, missed_p2
+    p2_hit = dict(hit, severity="P2")
+    agreed = json.loads(call(["score", "--plan", str(mixed_plan / "plan.json"), "--responses", str(write_mixed("mixed-hit", [p2_hit])), "--corpus", str(mixed_corpus)]).stdout)
+    assert agreed["severity_agreement_count"] == 2, agreed
+    # An expected severity outside P0-P3 is rejected, not scored.
+    bad_severity = base / "bad-severity.json"
+    bad_severity.write_text(json.dumps({"schema": "c2-ti/v1", "classes": classes, "cases": [dict(mixed_cases[1], expected_findings=[{"seed_id": "CASE-MIXED-P2", "severity": "high"}])]}), encoding="utf-8")
+    call(["plan", "--corpus", str(bad_severity), "--out", str(base / "bad-severity-plan")], expected=1)
+
     # Case ids and plan entries become file names; a traversal id must be
     # rejected before anything is written outside the plan directory.
     escape = base / "escape-target"
