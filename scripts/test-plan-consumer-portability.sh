@@ -2659,7 +2659,9 @@ for fragment in (
     "--format='%h %G? %GK'",
     "including step 9 fix subagents",
     "blocks the unit until that commit is re-signed",
-    "the orchestrator's own signing key",
+    "the orchestrator's own signing key as configured now",
+    "git commit-tree -S -p HEAD -m signing-probe 'HEAD^{tree}'",
+    "A failed probe or an empty key blocks the unit",
 ):
     assert fragment in implementing, fragment
 

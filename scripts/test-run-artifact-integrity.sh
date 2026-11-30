@@ -646,7 +646,7 @@ SHIPPING_CLEANUP_COMMANDS = (
     "git worktree list --porcelain",
     "git remote get-url --push --all origin",
     "git update-ref -d refs/heads/<branch> <headRefOid>",
-    "git ls-remote origin refs/heads/<branch>",
+    "git ls-remote --exit-code <push-url> refs/heads/<branch>",
     "git push --force-with-lease=refs/heads/<branch>:<headRefOid> origin --delete refs/heads/<branch>",
 )
 
