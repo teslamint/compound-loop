@@ -164,13 +164,15 @@ gh api "repos/{owner}/{repo}/pulls/$PR_NUMBER/reviews" --jq 'length'
 gh api "repos/{owner}/{repo}/pulls/$PR_NUMBER/comments" --jq 'length'
 
 # 4. Review threads with resolution state (GraphQL -- gh pr view has no reviewThreads field)
-gh api graphql -F number="$PR_NUMBER" -f query='
-  query($number:Int!){
-    repository(owner:"<owner>",name:"<repo>"){
+gh api graphql -F number="$PR_NUMBER" -F owner="$OWNER" -F name="$REPO" -f query='
+  query($number:Int!,$owner:String!,$name:String!){
+    repository(owner:$owner,name:$name){
       pullRequest(number:$number){
         reviewThreads(first:100){ totalCount nodes { isResolved } }
       }}}'
 ```
+
+The gate checks for existence (count > 0), not exact totals, so first-page results suffice. If any query fails (auth error, network timeout, rate limit), block merge approval, log the error, and offer retry or stop. Never treat a failed query as zero evidence.
 
 **Review-bot detection.** Identify external review integrations from evidence class 1. A check run qualifies as a review-bot context when its name matches a known pattern (case-insensitive):
 
@@ -189,20 +191,25 @@ This list is not exhaustive. An unrecognized integration produces no false posit
 |---|---|---|---|
 | > 0 | any | any | **Satisfied** -- review artifacts exist; continue |
 | 0 | > 0 | any | **Satisfied** -- review threads prove a reviewer ran; continue |
-| 0 | 0 | success/passing | **Artifact-free success** -- gate fires |
-| 0 | 0 | pending/in_progress | **In progress** -- block, wait for completion |
-| 0 | 0 | skipped/manual_required | **Skipped** -- gate fires |
-| 0 | 0 | failure/error/rate-limited/unavailable | **Failed** -- gate fires (review failed or unavailable, not absent) |
+| 0 | 0 | `pass` | **Artifact-free success** -- gate fires |
+| 0 | 0 | `pending` | **In progress** -- block, poll for completion |
+| 0 | 0 | `skipping` | **Skipped** -- gate fires |
+| 0 | 0 | `fail` | **Failed** -- gate fires |
+| 0 | 0 | `cancel` or unknown | **Cancelled/unknown** -- gate fires (fail-closed) |
 
-**Gate behavior.** When the gate fires (artifact-free success, skipped, or failed reviewer status), present a blocking question with three options:
+Status values use `gh pr checks --json` bucket vocabulary: `pass`, `fail`, `pending`, `skipping`, `cancel`.
+
+**Gate behavior.** When the gate fires (artifact-free success, skipped, failed, cancelled, or unknown reviewer status), present a blocking question with three options:
+
+When the decision tree evaluates to **In progress** (`pending`): do not present the merge-approval question. Apply the same 60-second wait and re-fetch cycle as "Required -- request review" (cap 2 attempts). If the status changes, re-evaluate. On cap exhaustion, present the gate question with the three options below.
 
 - **Required -- request review** (recommended): the reviewer must produce review artifacts before merge proceeds. If the reviewer supports manual invocation (e.g. `@coderabbitai review`), present the invocation command. After invocation, wait 60 seconds, then re-fetch all four evidence classes and re-evaluate the decision tree. Cap 2 re-fetch attempts with 60-second waits. On cap exhaustion, re-present the gate question with two remaining options: waive or stop.
 - **Waived**: proceed without external review. Record who waived (always `user`), the rationale, and the accepted risk. Silence, timeout, or a green status without artifacts is not a waiver -- the user must explicitly choose this option.
 - **Stop**: abort shipping; user resolves manually.
 
-**`--auto` mode**: escalate to blocked when the gate fires -- never auto-waive a required external review. Log `blocked_reason: external-review-artifact-free` in the durable record and surface to the user. When the gate evaluates to satisfied or not-applicable, `--auto` continues without user interaction.
+**`--auto` mode**: escalate to blocked when the gate fires -- never auto-waive a required external review. Log a state-specific `blocked_reason`: `external-review-artifact-free` for artifact-free success, `external-review-skipped` for skipped, `external-review-failed` for failed/cancelled/unknown, `external-review-pending` for pending after cap exhaustion, `external-review-query-failed` for query failures. When the gate evaluates to satisfied or not-applicable, `--auto` continues without user interaction.
 
-**Durable record.** Log the gate result in the shipping state sink: `release-loop` path -> the supplied exact `progress_path` Log line `<timestamp> ship: external-review — reviewer=<name|none>; reviews=<N>; threads=<N>; status=<value>; decision=<satisfied|waived|required|not-applicable|blocked|stopped>; reason=<...>`; standalone path -> `shipping-final-action.md` in git-dir. Waiver evidence must include: the user's stated rationale, the review-bot name, and the timestamp. A waiver without rationale is a schema violation. `enforces: P3, P8`
+**Durable record.** Log the gate result in the shipping state sink: `release-loop` path -> the supplied exact `progress_path` Log line `<timestamp> ship: external-review — reviewer=<name|none>; reviews=<N>; comments=<N>; threads=<N>; status=<value>; decision=<satisfied|waived|required|not-applicable|blocked|stopped>; waived_by=<user|none>; accepted_risk=<...|none>; reason=<...>`; standalone path -> `shipping-final-action.md` in git-dir. Waiver evidence must include: `waived_by` (always `user`), the `accepted_risk` (rationale), the review-bot name, and the timestamp. A waiver without rationale is a schema violation. Non-waiver decisions set `waived_by=none` and `accepted_risk=none`. `enforces: P3, P8`
 
 **Interaction with Step 6.** Step 6 processes review comments and threads that already exist. This gate checks whether those artifacts exist at all. If the reviewer ran and produced comments, Step 6 processes them and the gate finds artifacts (satisfied). If the reviewer skipped, Step 6 has nothing to process and the gate catches the gap.
 
