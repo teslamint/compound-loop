@@ -2,7 +2,8 @@
 schema: plan/v1
 title: Legacy Archived-Incomplete Recovery
 type: fix
-status: approved
+status: done
+completed_by: fe16eddbe958ddcda4d0544c8923854d31c4f72d
 date: 2026-08-30
 execution: code
 origin: docs/specs/2026-08-29-legacy-archived-incomplete-recovery-design.md

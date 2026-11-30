@@ -1,7 +1,7 @@
 ---
 module: release-loop
 date: "2026-08-03"
-last_updated: "2026-08-05"
+last_updated: "2026-08-31"
 problem_type: workflow_issue
 component: loop-archive
 severity: medium
@@ -56,6 +56,7 @@ Do not classify it only by the edited file type.
 6. Verify the exact artifact produced by the current run.
 7. Record review-introduced observable branches in a committed deviation addendum.
 8. Transfer live lifecycle state before deleting the workspace that owns it.
+9. Derive test expectations from the same persisted authority record as production.
 
 Each forced-failure outcome must name three things before plan approval:
 
@@ -65,6 +66,9 @@ Each forced-failure outcome must name three things before plan approval:
 
 For archive workflows, persist the collision-resolved destination before any move.
 Treat that destination as authoritative on every rerun.
+
+When a path contains a date, read that date from the persisted authority record.
+Do not use today's date or a parallel fixture constant.
 
 Do not use traversal order, a directory glob, or the newest record as identity.
 Those approaches can select an older or incomplete durable record.
@@ -123,6 +127,20 @@ An older archive could satisfy it.
 
 The corrected workflow retains the exact path returned by the current procedure.
 It verifies feature identity, terminal state, destination evidence, and retro evidence there.
+
+### Derive fixture paths from persisted authority
+
+The legacy archive recovery fixture expected a literal `2026-08-30` destination.
+Production derived the destination from `request.json` fields `issued_at` and `feature`.
+
+Same-day validation passed because the literal matched the request date.
+A later validation run crossed the calendar boundary and searched the wrong path.
+
+Commit `6e1411f` changed the fixture to read the persisted request.
+The fixture now derives the expected path from the same authority fields as production.
+
+Use a deterministic different-date case when a pure derivation function is available.
+This case should prove that the execution date cannot affect the expected path.
 
 ### Assign post-Retro proof to the completion gate
 
