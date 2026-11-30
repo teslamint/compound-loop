@@ -642,7 +642,7 @@ SHIPPING_MERGE_ORDERING = (
 )
 SHIPPING_CLEANUP_COMMANDS = (
     "gh pr view <number> --json state --jq '.state'",
-    "gh pr view <number> --json headRefName,isCrossRepository",
+    "gh pr view <number> --json headRefName,headRefOid,isCrossRepository",
     "git worktree list --porcelain",
     "git remote get-url --push --all origin",
     "git update-ref -d refs/heads/<branch> <headRefOid>",
