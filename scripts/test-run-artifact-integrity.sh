@@ -634,7 +634,7 @@ def new_history_repo(tmp: Path, conflict: bool = False, name: str = "repo") -> P
     return repo
 
 
-SHIPPING_MERGE_COMMAND = "gh pr merge <number> --squash [--auto]"
+SHIPPING_MERGE_COMMAND = "gh pr merge <number> --squash --match-head-commit <headRefOid> [--auto]"
 SHIPPING_MERGE_ORDERING = (
     "Merge ordering invariant, never reordered: **merge -> verify tests on the merged result -> "
     "run every eligible approved-plan pre-removal transition -> remove worktree -> "
@@ -642,7 +642,7 @@ SHIPPING_MERGE_ORDERING = (
 )
 SHIPPING_CLEANUP_COMMANDS = (
     "gh pr view <number> --json state --jq '.state'",
-    "gh pr view <number> --json headRefName,headRefOid,isCrossRepository",
+    "gh pr view <number> --json headRefName,isCrossRepository",
     "git worktree list --porcelain",
     "git remote get-url --push --all origin",
     "git update-ref -d refs/heads/<branch> <headRefOid>",
@@ -3169,7 +3169,7 @@ def run_case(name: str) -> None:
                     missing = set(SHIPPING_CLEANUP_COMMANDS) - set(blocks["cleanup"][1])
                     assert not missing, sorted(missing)
                 else:
-                    mutated = observed.replace(SHIPPING_MERGE_COMMAND, "gh pr merge <number> --merge [--auto]", 1)
+                    mutated = observed.replace(SHIPPING_MERGE_COMMAND, "gh pr merge <number> --merge --match-head-commit <headRefOid> [--auto]", 1)
                     assert mutated != observed
                     mutated_blocks = shipping_command_blocks(mutated)
                     assert mutated_blocks["merge"] != blocks["merge"]

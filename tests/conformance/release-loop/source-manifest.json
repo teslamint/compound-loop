@@ -63,7 +63,7 @@
       "path": "skills/shipping/SKILL.md",
       "heading": "### Release-loop pending disposition",
       "text": "For an interactive final disposition invoked by `release-loop`, atomically set `phase_status: waiting-user` and issue `pending_gate.id: ship-approval` before asking.",
-      "sha256": "580810b95c384a4a074dbdcc251e16b45d7fddb1b88cab92619e9e4b85a0d499"
+      "sha256": "ba38e8d9c5d92ea334bf5fff190a054b947b3a34f5f87e9855d90350c7cc574e"
     },
     {
       "id": "legacy-handoff-persistent-siblings",
