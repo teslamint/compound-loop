@@ -634,15 +634,20 @@ def new_history_repo(tmp: Path, conflict: bool = False, name: str = "repo") -> P
     return repo
 
 
-SHIPPING_MERGE_COMMAND = "gh pr merge <number> --squash --delete-branch [--auto]"
+SHIPPING_MERGE_COMMAND = "gh pr merge <number> --squash --match-head-commit <headRefOid> [--auto]"
 SHIPPING_MERGE_ORDERING = (
     "Merge ordering invariant, never reordered: **merge -> verify tests on the merged result -> "
-    "run every eligible approved-plan pre-removal transition -> remove worktree -> delete branch.**"
+    "run every eligible approved-plan pre-removal transition -> remove worktree -> "
+    "delete local branch -> delete remote branch.**"
 )
 SHIPPING_CLEANUP_COMMANDS = (
-    "git branch -D",
-    "gh pr view <number> --json mergeCommit --jq '.mergeCommit.oid // empty'",
-    "git rev-parse HEAD",
+    "gh pr view <number> --json state --jq '.state'",
+    "gh pr view <number> --json headRefName,headRefOid,isCrossRepository",
+    "git worktree list --porcelain",
+    "git remote get-url --push --all origin",
+    "git update-ref -d refs/heads/<branch> <headRefOid>",
+    "git ls-remote --exit-code <push-url> refs/heads/<branch>",
+    "git push --force-with-lease=refs/heads/<branch>:<headRefOid> <push-url> --delete refs/heads/<branch>",
 )
 
 
@@ -1377,6 +1382,9 @@ def require_phase_consumer_contract(texts: dict[str, str] | None = None) -> None
         (PLAN_SCHEMA, "executable probe"),
         (PLAN_SCHEMA, "exact partial durable state"),
         (PLAN_SCHEMA, "compensation owner"),
+        (PLAN_SCHEMA, "escapes every literal `|` as `\\|`"),
+        (selected["planning"], "escapes every literal `|` as `\\|`"),
+        (selected["planning"], "passes `bash -n`"),
     )
     missing.extend(fragment for text, fragment in required if fragment not in text)
     if missing:
@@ -1434,6 +1442,9 @@ def require_review_contract() -> None:
         (IMPLEMENTING, "Allocate and persist the review event before dispatch"),
         (IMPLEMENTING, "reviewer body verbatim"),
         (IMPLEMENTING, "Only the verifying re-review operation writes `fixed`"),
+        (IMPLEMENTING, "grade each finding by the success criterion it threatens"),
+        (REVIEWING, "Grade severity by the success criterion the finding threatens"),
+        (REVIEWING, "never below P1"),
         (REVIEWING, "cheapest artifact that satisfies every written check"),
         (REVIEWING, "phase-gate reuse does not allocate another event"),
         (MERGE_PIPELINE, "review-body and outside-diff"),
@@ -3152,10 +3163,13 @@ def run_case(name: str) -> None:
                 blocks = shipping_command_blocks(observed)
                 if name == "shipping_command_invariance":
                     assert blocks["merge"] == (SHIPPING_MERGE_COMMAND,), blocks["merge"]
+                    assert "--delete-branch" not in blocks["merge"][0]
+                    assert "--squash --delete-branch" not in observed
                     assert blocks["cleanup"][0][0].startswith(SHIPPING_MERGE_ORDERING), blocks["cleanup"][0]
-                    assert blocks["cleanup"][1] == SHIPPING_CLEANUP_COMMANDS, blocks["cleanup"][1]
+                    missing = set(SHIPPING_CLEANUP_COMMANDS) - set(blocks["cleanup"][1])
+                    assert not missing, sorted(missing)
                 else:
-                    mutated = observed.replace(SHIPPING_MERGE_COMMAND, "gh pr merge <number> --merge --delete-branch [--auto]", 1)
+                    mutated = observed.replace(SHIPPING_MERGE_COMMAND, "gh pr merge <number> --merge --match-head-commit <headRefOid> [--auto]", 1)
                     assert mutated != observed
                     mutated_blocks = shipping_command_blocks(mutated)
                     assert mutated_blocks["merge"] != blocks["merge"]
