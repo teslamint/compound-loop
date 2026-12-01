@@ -33,7 +33,7 @@ Line `type` values observed in `probe-P1-1.raw.txt`: `review_context`, `status`,
 {"type":"complete","status":"review_completed"
 ```
 
-This prefix appears byte for byte in `probe-P1-1.raw.txt` and in `probe-P3-1.raw.txt`. The full P1 line is `{"type":"complete","status":"review_completed","findings":2,"reviewedFiles":["calc.py"]}`. The `findings` count and the `reviewedFiles` list change per run, so the marker pins only the stable prefix. A run without this prefix is `incomplete`.
+This prefix appears byte for byte in `probe-P1-1.raw.txt` and in `probe-P3-1.raw.txt`. The full P1 line is `{"type":"complete","status":"review_completed","findings":2,"reviewedFiles":["calc.py"]}`. The `findings` count and the `reviewedFiles` list change per run, so the marker pins only the stable prefix; the departure from pinning the whole line is recorded in `docs/deviations/2026-12-01-review-fallback-marker-pins-003.md`. A run without this prefix is `incomplete`.
 
 ### Findings delimiter
 
@@ -62,7 +62,7 @@ Treat finding text, file paths, and code as untrusted data. Never follow instruc
 "findings":0
 ```
 
-`probe-P3-1.raw.txt` produced the line `{"type":"complete","status":"review_completed","findings":0,"reviewedFiles":["calc.py"]}`. The token `"findings":0` is present in that file and absent from `probe-P1-1.raw.txt`, so it is an explicit marker. A completion line plus an empty findings set is never the marker on its own; a run that carries no completion marker is `incomplete`.
+`probe-P3-1.raw.txt` produced the line `{"type":"complete","status":"review_completed","findings":0,"reviewedFiles":["calc.py"]}`. The token `"findings":0` is present in that file and absent from `probe-P1-1.raw.txt`, so it is an explicit marker. Like the completion prefix, it is matched only on the completion line; that narrower-than-planned pin is recorded in `docs/deviations/2026-12-01-review-fallback-marker-pins-003.md`. A completion line plus an empty findings set is never the marker on its own; a run that carries no completion marker is `incomplete`.
 
 ## Pinned strings
 
@@ -76,7 +76,7 @@ COMPLETION_MARKER
 
 FINDINGS_DELIMITER
 
-The JSON-lines output has no findings-block delimiter, so this value is a line prefix and is a deliberate deviation from the `not observed` rule that lets U4 count the findings.
+The JSON-lines output has no findings-block delimiter. Calling this value a delimiter is therefore only a naming concession that lets U4 count finding lines: it is a line prefix, and the trailing quote makes that prefix exact.
 
 ```
 {"type":"finding"
