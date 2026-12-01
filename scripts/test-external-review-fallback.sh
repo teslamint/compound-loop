@@ -350,13 +350,17 @@ publish_event_body() {
 }
 
 render_event_assets() {
-  # render_event_assets ESTATE ADOPTION_REL TRANSFORMATION DIRECTORY
-  local repo="$1" adoption_rel="$2" transformation="$3" directory="$4"
-  "$PYTHON" - "$repo/$adoption_rel" "$transformation" "$directory" <<'PY'
+  # render_event_assets ESTATE ADOPTION_REL TRANSFORMATION DIRECTORY [EVENT_ID] [RESULT_REVISION]
+  # The header carries event_id (when given), the reviewed head (RESULT_REVISION,
+  # default HEAD), and body_bytes/body_sha256 over the bytes after the header.
+  local repo="$1" adoption_rel="$2" transformation="$3" directory="$4" event_id="${5:-}" revision="${6:-HEAD}"
+  "$PYTHON" - "$repo" "$repo/$adoption_rel" "$transformation" "$directory" "$event_id" "$revision" <<'PY'
+import hashlib
 import json
+import subprocess
 import sys
 
-adoption_path, transformation, directory = sys.argv[1:]
+repo, adoption_path, transformation, directory, event_id, revision = sys.argv[1:]
 adoption = json.load(open(adoption_path, encoding="utf-8"))
 
 ordered = []
@@ -385,7 +389,7 @@ elif transformation == "dedup":
         elif grades[row["severity"]] > grades[folded[slot]["severity"]]:
             folded[slot] = row
     ordered = [folded[key] for key in order]
-elif transformation not in ("full", "results-hidden", "started"):
+elif transformation not in ("full", "results-hidden", "started", "body-downgrade", "body-foreign", "body-digest-forged", "body-length-forged"):
     raise SystemExit("unknown event transformation %s" % transformation)
 
 document_rows = [] if transformation == "results-hidden" else ordered
@@ -401,15 +405,35 @@ header = {
     "outcome": "clean" if not document_rows else "actionable",
     "finding_inventory": inventory(document_rows),
 }
+if event_id:
+    header["event_id"] = event_id
+header["reviewed_head"] = subprocess.check_output(
+    ["git", "-C", repo, "rev-parse", revision], text=True
+).strip()
+manifest_rows = [
+    {"fingerprint": row["fingerprint"], "severity": row["severity"]}
+    for row in document_rows
+]
+if transformation == "body-downgrade":
+    manifest_rows = [{"fingerprint": row["fingerprint"], "severity": "P3"} for row in manifest_rows]
+elif transformation == "body-foreign":
+    manifest_rows = [
+        {"fingerprint": {"path": "elsewhere.py", "line": None, "rule_id": "foreign-%d" % index}, "severity": row["severity"]}
+        for index, row in enumerate(manifest_rows)
+    ]
 body = {
     "schema": "review-body/v1",
     "outcome": "clean" if not document_rows else "actionable",
-    "findings": [
-        {"fingerprint": row["fingerprint"], "severity": row["severity"]}
-        for row in document_rows
-    ],
+    "findings": manifest_rows,
 }
-document = json.dumps(header, separators=(",", ":")) + "\n" + json.dumps(body, separators=(",", ":")) + "\n"
+body_text = json.dumps(body, separators=(",", ":")) + "\n\nFixture lane review prose.\n"
+header["body_bytes"] = len(body_text.encode("utf-8"))
+header["body_sha256"] = hashlib.sha256(body_text.encode("utf-8")).hexdigest()
+if transformation == "body-digest-forged":
+    header["body_sha256"] = "0" * 64
+elif transformation == "body-length-forged":
+    header["body_bytes"] += 1
+document = json.dumps(header, separators=(",", ":")) + "\n" + body_text
 with open(directory + "/result.md", "w", encoding="utf-8") as stream:
     stream.write(document)
 with open(directory + "/inventory.json", "w", encoding="utf-8") as stream:
@@ -702,11 +726,11 @@ make_tag() {
 }
 
 publish_review_event() {
-  # publish_review_event ESTATE TAG EVENT_ID TRANSFORMATION ADOPTION_REL
-  local repo="$1" event_tag="$2" event_id_arg="$3" transformation="$4" adoption_rel="$5"
+  # publish_review_event ESTATE TAG EVENT_ID TRANSFORMATION ADOPTION_REL [RESULT_REVISION]
+  local repo="$1" event_tag="$2" event_id_arg="$3" transformation="$4" adoption_rel="$5" revision="${6:-HEAD}"
   local workspace digest
   workspace="$(mktemp -d "$FIXTURE/assets.XXXXXX")"
-  render_event_assets "$repo" "$adoption_rel" "$transformation" "$workspace"
+  render_event_assets "$repo" "$adoption_rel" "$transformation" "$workspace" "$event_id_arg" "$revision"
   digest="$(publish_event_body "$repo" "$event_tag" "$(cat "$workspace/result.md")")"
   if [ "$transformation" = "started" ]; then
     append_review_event "$repo" "$event_id_arg" "$event_tag" started - - "$adoption_rel"
@@ -717,15 +741,15 @@ publish_review_event() {
 }
 
 setup_adoption() {
-  # setup_adoption NICKNAME MOTION DATASET EVENT_SUFFIX TRANSFORMATION OPTIONS
-  local test_name="$1" mobility="$2" dataset_arg="$3" id_suffix="$4" storage_mode="$5" options="$6"
+  # setup_adoption NICKNAME MOTION DATASET EVENT_SUFFIX TRANSFORMATION OPTIONS [RESULT_REVISION]
+  local test_name="$1" mobility="$2" dataset_arg="$3" id_suffix="$4" storage_mode="$5" options="$6" revision="${7:-HEAD}"
   SETUP_REPO="$(clone_repository "arranged-$test_name" "$mobility")"
   SETUP_HEAD="$(current_head "$SETUP_REPO")"
   capture_adoption "$SETUP_REPO" "$dataset_arg"
   if [ -z "$SETUP_ADOPTION" ]; then fail_case "adoption failed for $test_name"; fi
   SETUP_TAG="$(make_tag "$test_name" event)"
   SETUP_EVENT="standalone:external-cli:$id_suffix"
-  publish_review_event "$SETUP_REPO" "$SETUP_TAG" "$SETUP_EVENT" "$storage_mode" "$SETUP_ADOPTION" >/dev/null
+  publish_review_event "$SETUP_REPO" "$SETUP_TAG" "$SETUP_EVENT" "$storage_mode" "$SETUP_ADOPTION" "$revision" >/dev/null
   SETUP_INPUT="$FIXTURE/$test_name.decision.json"
   write_local_block "$FIXTURE/$test_name.locals.json" "$SETUP_REPO" "$SETUP_EVENT" "$SETUP_ADOPTION" "$options"
   write_decide_input "$SETUP_INPUT" "$SETUP_HEAD" "$FIXTURE/$test_name.locals.json"
@@ -741,6 +765,27 @@ for index, row in enumerate(text):
         text[index] = "    result_sha256: " + "0" * 64
         break
 open(book, "w", encoding="utf-8").write("\n".join(text) + "\n")
+PY
+}
+
+edit_event_field() {
+  # edit_event_field ESTATE EVENT_ID FIELD VALUE: rewrite one scalar of one ledger event.
+  "$PYTHON" - "$1/$PROGRESS" "$2" "$3" "$4" <<'PY'
+import sys
+
+book, event_id, field, value = sys.argv[1:]
+rows = open(book, encoding="utf-8").read().splitlines()
+inside = False
+for index, row in enumerate(rows):
+    if row.startswith("  - id: "):
+        inside = row == "  - id: " + event_id
+        continue
+    if inside and row.startswith("    %s:" % field):
+        rows[index] = "    %s: %s" % (field, value)
+        break
+else:
+    raise SystemExit("event field %s not found for %s" % (field, event_id))
+open(book, "w", encoding="utf-8").write("\n".join(rows) + "\n")
 PY
 }
 
@@ -971,6 +1016,181 @@ case_same_line_partial_loss() {
     assert_decision "$SETUP_REPO" "$SETUP_INPUT" stuck blocked manifest-shrink
     finish_case
   done
+}
+
+result_guard_case() {
+  # result_guard_case NAME EVENT_SUFFIX TRANSFORMATION NEXT_PHRASE
+  # The header and ledger inventories list every adopted row at its adopted
+  # severity; only the owned result's body bytes or their binding differ.
+  local test_name="$1" id_suffix="$2" storage_mode="$3" reminder="$4"
+  start_case "$test_name"
+  setup_adoption "$test_name" moving agent-two-findings.txt "$id_suffix" "$storage_mode" ""
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  assert_decision "$SETUP_REPO" "$SETUP_INPUT" stuck blocked manifest-digest-unowned
+  assert_equal "$reminder" "$(decision_field next)" "$test_name next"
+  finish_case
+}
+
+case_body_manifest_downgraded() {
+  result_guard_case body-manifest-downgrade-rejected 027 body-downgrade "the result header inventory disagrees with its review-body/v1 manifest"
+}
+
+case_body_manifest_foreign() {
+  result_guard_case body-manifest-foreign-rows-rejected 028 body-foreign "the result header inventory disagrees with its review-body/v1 manifest"
+}
+
+case_body_digest_forged() {
+  result_guard_case body-digest-mismatch-rejected 029 body-digest-forged "the result header body_sha256 does not match the bytes after the header"
+}
+
+case_body_length_forged() {
+  result_guard_case body-length-mismatch-rejected 030 body-length-forged "the result header body_bytes does not match the bytes after the header"
+}
+
+case_result_of_another_event() {
+  # Event 2 on head B binds event 1's owned head-A result. Both adoptions carry
+  # identical fingerprints, so only the header's event binding can refuse it.
+  start_case result-of-another-event-rejected
+  setup_adoption borrowed moving agent-two-findings.txt 031 full ""
+  local first_tag="$SETUP_TAG" first_event="$SETUP_EVENT" first_digest successor workspace
+  first_digest="$(file_hash "$SETUP_REPO/$ARTIFACT_ROOT/reviews/events/$first_tag.md")"
+  advance_repository "$SETUP_REPO" borrowed-head-b
+  successor="$(current_head "$SETUP_REPO")"
+  capture_adoption "$SETUP_REPO" agent-two-findings.txt
+  if [ -z "$SETUP_ADOPTION" ]; then fail_case "head-B adoption failed"; fi
+  workspace="$(mktemp -d "$FIXTURE/assets.XXXXXX")"
+  render_event_assets "$SETUP_REPO" "$SETUP_ADOPTION" full "$workspace"
+  SETUP_EVENT="standalone:external-cli:032"
+  append_review_event "$SETUP_REPO" "$SETUP_EVENT" "$first_tag" complete "$first_digest" "$workspace/inventory.json" "$SETUP_ADOPTION"
+  seed_wait_rows "$SETUP_REPO" "$successor" "2" "2" "2"
+  refresh_decision_input borrowed "$SETUP_REPO" "$successor" ""
+  assert_decision "$SETUP_REPO" "$SETUP_INPUT" stuck blocked manifest-digest-unowned
+  assert_equal "the bound result belongs to another event; publish and bind this event's own result" "$(decision_field next)" "next"
+  assert_equal "$first_event" "$(decision_field result_event_id)" "result event disclosed"
+  finish_case
+}
+
+case_result_reviewed_other_head() {
+  # Event, adoption, and fetched head agree; only the owned result header
+  # names the previous head.
+  start_case result-header-head-mismatch-stale
+  setup_adoption result-head moving agent-two-findings.txt 035 full "" HEAD~
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  assert_decision "$SETUP_REPO" "$SETUP_INPUT" stuck stale -
+  assert_equal "$(previous_head "$SETUP_REPO")" "$(decision_field result_pr_head)" "result head disclosed"
+  assert_equal "$SETUP_HEAD" "$(decision_field pr_head)" "fetched head disclosed"
+  assert_contains "$(decision_field next)" "the bound result reviewed another head" "next"
+  finish_case
+}
+
+case_adoption_head_only_mismatch() {
+  # The adoption reviewed head A; the event and its result bind head B, which
+  # is also the fetched head. Only the adoption half of the head binding sees it.
+  start_case adoption-head-only-mismatch-stale
+  SETUP_REPO="$(clone_repository arranged-adoption-half moving)"
+  SETUP_HEAD="$(current_head "$SETUP_REPO")"
+  capture_adoption "$SETUP_REPO" agent-two-findings.txt
+  if [ -z "$SETUP_ADOPTION" ]; then fail_case "adoption failed"; fi
+  advance_repository "$SETUP_REPO" event-on-new-head
+  local successor
+  successor="$(current_head "$SETUP_REPO")"
+  SETUP_EVENT="standalone:external-cli:033"
+  publish_review_event "$SETUP_REPO" "$(make_tag adoption-half event)" "$SETUP_EVENT" full "$SETUP_ADOPTION" >/dev/null
+  seed_wait_rows "$SETUP_REPO" "$successor" "2" "2" "2"
+  refresh_decision_input adoption-half "$SETUP_REPO" "$successor" ""
+  assert_decision "$SETUP_REPO" "$FIXTURE/adoption-half.decision.json" stuck stale -
+  assert_equal "$SETUP_HEAD" "$(decision_field reviewed_pr_head)" "adoption head disclosed"
+  assert_equal "$successor" "$(decision_field event_pr_head)" "event head disclosed"
+  assert_equal "discard the event and adoption, then re-enter classification on the fetched head" "$(decision_field next)" "next"
+  finish_case
+}
+
+case_event_head_only_mismatch() {
+  # Adoption, result header, and fetched head agree; only the ledger event's
+  # reviewed_head names another head.
+  start_case event-head-only-mismatch-stale
+  setup_adoption event-half moving agent-two-findings.txt 034 full ""
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  local earlier
+  earlier="$(previous_head "$SETUP_REPO")"
+  edit_event_field "$SETUP_REPO" "$SETUP_EVENT" reviewed_head "$earlier"
+  assert_decision "$SETUP_REPO" "$SETUP_INPUT" stuck stale -
+  assert_equal "$earlier" "$(decision_field event_pr_head)" "event head disclosed"
+  assert_equal "$SETUP_HEAD" "$(decision_field reviewed_pr_head)" "adoption head disclosed"
+  assert_equal "discard the event and adoption, then re-enter classification on the fetched head" "$(decision_field next)" "next"
+  finish_case
+}
+
+case_unowned_adoption_copy() {
+  # The event binds an edited, never-published copy inside the run scope with
+  # no announced digest; ownership must refuse it with the documented remedy.
+  start_case unowned-adoption-copy-rejected
+  setup_adoption orphan moving agent-two-findings.txt 036 full ""
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  local copy="${SETUP_ADOPTION%-adoption.json}-copy-adoption.json"
+  cp "$SETUP_REPO/$SETUP_ADOPTION" "$SETUP_REPO/$copy"
+  mutate_adoption "$SETUP_REPO" "$copy" drop-first
+  edit_event_field "$SETUP_REPO" "$SETUP_EVENT" source_adoption_path "$copy"
+  edit_event_field "$SETUP_REPO" "$SETUP_EVENT" source_adoption_sha256 null
+  SETUP_ADOPTION="$copy"
+  refresh_decision_input orphan "$SETUP_REPO" "$SETUP_HEAD" ""
+  assert_decision "$SETUP_REPO" "$SETUP_INPUT" stuck blocked manifest-digest-unowned
+  assert_equal "publish the adoption artifact through the packaged publisher" "$(decision_field next)" "next"
+  assert_equal "" "$captured_stderr" "no traceback"
+  finish_case
+}
+
+case_event_adoption_digest_mismatch() {
+  start_case event-adoption-digest-mismatch-rejected
+  setup_adoption misbound moving agent-two-findings.txt 037 full ""
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  edit_event_field "$SETUP_REPO" "$SETUP_EVENT" source_adoption_sha256 "$(printf '0%.0s' $(seq 64))"
+  assert_decision "$SETUP_REPO" "$SETUP_INPUT" stuck blocked manifest-digest-unowned
+  assert_equal "the event binds a different adoption digest" "$(decision_field next)" "next"
+  finish_case
+}
+
+case_rule_id_stable_across_adoptions() {
+  # Head A reports Alpha and Beta with no line hint; after Alpha is fixed, head
+  # B reports only Beta. Beta must keep its fingerprint and never inherit Alpha's.
+  start_case adoption-rule-id-stable-across-adoptions
+  local verdict
+  verdict="$("$PYTHON" - "$STATE" <<'PY'
+import importlib.util
+import sys
+
+spec = importlib.util.spec_from_file_location("external_review_state", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+
+alpha = '{"type":"finding","severity":"critical","fileName":"calc.py","codegenInstructions":"Alpha: remove the shell call.","suggestions":[]}'
+beta = '{"type":"finding","severity":"major","fileName":"calc.py","codegenInstructions":"Beta: restore the sum.","suggestions":[]}'
+
+def complete(total):
+    return '{"type":"complete","status":"review_completed","findings":%d,"reviewedFiles":["calc.py"]}' % total
+
+def keys(lines):
+    total, findings, _, _ = module.parse_adapter_output("\n".join(lines) + "\n")
+    assert total == len(findings), (total, findings)
+    return [module.fingerprint_key(item["fingerprint"]) for item in findings]
+
+head_a = keys([alpha, beta, complete(2)])
+head_b = keys([beta, complete(1)])
+twins = keys([beta, beta, complete(2)])
+problems = []
+if head_a[0] == head_a[1]:
+    problems.append("Alpha and Beta share a fingerprint on head A")
+if head_b[0] != head_a[1]:
+    problems.append("Beta changed fingerprint across adoptions: %s -> %s" % (head_a[1], head_b[0]))
+if head_b[0] == head_a[0]:
+    problems.append("Beta inherited Alpha's fingerprint")
+if twins[0] == twins[1]:
+    problems.append("byte-identical lines in one run share a fingerprint")
+print("; ".join(problems))
+PY
+)"
+  assert_equal "" "$verdict" "rule identity"
+  finish_case
 }
 
 case_manifest_path() {
@@ -1280,6 +1500,17 @@ exercise_everything() {
   case_result_bytes_lead
   case_distinct_rule_identities
   case_same_line_partial_loss
+  case_body_manifest_downgraded
+  case_body_manifest_foreign
+  case_body_digest_forged
+  case_body_length_forged
+  case_result_of_another_event
+  case_result_reviewed_other_head
+  case_adoption_head_only_mismatch
+  case_event_head_only_mismatch
+  case_unowned_adoption_copy
+  case_event_adoption_digest_mismatch
+  case_rule_id_stable_across_adoptions
   case_never_waived
 }
 

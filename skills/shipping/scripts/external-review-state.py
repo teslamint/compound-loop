@@ -60,6 +60,7 @@ PINNED_FINDINGS = '{"type":"finding"'
 PINNED_ZERO = '"findings":0'
 LOG_MARK = "ship: external-review \u2014 "
 JOINER = "\u241f"
+RULE_DIGEST_LENGTH = 16
 
 LABEL_COMPLETED = "completed"
 LABEL_ARTIFACT_FREE = "artifact-free-success"
@@ -291,10 +292,12 @@ def parse_events(page):
                 continue
             label = assignment.group(1)
             content = assignment.group(2).strip()
+            # Only a block-form inventory owns the deeper rows that follow;
+            # any later event field closes it.
+            within_inventory = label == "finding_inventory" and not content
             if label == "finding_inventory":
-                within_inventory = True
                 current[label] = decode_scalar(content) if content else []
-            elif not within_inventory and label in BASIC_EVENT_FIELDS:
+            elif label in BASIC_EVENT_FIELDS:
                 current[label] = decode_scalar(content)
             continue
         if not within_inventory:
@@ -400,36 +403,49 @@ def normalize_inventory(entries):
     return sorted((fingerprint, severity, count) for (fingerprint, severity), count in tally.items())
 
 
-def owned_result_inventory(path):
-    """Parse the journal-owned result bytes into inventory rows.
+RESULT_MALFORMED = "the owned result is not a review-result/v1 header plus a review-body/v1 line"
+RESULT_BODY_LENGTH = "the result header body_bytes does not match the bytes after the header"
+RESULT_BODY_DIGEST = "the result header body_sha256 does not match the bytes after the header"
+RESULT_BODY_MANIFEST = "the result header inventory disagrees with its review-body/v1 manifest"
 
-    The header establishes the authoritative inventory; the body line must
-    agree with it so a partially rewritten result cannot smuggle rows in.
+
+def owned_result_inventory(path):
+    """Parse the journal-owned result bytes.
+
+    Returns ((header, normalized rows, header rows), None) or (None, problem).
+    The reviewer's verdict is the review-body/v1 manifest that starts the body:
+    when the header carries body_bytes or body_sha256 they must bind the bytes
+    after the header line, and the header inventory must equal the manifest's
+    findings by fingerprint/severity multiplicity.
     """
     try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeError):
-        return None
-    lines = [row for row in text.splitlines() if row.strip()]
-    if len(lines) < 2:
-        return None
+        blob = path.read_bytes()
+    except OSError:
+        return None, RESULT_MALFORMED
+    header_line, separator, body_blob = blob.partition(b"\n")
+    if not separator:
+        return None, RESULT_MALFORMED
     try:
-        header = json.loads(lines[0])
-        body = json.loads(lines[1])
-    except json.JSONDecodeError:
-        return None
+        header = json.loads(header_line.decode("utf-8"))
+        body = json.loads(body_blob.decode("utf-8").split("\n", 1)[0])
+    except (UnicodeError, json.JSONDecodeError):
+        return None, RESULT_MALFORMED
     if not isinstance(header, dict) or header.get("schema") != "review-result/v1":
-        return None
+        return None, RESULT_MALFORMED
     if not isinstance(body, dict) or body.get("schema") != "review-body/v1":
-        return None
+        return None, RESULT_MALFORMED
+    if "body_bytes" in header and header["body_bytes"] != len(body_blob):
+        return None, RESULT_BODY_LENGTH
+    if "body_sha256" in header and header["body_sha256"] != hashlib.sha256(body_blob).hexdigest():
+        return None, RESULT_BODY_DIGEST
     rows = header.get("finding_inventory")
-    stated = body.get("findings")
     normalized = normalize_inventory(rows)
-    if normalized is None or not isinstance(stated, list):
-        return None
-    if len(stated) != sum(count for _, _, count in normalized):
-        return None
-    return normalized, rows
+    stated = normalize_inventory(body.get("findings"))
+    if normalized is None or stated is None:
+        return None, RESULT_MALFORMED
+    if stated != normalized:
+        return None, RESULT_BODY_MANIFEST
+    return (header, normalized, rows), None
 
 
 LEVELS = tuple("P%d" % position for position in range(4))
@@ -597,10 +613,19 @@ def closed_decision(ledger, payload, local_review, ledger_lines, fetched_pr_head
     result_file = ledger.repository / ledger.artifact_root / scoped_result
     if not result_file.is_file() or result_file.is_symlink() or core.sha256(result_file) != bound_result_sha256:
         return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_UNOWNED, "the result file and ledger digest disagree")
-    parsed_result = owned_result_inventory(result_file)
+    parsed_result, result_problem = owned_result_inventory(result_file)
     if parsed_result is None:
-        return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_UNOWNED, "the owned result is not a review-result/v1 header plus a review-body/v1 line")
-    result_rows, raw_result_rows = parsed_result
+        return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_UNOWNED, result_problem)
+    result_header, result_rows, raw_result_rows = parsed_result
+    if result_header.get("event_id") != event_selector:
+        conclusion = decision_payload(LABEL_STUCK, BLOCKED, CAUSE_UNOWNED, "the bound result belongs to another event; publish and bind this event's own result")
+        conclusion["result_event_id"] = result_header.get("event_id")
+        return conclusion
+    if result_header.get("reviewed_head") != fetched_pr_head:
+        conclusion = decision_payload(LABEL_STUCK, STALE, None, "the bound result reviewed another head; discard the event and adoption, then re-enter classification on the fetched head")
+        conclusion["result_pr_head"] = result_header.get("reviewed_head")
+        conclusion["pr_head"] = fetched_pr_head
+        return conclusion
     ledger_rows = normalize_inventory(event_record.get("finding_inventory"))
     if ledger_rows is None or ledger_rows != result_rows:
         return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_UNOWNED, "the ledger inventory disagrees with the journal-owned result bytes")
@@ -744,8 +769,24 @@ def free_ordinal(ledger):
     return prospect
 
 
+def adoption_rule_id(finding_item, seen):
+    """Derive a finding's rule_id from its canonical content.
+
+    The same finding line keeps one identity across adoptions, so a later
+    adoption never hands an earlier finding's fingerprint to a different one.
+    An ordinal suffix only separates byte-identical lines within one run.
+    """
+    canonical = json.dumps(finding_item, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:RULE_DIGEST_LENGTH]
+    seen[digest] = seen.get(digest, 0) + 1
+    if seen[digest] == 1:
+        return "adoption-%s" % digest
+    return "adoption-%s-%d" % (digest, seen[digest])
+
+
 def parse_adapter_output(text):
     parsed_findings = []
+    identities = {}
     malformed = False
     declared_total = None
     completion_line = False
@@ -783,7 +824,7 @@ def parse_adapter_output(text):
                 "fingerprint": {
                     "path": file_path if isinstance(file_path, str) else None,
                     "line": line_hint,
-                    "rule_id": "adoption-%d" % (len(parsed_findings) + 1),
+                    "rule_id": adoption_rule_id(finding_item, identities),
                 },
                 "severity": FROM_ADAPTER.get(str(finding_item.get("severity")), LEVELS[1]),
             })
