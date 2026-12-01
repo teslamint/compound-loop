@@ -154,8 +154,8 @@ Before presenting the merge-approval question or evaluating `--auto` conditions,
 ```bash
 PR_NUMBER=<number>
 
-# 1. Check runs and status contexts
-gh pr checks "$PR_NUMBER"
+# 1. Check runs and status contexts, with the bucket that classifies each one
+gh pr checks "$PR_NUMBER" --json name,state,bucket
 
 # 2. Submitted reviews (authored review objects)
 gh api "repos/{owner}/{repo}/pulls/$PR_NUMBER/reviews" --jq 'length'
@@ -174,7 +174,7 @@ gh api graphql -F number="$PR_NUMBER" -F owner="$OWNER" -F name="$REPO" -f query
 
 The gate checks for existence (count > 0), not exact totals, so first-page results suffice. If any query fails (auth error, network timeout, rate limit), block merge approval, log the error, and offer retry or stop. Never treat a failed query as zero evidence.
 
-**Review-bot detection.** Identify external review integrations from evidence class 1. A check run qualifies as a review-bot context when its name matches a known pattern (case-insensitive):
+**Review-bot detection.** Identify external review integrations from evidence class 1. A check run or status context qualifies as a review-bot context when its name matches a known pattern (case-insensitive):
 
 | Pattern | Integration | Observed name |
 |---|---|---|
@@ -183,33 +183,57 @@ The gate checks for existence (count > 0), not exact totals, so first-page resul
 | `sonarcloud`, `sonarqube` | SonarQube/SonarCloud | -- |
 | `codacy` | Codacy | -- |
 
-This list is not exhaustive. An unrecognized integration produces no false positive (the gate does not fire), but may produce a false negative (a review bot runs without the gate catching it). The pattern list is extensible without changing the gate logic. When no review-bot context is detected, record `not-applicable` and continue to the merge-approval question.
+This list is not exhaustive. An unrecognized integration produces no false positive (the gate does not fire), but may produce a false negative (a review bot runs without the gate catching it). The pattern list is extensible without changing the gate logic.
 
-**Decision tree.** When a review-bot context is detected, evaluate artifacts produced by any reviewer (human or bot) -- the gate verifies that review work happened, not who performed it:
+**Decision function** (release-loop shipping). Set `shipping_skill_root` to the directory containing this loaded `SKILL.md`, resolved from the skill loader's file location, never from cwd. Classify with `python3 "$shipping_skill_root/scripts/external-review-state.py" decide --repo . --progress-path <progress_path> --input <json>`. The input carries `fetch_exit_status` of evidence class 1, `reviews`, `threads`, the review-bot context's `bot_state` and `bot_bucket` (`null` when no context matched), `pr_number`, the freshly fetched `pr_head` (`gh pr view <number> --json headRefOid`), `mode: release-loop`, and `local` (built from the latest `adopt` result for this head, or `null`). Never supply `attempts`, `rounds`, or `manifest_path`: `decide` derives them from the ledger and exits 2 when a caller supplies one. It prints `{"class", "decision", "reason", "next"}`.
 
-| Submitted reviews | Review threads | Review-bot status | Decision |
-|---|---|---|---|
-| > 0 | any | any | **Satisfied** -- review artifacts exist; continue |
-| 0 | > 0 | any | **Satisfied** -- review threads prove a reviewer ran; continue |
-| 0 | 0 | `pass` | **Artifact-free success** -- gate fires |
-| 0 | 0 | `pending` | **In progress** -- block, poll for completion |
-| 0 | 0 | `skipping` | **Skipped** -- gate fires |
-| 0 | 0 | `fail` | **Failed** -- gate fires |
-| 0 | 0 | `cancel` or unknown | **Cancelled/unknown** -- gate fires (fail-closed) |
+| Reviews | Threads | Review-bot `bucket` | Class | Decision |
+|---|---|---|---|---|
+| > 0 | any | any | completed | **satisfied**; continue |
+| 0 | > 0 | any | completed | **satisfied**; review threads prove a reviewer ran; continue |
+| 0 | 0 | `pass` | artifact-free success | **fired** |
+| 0 | 0 | `skipping` | skipped | **fired** |
+| 0 | 0 | `fail`, `cancel` | failed | **fired** (covers error, rate-limited, unavailable, timed out) |
+| 0 | 0 | `pending`, attempts < 2 | in-progress | **wait**: wait 60 s, re-fetch all four classes, run `decide` again |
+| 0 | 0 | `pending`, attempts = 2 | stuck | local review fallback below |
+| 0 | 0 | no review-bot context, fetch exit 0 | not-applicable | **satisfied**; continue |
+| any | any | `gh pr checks` exit ≠ 0 | fetch-failed | **fired** as failed; never not-applicable |
 
-Status values use `gh pr checks --json` bucket vocabulary: `pass`, `fail`, `pending`, `skipping`, `cancel`.
+Any bucket value outside `pass`, `skipping`, `fail`, `cancel`, `pending` classifies as failed. `ACTION_REQUIRED` lands in bucket `fail`.
 
-**Gate behavior.** When the gate fires (artifact-free success, skipped, failed, cancelled, or unknown reviewer status), present a blocking question with three options:
+**Bound.** When `decide` returns `wait`, it appends its own `<ts> ship: external-review — reviewer=<name>; reviews=0; threads=0; status=<state>; bucket=pending; attempts=<n>; pr_head=<sha>; decision=wait` line to `progress_path`. A second `decide` inside 60 s of that line appends nothing. `attempts` is the count of those lines for the current `pr_head`, so resume continues the count instead of resetting it. A rebase changes `pr_head` and restarts the two-attempt window on the new head.
 
-When the decision tree evaluates to **In progress** (`pending`): do not present the merge-approval question. Apply the same 60-second wait and re-fetch cycle as "Required -- request review" (cap 2 attempts). If the status changes, re-evaluate. On cap exhaustion, present the gate question with the three options below.
+**Precedence.** When the user chose "Required -- request review" below and the bucket is still `pending` after that path's 2 re-fetches, the state routes into the stuck class, not the waive/stop menu. The waive/stop menu is offered only after the local review fallback ends `blocked`.
 
-- **Required -- request review** (recommended): the reviewer must produce review artifacts before merge proceeds. If the reviewer supports manual invocation (e.g. `@coderabbitai review`), present the invocation command. After invocation, wait 60 seconds, then re-fetch all four evidence classes and re-evaluate the decision tree. Cap 2 re-fetch attempts with 60-second waits. On cap exhaustion, re-present the gate question with two remaining options: waive or stop.
+**Local review fallback** (release-loop shipping only, because it writes into `artifact_root` and allocates a reviewing event). On the stuck class:
+
+1. Run `git fetch origin <base_ref>` immediately before `adopt`.
+2. Run `python3 "$shipping_skill_root/scripts/external-review-state.py" adopt --repo . --progress-path <progress_path> --pr-number <number> --adapter coderabbit`. It binds `pr_head`, `base_ref`, and `base_sha` from the local remote-tracking ref, runs the preflight and the adapter command from `references/local-review-adapters.md` in this checkout, and publishes the raw output, an `evidence-record/v1` record, and, for outcome `match` only, one immutable `external-review-adoption/v1` artifact under `<artifact_root>/evidence/ship/`. It prints `{"outcome", "evidence", "adoption", "findings_count"}`.
+3. When `HEAD` differs from the PR head, `adopt` publishes nothing, exits 2, and prints `{"outcome": "head-mismatch", "relation", "pr_head", "head", "next"}`. `ahead` means push, `behind` means fetch and check out the PR head, and `diverged` means stop and ask the user.
+4. Build `local` from that output and the published evidence record: `outcome`; `head_relation` (from `relation`); `available` (false only for `unavailable`); `exit_status` and `diff_nonempty` (record fields); `completion_marker` (record `observed:` shows `completion_marker=present`); `findings_count`; `zero_findings_marker` (true only for `match` with `findings_count` 0, because `adopt` returns that outcome only when the marker sits on the completion line of a non-empty diff); `pr_head`; and `adoption_path` (the printed `adoption`). Outcomes `unavailable`, `incomplete`, `failed`, and `head-mismatch` make `decide` return `blocked` with `external-review-stuck-no-local-reviewer`, `local-review-incomplete`, `local-review-incomplete`, and `local-review-head-mismatch`.
+5. On `match`, dispatch `reviewing` as a standalone event with subject `external-cli` (`standalone:external-cli:<ordinal>`, reviewed head `pr_head`) whose input is the adoption artifact; reviewing's `external-cli` mode validates it and keeps every adopted fingerprint at equal or higher severity. Record the event ID as `local.event_id`.
+6. After the event completes with its journal-owned result, run `decide` again. It verifies the result digest against the journal and blocks with `manifest-digest-unowned` or `manifest-shrink` when the result is unowned or drops or downgrades an adopted finding. Otherwise it returns `local-fallback`.
+7. The event's inventory feeds Step 6's per-finding fix dispatch as if each finding were a thread. The merge rule below applies unchanged, and every fingerprint in the event must carry a terminal disposition before the merge gate.
+
+Running the local adapter under `--auto` needs no human consent because the change is already on a public PR. A `local-fallback` decision satisfies only this gate; `--auto` still requires CI green and the merge rule below.
+
+**Invalidation and round cap.** At every merge-gate evaluation and every shipping rebase, `decide` compares `local.pr_head` with the freshly fetched head. Inequality returns `stale`: log `... decision=stale; reviewed_pr_head=<old>; pr_head=<new>`, clear the gate, and re-enter classification on the new head. `decide` counts `decision=local-fallback` lines for the PR in the ledger; a fourth fallback on one PR returns `blocked` with `local-review-round-cap` and escalates to the user.
+
+**Standalone shipping** has no release-loop ledger, so it cannot run `decide` and has nowhere to count attempts. Apply the table above by hand. The first `pending` evaluation resolves to `blocked` with reason `external-review-stuck-standalone`: print the adapter preflight and the command `coderabbit review --committed --base <base_ref> --agent` for the user, and offer the waive/stop menu. The user may rerun shipping after running the adapter by hand.
+
+**What never counts as a review.** Timeout, bound exhaustion, adapter unavailability, adapter failure, head mismatch, an empty findings block without the zero-findings marker, and a missing completion marker are never `satisfied`, never `waived`, and never `local-fallback`. Only the user's explicit menu choice produces `waived`.
+
+**Script failure.** If `decide` exits nonzero or prints output that does not parse as JSON with the keys `class`, `decision`, `reason`, `next`, write `<ts> ship: external-review — decision=blocked; reason=decide-unusable; exit=<code>` to the ledger, set `phase_status: blocked` with `blocked_reason: decide-unusable`, and stop; never infer a decision from partial output.
+
+**Gate behavior.** When `decide` returns `fired`, or when the fallback ends `blocked`, present a blocking question with these options:
+
+- **Required -- request review** (recommended, only while `fired`): the reviewer must produce review artifacts before merge proceeds. If the reviewer supports manual invocation (e.g. `@coderabbitai review`), present the invocation command. After invocation, wait 60 seconds, then re-fetch all four evidence classes and run `decide` again. Cap 2 re-fetch attempts with 60-second waits; a bucket still `pending` after them routes into the stuck class.
 - **Waived**: proceed without external review. Record who waived (always `user`), the rationale, and the accepted risk. Silence, timeout, or a green status without artifacts is not a waiver -- the user must explicitly choose this option.
 - **Stop**: abort shipping; user resolves manually.
 
-**`--auto` mode**: escalate to blocked when the gate fires -- never auto-waive a required external review. Log a state-specific `blocked_reason`: `external-review-artifact-free` for artifact-free success, `external-review-skipped` for skipped, `external-review-failed` for failed/cancelled/unknown, `external-review-pending` for pending after cap exhaustion, `external-review-query-failed` for query failures. When the gate evaluates to satisfied or not-applicable, `--auto` continues without user interaction.
+**`--auto` mode**: escalate to blocked when the gate fires or the fallback ends `blocked` -- never auto-waive a required external review. Log a state-specific `blocked_reason`: `external-review-artifact-free` for artifact-free success, `external-review-skipped` for skipped, `external-review-failed` for failed, cancelled, or unknown, `external-review-query-failed` for query failures, and the `decide` reason (`external-review-stuck-no-local-reviewer`, `local-review-incomplete`, `local-review-head-mismatch`, `local-review-round-cap`, `manifest-digest-unowned`, `manifest-shrink`) when the fallback ends `blocked`. When `decide` returns `satisfied` or `local-fallback`, `--auto` continues without user interaction.
 
-**Durable record.** Log the gate result in the shipping state sink: `release-loop` path -> the supplied exact `progress_path` Log line `<timestamp> ship: external-review — reviewer=<name|none>; reviews=<N>; comments=<N>; threads=<N>; status=<value>; decision=<satisfied|waived|required|not-applicable|blocked|stopped>; waived_by=<user|none>; accepted_risk=<...|none>; reason=<...>`; standalone path -> `shipping-final-action.md` in git-dir. Waiver evidence must include: `waived_by` (always `user`), the `accepted_risk` (rationale), the review-bot name, and the timestamp. A waiver without rationale is a schema violation. Non-waiver decisions set `waived_by=none` and `accepted_risk=none`. `enforces: P3, P8`
+**Durable record.** Log every non-`wait` decision in the shipping state sink: `release-loop` path -> the supplied exact `progress_path` Log line `<timestamp> ship: external-review — reviewer=<name|none>; reviews=<N>; threads=<N>; status=<state>; bucket=<bucket|none>; attempts=<n>; pr_head=<sha>; decision=<satisfied|fired|local-fallback|stale|waived|blocked|stopped>; waived_by=<user|none>; accepted_risk=<...|none>; reason=<...>`; standalone path -> `shipping-final-action.md` in git-dir. A `local-fallback` line appends `adapter=<adapter>@<version>; evidence=<path>; adoption=<path>; event=<id>`, and a `stale` line appends `reviewed_pr_head=<old>; pr_head=<new>`. Waiver evidence must include: `waived_by` (always `user`), the `accepted_risk` (rationale), the review-bot name, and the timestamp. A waiver without rationale is a schema violation. Non-waiver decisions set `waived_by=none` and `accepted_risk=none`. `enforces: P3, P8`
 
 **Interaction with Step 6.** Step 6 processes review comments and threads that already exist. This gate checks whether those artifacts exist at all. If the reviewer ran and produced comments, Step 6 processes them and the gate finds artifacts (satisfied). If the reviewer skipped, Step 6 has nothing to process and the gate catches the gap.
 
