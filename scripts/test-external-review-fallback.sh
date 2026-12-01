@@ -530,6 +530,22 @@ scenario_round_cap_counts_events() {
   finish_case
 }
 
+scenario_round_cap_excludes_current_event() {
+  # Three earlier events exist and the current local result belongs to the
+  # third, so only two earlier rounds count and the cap must not fire.
+  start_case round-cap-excludes-current-event
+  local repo input_path current_sha
+  repo="$(clone_repository wedge-third-round steady)"
+  current_sha="$(current_head "$repo")"
+  seed_wait_rows "$repo" "$current_sha" 32 69 76
+  seed_fallback_rows "$repo" 3
+  printf '{"local":{"pr_head":"%s","available":false,"event_id":"standalone:external-cli:3"}}' "$current_sha" > "$FIXTURE/third-round.overlay.json"
+  input_path="$FIXTURE/third-round.input.json"
+  write_decide_input "$input_path" "$current_sha" "$FIXTURE/third-round.overlay.json"
+  assert_decision "$repo" "$input_path" stuck blocked external-review-stuck-no-local-reviewer
+  finish_case
+}
+
 scenario_stale_before_classification() {
   # A completed external review on a new head must still invalidate the
   # local record built for the old head.
@@ -976,10 +992,12 @@ head_mismatch_case() {
   assert_equal "" "$captured_stderr" "no unstructured stderr"
   published="$(find "$repo/$ARTIFACT_ROOT/evidence/ship" -type f 2>/dev/null | wc -l | tr -d ' ')"
   assert_equal 0 "$published" "no artifact for unreviewed revision"
-  seed_wait_rows "$repo" "$current_sha" "2" "2" "2"
+  # Feed decide only from what adopt printed: the fetched PR head is the head
+  # adopt reported, and local carries adopt's outcome, relation, and pr_head.
+  seed_wait_rows "$repo" "$presented_pr_head" "2" "2" "2"
   input_path="$FIXTURE/kin-$test_name.input.json"
-  printf '{"local":{"outcome":"head-mismatch","head_relation":"%s","pr_head":"%s","available":true}}' "$relation" "$current_sha" > "$FIXTURE/kin-$test_name.locals.json"
-  write_decide_input "$input_path" "$current_sha" "$FIXTURE/kin-$test_name.locals.json"
+  printf '{"local":{"outcome":"%s","head_relation":"%s","pr_head":"%s","available":true}}' "$(json_field outcome "$captured_stdout")" "$(json_field relation "$captured_stdout")" "$(json_field pr_head "$captured_stdout")" > "$FIXTURE/kin-$test_name.locals.json"
+  write_decide_input "$input_path" "$presented_pr_head" "$FIXTURE/kin-$test_name.locals.json"
   run_decide "$repo" "$input_path"
   assert_equal blocked "$(decision_field decision)" "decide blockade"
   assert_equal local-review-head-mismatch "$(decision_field reason)" "decide reason"
@@ -1040,6 +1058,7 @@ exercise_everything() {
   scenario_changed_revision
   scenario_round_cap
   scenario_round_cap_counts_events
+  scenario_round_cap_excludes_current_event
   scenario_stale_before_classification
   scenario_standalone
   scenario_unknown_bucket
