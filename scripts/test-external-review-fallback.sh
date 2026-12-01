@@ -14,7 +14,6 @@ if [ "${ERF_KEEP:-0}" = 1 ]; then trap 'echo KEPT $FIXTURE' EXIT; else trap 'rm 
 PLAN_REL="docs/plans/fixture-plan.md"
 ARTIFACT_ROOT=".release-loop/runs/fixture-plan"
 PROGRESS="$ARTIFACT_ROOT/progress.md"
-BOOK="$ARTIFACT_ROOT/progress.md"
 
 mock_bin="$FIXTURE/shims"
 DATA="$FIXTURE/data"
@@ -24,7 +23,6 @@ mkdir -p "$mock_bin" "$DATA" "$solo_bin"
 NOW="$(date -u +%Y-%m-%dT%H:00:00Z)"
 
 PYTHON="$(python3 -c 'import sys; print(sys.executable)')"
-GIT="$(command -v git)"
 LN_SOURCES="$(command -v ln)"
 
 case_total=0
@@ -248,20 +246,24 @@ PY
 }
 
 seed_fallback_rows() {
-  "$PYTHON" - "$1/$PROGRESS" "$NOW" "$2" <<'PY'
+  # seed_fallback_rows ESTATE COUNT [EVENT_ID]: one local-fallback line per
+  # index; without EVENT_ID each line names its own event.
+  "$PYTHON" - "$1/$PROGRESS" "$NOW" "$2" "${3:-}" <<'PY'
 import sys
 from datetime import datetime, timedelta
 
-book, now, count = sys.argv[1:]
+book, now, count, shared_event = sys.argv[1:]
 moment = datetime.fromisoformat(now.replace("Z", "+00:00"))
 rows = []
 for index in range(int(count)):
     distance = (index + 1) * 300
     stamp = (moment - timedelta(seconds=distance)).isoformat().replace("+00:00", "Z")
+    event = shared_event or "standalone:external-cli:%d" % (index + 1)
     rows.append(
         "- %s ship: external-review \u2014 reviewer=fixture; reviews=0; threads=0; "
-        "status=DONE; bucket=pending; attempts=2; pr_head=feedface; decision=local-fallback; adapter=coderabbit@0.7.6"
-        % stamp
+        "status=DONE; bucket=pending; attempts=2; pr_head=feedface; decision=local-fallback; "
+        "adapter=coderabbit@0.7.6; evidence=e; adoption=a; event=%s"
+        % (stamp, event)
     )
 with open(book, "a", encoding="utf-8") as stream:
     stream.write("\n".join(rows) + "\n")
@@ -504,11 +506,57 @@ scenario_round_cap() {
   repo="$(clone_repository wedge-rounds steady)"
   current_sha="$(current_head "$repo")"
   seed_wait_rows "$repo" "$current_sha" 32 69 76
-  seed_fallback_rows "$repo" 39
-  printf '{"local":{"pr_head":"%s","available":false}}' "$current_sha" > "$FIXTURE/rounds.overlay.json"
+  seed_fallback_rows "$repo" 3
+  printf '{"local":{"pr_head":"%s","available":false,"event_id":"standalone:external-cli:4"}}' "$current_sha" > "$FIXTURE/rounds.overlay.json"
   input_path="$FIXTURE/rounds.input.json"
   write_decide_input "$input_path" "$current_sha" "$FIXTURE/rounds.overlay.json"
   assert_decision "$repo" "$input_path" stuck blocked local-review-round-cap
+  finish_case
+}
+
+scenario_round_cap_counts_events() {
+  # Three local-fallback lines for the current event are re-evaluations of
+  # one round, so they must not reach the cap.
+  start_case round-cap-counts-events
+  local repo input_path current_sha
+  repo="$(clone_repository wedge-reevaluated steady)"
+  current_sha="$(current_head "$repo")"
+  seed_wait_rows "$repo" "$current_sha" 32 69 76
+  seed_fallback_rows "$repo" 3 standalone:external-cli:1
+  printf '{"local":{"pr_head":"%s","available":false,"event_id":"standalone:external-cli:1"}}' "$current_sha" > "$FIXTURE/reevaluated.overlay.json"
+  input_path="$FIXTURE/reevaluated.input.json"
+  write_decide_input "$input_path" "$current_sha" "$FIXTURE/reevaluated.overlay.json"
+  assert_decision "$repo" "$input_path" stuck blocked external-review-stuck-no-local-reviewer
+  finish_case
+}
+
+scenario_stale_before_classification() {
+  # A completed external review on a new head must still invalidate the
+  # local record built for the old head.
+  start_case stale-before-classification
+  local repo input_path current_sha
+  repo="$(clone_repository wedge-stale-complete steady)"
+  current_sha="$(current_head "$repo")"
+  printf '{"reviews":1,"local":{"pr_head":"0000000000000000000000000000000000000000","available":true}}' > "$FIXTURE/stale-complete.overlay.json"
+  input_path="$FIXTURE/stale-complete.input.json"
+  write_decide_input "$input_path" "$current_sha" "$FIXTURE/stale-complete.overlay.json"
+  assert_decision "$repo" "$input_path" stuck stale -
+  finish_case
+}
+
+case_declared_incomplete_outcome() {
+  # adopt returns incomplete for an exit-0 run with the marker whose declared
+  # finding count disagrees with the parsed lines; decide must report the
+  # declared outcome, not a missing event.
+  start_case declared-incomplete-outcome
+  local repo input_path current_sha
+  repo="$(clone_repository wedge-declared steady)"
+  current_sha="$(current_head "$repo")"
+  seed_wait_rows "$repo" "$current_sha" "2" "2" "2"
+  printf '{"local":{"outcome":"incomplete","pr_head":"%s","available":true,"exit_status":0,"completion_marker":true,"findings_count":2,"zero_findings_marker":false,"diff_nonempty":true}}' "$current_sha" > "$FIXTURE/declared.overlay.json"
+  input_path="$FIXTURE/declared.input.json"
+  write_decide_input "$input_path" "$current_sha" "$FIXTURE/declared.overlay.json"
+  assert_decision "$repo" "$input_path" stuck blocked local-review-incomplete
   finish_case
 }
 
@@ -991,6 +1039,8 @@ exercise_everything() {
 
   scenario_changed_revision
   scenario_round_cap
+  scenario_round_cap_counts_events
+  scenario_stale_before_classification
   scenario_standalone
   scenario_unknown_bucket
   scenario_fetch_failed
@@ -1002,6 +1052,7 @@ exercise_everything() {
   case_manifest_path
   case_unavailable_cli
   case_incomplete_review
+  case_declared_incomplete_outcome
   case_wrong_base_empty
   case_failed_adapter_matrix
   case_forged_zero_marker

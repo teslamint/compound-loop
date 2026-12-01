@@ -337,12 +337,24 @@ def filter_wait_history(series, head):
     return wait_entries
 
 
-def count_fallbacks(series):
-    appended_count = 0
+FALLBACK_EVENT = re.compile(r"(?:^|;\s*)event=([^;\s]+)")
+
+
+def count_fallback_rounds(series, current_event):
+    """Count earlier local-fallback rounds: distinct events, excluding the current one.
+
+    Re-evaluating one completed event can log more than one local-fallback line;
+    those lines are one round, so the cap counts events, not lines.
+    """
+    rounds = set()
     for row in series:
-        if row.startswith("- ") and LOG_MARK in row and "decision=local-fallback;" in row:
-            appended_count += 1
-    return appended_count
+        if not (row.startswith("- ") and LOG_MARK in row and "decision=local-fallback;" in row):
+            continue
+        named = FALLBACK_EVENT.search(row.partition(LOG_MARK)[2])
+        key = named.group(1) if named else row
+        if key != current_event:
+            rounds.add(key)
+    return len(rounds)
 
 
 def append_wait_entry(ledger, moment, head, appended_count, posture):
@@ -414,6 +426,15 @@ def run_decide(options):
     ledger = Ledger(options)
     ledger_lines = ledger.lines()
 
+    # A local record built for another head is invalid before anything is
+    # classified, so a completed external review on the new head cannot hide it.
+    if isinstance(submitted_local, dict) and submitted_local.get("pr_head") and submitted_local.get("pr_head") != fetched_pr_head:
+        conclusion = decision_payload(LABEL_STUCK, STALE, None, "clear the gate, set local to null, and re-enter classification on the new head")
+        conclusion["reviewed_pr_head"] = submitted_local.get("pr_head")
+        conclusion["pr_head"] = fetched_pr_head
+        emit_json(conclusion)
+        return 0
+
     if fetch_state != 0:
         conclusion = decision_payload(LABEL_FETCH, FIRED, CAUSE_FETCH, "retry gh pr checks; a failed fetch never passes")
     elif conversations > 0 or remarks > 0:
@@ -457,14 +478,8 @@ def run_decide(options):
 
 
 def closed_decision(ledger, payload, local_review, ledger_lines):
-    fetched_pr_head = str_field(payload, "pr_head")
-    fallback_rounds = count_fallbacks(ledger_lines)
-    if isinstance(local_review, dict) and local_review.get("pr_head") and local_review.get("pr_head") != fetched_pr_head:
-        answer = decision_payload(LABEL_STUCK, STALE, None, "clear the gate and re-enter classification on the new head")
-        answer["reviewed_pr_head"] = local_review.get("pr_head")
-        answer["pr_head"] = fetched_pr_head
-        return answer
-    if fallback_rounds >= MAX_ROUNDS:
+    current_event = local_review.get("event_id") if isinstance(local_review, dict) else None
+    if count_fallback_rounds(ledger_lines, current_event) >= MAX_ROUNDS:
         return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_ROUNDS, "another local-review round exceeds the per-PR cap")
     if local_review is None:
         return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_NO_LOCAL, RECIPE)
@@ -479,7 +494,7 @@ def closed_decision(ledger, payload, local_review, ledger_lines):
     stated_relation = local_review.get("head_relation")
     if stated_relation is not None and stated_relation not in bearings:
         raise CliError("input field local.head_relation must be one of %s" % ", ".join(bearings))
-    if declared_outcome == "head-mismatch" or local_review.get("head_match") is False:
+    if declared_outcome == "head-mismatch":
         chosen_relation = stated_relation if stated_relation in bearings else "diverged"
         remedy = {
             "ahead": "push the local commits to the PR head",
@@ -487,6 +502,10 @@ def closed_decision(ledger, payload, local_review, ledger_lines):
             "diverged": "stop and ask the user to reconcile the diverged heads",
         }[chosen_relation]
         return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_HEAD, remedy)
+    if declared_outcome == "unavailable":
+        return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_NO_LOCAL, RECIPE)
+    if declared_outcome in ("incomplete", "failed"):
+        return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_INCOMPLETE, "an incomplete local review is never a pass; retain the raw output path")
 
     local_exit_status = local_review.get("exit_status")
     if local_exit_status is not None and not isinstance(local_exit_status, int):
