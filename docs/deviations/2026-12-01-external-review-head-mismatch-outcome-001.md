@@ -2,7 +2,7 @@
 schema: deviation/v1
 title: External review adopt head-mismatch outcome and T3 recovery path
 date: 2026-12-01
-status: accepted
+status: proposed
 ---
 
 # External review adopt head-mismatch outcome and T3 recovery path
@@ -47,8 +47,9 @@ adoption artifact under `<adapter>-<ordinal>-adoption-<attempt>.json`.
    `local.head_relation`. `local.outcome: head-mismatch` returns `blocked`
    with `local-review-head-mismatch` and the remedy for the relation.
    `local.outcome: unavailable` returns `external-review-stuck-no-local-reviewer`,
-   and `incomplete` or `failed` returns `local-review-incomplete`. Tests feed
-   `decide` only from what `adopt` printed.
+   and `incomplete` or `failed` returns `local-review-incomplete`. The
+   head-mismatch tests build `local` and the fetched PR head only from what
+   `adopt` printed.
 2. The T3 recovery reruns `publish` for the same pending source and target.
    The publisher's existing resume branch verifies the target digest against
    the pending record and records ownership. `compensate` is the recovery only
@@ -57,6 +58,13 @@ adoption artifact under `<adapter>-<ordinal>-adoption-<attempt>.json`.
    leaves the target in place like row T3, so it recovers through the same
    `publish` rerun. No `-adoption-<attempt>` name is produced, because the
    original target is finalized in place and no event ordinal was allocated.
+3. The plan derives `rounds` as the count of `decision=local-fallback` lines
+   for the PR. Re-evaluating one completed event can log that line more than
+   once, so a line count reaches the cap without three real rounds (unit
+   review `unit:U5:1` finding `fallback-round-cap-counts-reevaluations`).
+   `decide` counts the distinct events named by earlier `local-fallback`
+   lines, excluding the current `local.event_id`; a line without an `event=`
+   field counts as its own round. The cap stays at three earlier rounds.
 
 ## Observable behavior
 
@@ -68,6 +76,8 @@ adoption artifact under `<adapter>-<ordinal>-adoption-<attempt>.json`.
   from a declared outcome before it checks individual fields.
 - After a `publish-before-finalize` or `publish-after-final` interruption,
   the recovery command is a `publish` rerun, not `compensate`.
+- The round cap fires on the fourth distinct reviewing event, not on the
+  fourth `local-fallback` line.
 
 ## Necessity
 
@@ -79,10 +89,12 @@ changing `compensate` is outside this plan's file list.
 
 Resolution 1 adds one stdout shape on an exit-2 path and blocks in every case.
 It never produces `satisfied`, `waived`, or `local-fallback`. Resolution 2
-finalizes only a target whose SHA-256 equals the pending record. Neither
-resolution adds an outward action or a new consent point. The plan names the
-user as the owner of plan deviations, so this addendum is presented for USER
-approval at the Ship gate of the review-fallback-and-probe-gates loop.
+finalizes only a target whose SHA-256 equals the pending record. Resolution 3
+keeps the cap at three rounds and counts a malformed line as a round, so it
+can only block earlier, never later. No resolution adds an outward action or
+a new consent point. The plan names the user as the owner of plan deviations,
+so this addendum stays `status: proposed` until USER approval at the Ship gate
+of the review-fallback-and-probe-gates loop.
 
 ## Verification changes
 
@@ -92,6 +104,9 @@ approval at the Ship gate of the review-fallback-and-probe-gates loop.
   shape, exit 2, and no published artifact, then feed that output to `decide`.
 - Declared outcome: case `declared-incomplete-outcome` asserts
   `local-review-incomplete` for an exit-0 run whose finding count disagrees.
+- Round cap: cases `round-cap`, `round-cap-counts-events`, and
+  `round-cap-excludes-current-event` cover a fourth event, repeated lines
+  for one event, and the current event's exclusion.
 - Recovery: `evidence/U4/T3-forced-failure-4.md` records the interrupted
   post-state (target present, staged source absent, pending set), the
   refused `compensate` precondition, and a `publish` rerun that clears
