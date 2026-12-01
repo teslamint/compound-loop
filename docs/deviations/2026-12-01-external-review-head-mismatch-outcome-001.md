@@ -45,14 +45,29 @@ adoption artifact under `<adapter>-<ordinal>-adoption-<attempt>.json`.
    both heads, and `next` (`push`, `fetch and checkout`, or `stop and ask`).
    It publishes nothing and exits 2. `decide` accepts `local.outcome` and
    `local.head_relation`. `local.outcome: head-mismatch` returns `blocked`
-   with `local-review-head-mismatch` and the remedy for the relation. Tests
-   feed `decide` only from what `adopt` printed.
+   with `local-review-head-mismatch` and the remedy for the relation.
+   `local.outcome: unavailable` returns `external-review-stuck-no-local-reviewer`,
+   and `incomplete` or `failed` returns `local-review-incomplete`. Tests feed
+   `decide` only from what `adopt` printed.
 2. The T3 recovery reruns `publish` for the same pending source and target.
    The publisher's existing resume branch verifies the target digest against
-   the pending record and records ownership. `compensate` remains the recovery
-   only when the source exists and the target is absent (rows T2 and T9). No
-   `-adoption-<attempt>` name is produced, because the original target is
-   finalized in place and no event ordinal was allocated.
+   the pending record and records ownership. `compensate` is the recovery only
+   when the staged source exists and the target is absent, which is the
+   `publish-after-prepare` state of row T2. Row T9's `publish-after-final`
+   leaves the target in place like row T3, so it recovers through the same
+   `publish` rerun. No `-adoption-<attempt>` name is produced, because the
+   original target is finalized in place and no event ordinal was allocated.
+
+## Observable behavior
+
+- `adopt` has one new stdout shape, `{"outcome": "head-mismatch", "relation",
+  "pr_head", "head", "next"}`, on an exit-2 path that publishes nothing.
+- `decide` has one new input field pair, `local.outcome` and
+  `local.head_relation`, and returns `local-review-head-mismatch`,
+  `external-review-stuck-no-local-reviewer`, or `local-review-incomplete`
+  from a declared outcome before it checks individual fields.
+- After a `publish-before-finalize` or `publish-after-final` interruption,
+  the recovery command is a `publish` rerun, not `compensate`.
 
 ## Necessity
 
@@ -64,14 +79,29 @@ changing `compensate` is outside this plan's file list.
 
 Resolution 1 adds one stdout shape on an exit-2 path and blocks in every case.
 It never produces `satisfied`, `waived`, or `local-fallback`. Resolution 2
-finalizes only a target whose SHA-256 equals the pending record. The
-release-loop orchestrator approved both at the fix-round AUTO gate for
-`fix:U4:1` on 2026-12-01.
+finalizes only a target whose SHA-256 equals the pending record. Neither
+resolution adds an outward action or a new consent point. The plan names the
+user as the owner of plan deviations, so this addendum is presented for USER
+approval at the Ship gate of the review-fallback-and-probe-gates loop.
+
+## Verification changes
+
+- Success and forced failure, head mismatch: cases `head-mismatch-ahead`,
+  `head-mismatch-behind`, and `head-mismatch-diverged` run `adopt` on a
+  fixture whose `HEAD` differs from the shimmed PR head, assert the printed
+  shape, exit 2, and no published artifact, then feed that output to `decide`.
+- Declared outcome: case `declared-incomplete-outcome` asserts
+  `local-review-incomplete` for an exit-0 run whose finding count disagrees.
+- Recovery: `evidence/U4/T3-forced-failure-4.md` records the interrupted
+  post-state (target present, staged source absent, pending set), the
+  refused `compensate` precondition, and a `publish` rerun that clears
+  `pending` and owns the target at its digest.
+- Headless: both resolutions run without a prompt; no case needs input.
 
 ## Traceability
 
-- Review event: `unit:U4:1` findings `head-mismatch-needs-undeclared-local-fields` and `t3-recovery-deviates-from-matrix`
-- Fix event: `fix:U4:1`
+- Review events: `unit:U4:1` findings `head-mismatch-needs-undeclared-local-fields` and `t3-recovery-deviates-from-matrix`; `unit:U4:2` findings `declared-local-outcome-ignored-except-head-mismatch` and `deviation-addendum-misstates-t9-compensate`
+- Fix events: `fix:U4:1`, `fix:U4:2`
 - Implementation: `skills/shipping/scripts/external-review-state.py`
 - Regression harness: `scripts/test-external-review-fallback.sh`
 - Publisher resume branch: `skills/implementing/scripts/phase_artifact_core.py` `publish`
