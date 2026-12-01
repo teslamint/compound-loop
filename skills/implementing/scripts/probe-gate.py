@@ -58,7 +58,107 @@ FIELD_RE = re.compile(r"^    ([a-z_]+):\s?(.*)$")
 STEP_RE = re.compile(r"^      \d+\.\s+\S")
 PREREQ_RE = re.compile(r"^Prerequisites:\s*(.*)$")
 FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
-SHA_RE = re.compile(r"\b[0-9a-f]{40}\b")
+UNIT_COMPLETE = re.compile(
+    r"Unit\s+(?:U)?(\d+):\s*complete\b[^\n]*?\bcommits?\s+([^)\n]+)",
+    re.IGNORECASE,
+)
+COMMIT_TOKEN = re.compile(r"[0-9a-fA-F]{4,40}")
+
+
+def resolve_commit(repo, token):
+    result = subprocess.run(
+        ("git", "rev-parse", "--verify", "--quiet", token + "^{commit}"),
+        cwd=str(repo),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        universal_newlines=True,
+    )
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def oriented_pair(repo, left, right):
+    forwards = subprocess.run(
+        ("git", "merge-base", "--is-ancestor", left, right),
+        cwd=str(repo),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    ).returncode == 0
+    backwards = subprocess.run(
+        ("git", "merge-base", "--is-ancestor", right, left),
+        cwd=str(repo),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    ).returncode == 0
+    if forwards:
+        return left, right
+    if backwards:
+        return right, left
+    return None
+
+
+def expand_commit_expression(repo, expression):
+    """Resolve the ``commits`` tail of one ledger completion line.
+
+    Accepted spellings are single revisions, comma-separated lists, and
+    ``A..B`` ranges in either orientation. Range bases are excluded because
+    they name the predecessor lineage, not work the unit landed.
+    """
+    commits = set()
+    position = 0
+    length = len(expression)
+    while position < length:
+        while position < length and expression[position] in " \t,":
+            position += 1
+        token = COMMIT_TOKEN.match(expression, position)
+        if token is None:
+            break
+        left = resolve_commit(repo, token.group(0))
+        if left is None:
+            break
+        position = token.end()
+        while position < length and expression[position] == " ":
+            position += 1
+        if expression.startswith("..", position):
+            position += 2
+            partner = COMMIT_TOKEN.match(expression, position)
+            if partner is None:
+                break
+            right = resolve_commit(repo, partner.group(0))
+            if right is None:
+                break
+            position = partner.end()
+            oriented = oriented_pair(repo, left, right)
+            if oriented is None:
+                commits.update((left, right))
+            else:
+                older, newer = oriented
+                walked = subprocess.run(
+                    ("git", "rev-list", "%s..%s" % (older, newer)),
+                    cwd=str(repo),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    universal_newlines=True,
+                )
+                if walked.returncode == 0:
+                    commits.update(row.strip() for row in walked.stdout.splitlines() if row.strip())
+        else:
+            commits.add(left)
+        while position < length and expression[position] == " ":
+            position += 1
+        if position < length and expression[position] == ",":
+            position += 1
+            continue
+        break
+    return commits
+
+
+def is_ancestor(repo, candidate, head):
+    return subprocess.run(
+        ("git", "merge-base", "--is-ancestor", candidate, head),
+        cwd=str(repo),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    ).returncode == 0
 
 REQUIRED_FIELDS = ("command", "expected", "fallback", "evidence")
 
@@ -312,32 +412,44 @@ class Context(object):
             return None
         attempt, key = found[-1]
         path = self.repo / self.root / key
+        evidence = "%s/%s" % (self.root, key)
+        damaged = {"_invalid": True, "_attempt": attempt, "_path": evidence}
+        if path.is_symlink() or not path.is_file():
+            return damaged
         try:
+            if core.sha256(path) != self.owned.get(key):
+                return damaged
             values = read_frontmatter(path)
         except OSError:
-            return None
+            return damaged
         values["_attempt"] = attempt
-        values["_path"] = "%s/%s" % (self.root, key)
+        values["_path"] = evidence
         return values
+
+    def unit_commits(self, unit_id):
+        """Attribute one unit's landed commits from its ledger completion line."""
+        cached = getattr(self, "_unit_commit_cache", None)
+        if cached is None:
+            cached = self._unit_commit_cache = {}
+        if unit_id in cached:
+            return cached[unit_id]
+        number = int(unit_id[1:])
+        harvested = set()
+        for row in self.ledger_text.splitlines():
+            match = UNIT_COMPLETE.search(row)
+            if match is None or int(match.group(1)) != number:
+                continue
+            harvested.update(expand_commit_expression(self.repo, match.group(2)))
+        cached[unit_id] = harvested
+        return harvested
 
     def anchor_late(self, unit, subject_head):
         if not subject_head:
             return False
-        for key in self.owns(r"^reports/U%s-report[^/]*\.md$" % unit[1:]):
-            try:
-                text = (self.repo / self.root / key).read_text(encoding="utf-8")
-            except OSError:
-                continue
-            for sha in SHA_RE.findall(text):
-                result = subprocess.run(
-                    ("git", "merge-base", "--is-ancestor", sha, subject_head),
-                    cwd=str(self.repo),
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                )
-                if result.returncode == 0:
-                    return True
-        return False
+        return any(
+            is_ancestor(self.repo, candidate, subject_head)
+            for candidate in self.unit_commits(unit)
+        )
 
 
 def plan_path(repo, value):
@@ -396,6 +508,18 @@ def unit_report(ctx, unit_id):
                     }
                 )
                 statuses.append("missing")
+                continue
+            if record.get("_invalid"):
+                prerequisites.append(
+                    {
+                        "id": prereq,
+                        "status": "invalid",
+                        "evidence": record.get("_path"),
+                        "recorded_at": None,
+                        "late_for": [],
+                    }
+                )
+                statuses.append("invalid")
                 continue
             outcome = record.get("outcome", "")
             fallback_used = record.get("fallback_used", "false") == "true"

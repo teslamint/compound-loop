@@ -542,12 +542,64 @@ case_brief_after_probe() {
 
 case_code_ancestor_of_probe() {
   begin code-ancestor-of-probe
-  local repo head
+  local repo before probe
   repo="$(fixture_default code-ancestor-of-probe)"
+  before="$(git -C "$repo" rev-parse HEAD)"
+  commit_label "$repo" landed-before.txt 'code landed before probe' >/dev/null
   record_both "$repo"
-  head="$(git -C "$repo" rev-parse HEAD)"
-  own_artifact "$repo" "reports/U3-report.md" "Commit $head landed for U3."
+  probe="$(git -C "$repo" rev-parse HEAD)"
+  printf -- '- 2026-09-09T01:00:00Z implement: Unit 3: complete (commits %s..%s)\n' "$before" "$probe" >>"$repo/$PROGRESS"
   check_eq "late" "$(audit_field "$repo" U3 status)" "audit U3"
+  end
+}
+
+case_record_digest_enforced() {
+  begin record-digest-enforced
+  local repo
+  repo="$(fixture_default record-digest-enforced)"
+  own_artifact "$repo" "briefs/U3-brief.md" "U3 brief forces a late stamp"
+  record_both "$repo"
+  if ! grep -q 'late_for: \[U3\]$' "$repo/$ARTIFACT_ROOT/evidence/U1/probe-P1-1.md"; then
+    fail "fixture record did not earn a late_for stamp"
+  fi
+  sed -i.bak 's|^late_for: \[[^]]*\]$|late_for: []|' "$repo/$ARTIFACT_ROOT/evidence/U1/probe-P1-1.md"
+  rm -f "$repo/$ARTIFACT_ROOT/evidence/U1/probe-P1-1.md.bak"
+  check_eq "invalid" "$(check_status "$repo" U3)" "check U3"
+  end
+}
+
+commit_label() {
+  # commit_label REPO FILENAME LABEL -> prints the new commit SHA
+  local repo="$1" filename="$2" label="$3"
+  printf '%s\n' "$label" >"$repo/$filename"
+  git -C "$repo" add "$filename" >/dev/null
+  git -C "$repo" commit -qm "$label"
+  git -C "$repo" rev-parse HEAD
+}
+
+case_abbreviated_anchor() {
+  begin abbreviated-anchor
+  local repo before coded probe
+  repo="$(fixture_default abbreviated-anchor)"
+  before="$(git -C "$repo" rev-parse HEAD)"
+  coded="$(commit_label "$repo" prior-code.txt 'pre-probe code')"
+  record_both "$repo"
+  probe="$(git -C "$repo" rev-parse HEAD)"
+  printf -- '- 2026-09-09T01:00:00Z implement: Unit 3: complete (commits %.7s..%.7s); review clean\n' "$before" "$coded" >>"$repo/$PROGRESS"
+  check_eq "late" "$(check_status "$repo" U3)" "check U3"
+  end
+}
+
+case_anchor_excludes_base() {
+  begin anchor-excludes-base
+  local repo probe follower
+  repo="$(fixture_default anchor-excludes-base)"
+  record_both "$repo"
+  probe="$(git -C "$repo" rev-parse HEAD)"
+  follower="$(commit_label "$repo" post-probe.txt 'post-probe landing')"
+  printf -- '- 2026-09-09T01:00:00Z implement: Unit 3: complete (commits %.7s..%.7s); review clean\n' "$probe" "$follower" >>"$repo/$PROGRESS"
+  own_artifact "$repo" "reports/U3-report.md" "Baseline $probe inherited; landed $follower."
+  check_eq "pass" "$(check_status "$repo" U3)" "check U3"
   end
 }
 
@@ -771,6 +823,9 @@ case_redispatch_keeps_late
 case_unbriefed
 case_brief_after_probe
 case_code_ancestor_of_probe
+case_record_digest_enforced
+case_abbreviated_anchor
+case_anchor_excludes_base
 case_unavailable_without_fallback
 case_failed
 case_contradiction
