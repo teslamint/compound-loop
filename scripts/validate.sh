@@ -99,6 +99,38 @@ if bad:
 print("ok:   all enforces: tags reference existing principles")
 PY
 
+# 5a. Shared root references: single copy, and skill citations name the plugin root
+python3 - "$ROOT" <<'PY' || FAIL=1
+import sys, re, pathlib
+root = pathlib.Path(sys.argv[1])
+shared = sorted(p.name for p in (root / "references").glob("*.md"))
+# A bare `references/<name>` inside a skill reads as skill-local; these must say where it lives.
+root_qualified = ["dispatch-degradation.md", "question-tools.md"]
+# The marker must qualify the citation itself: "`references/x.md` at the plugin root" or "(plugin root".
+qualifier = re.compile(r"`?\s*(?:\(\s*|at the )(?:plugin root|repo root|repo-root)")
+bad = []
+for name in root_qualified:
+    if name not in shared:
+        bad.append(f"references/{name} missing")
+for name in shared:
+    for copy in sorted(root.glob(f"skills/*/references/{name}")):
+        bad.append(f"{copy.relative_to(root)} shadows shared references/{name}")
+for f in sorted(root.glob("skills/**/*.md")):
+    try:
+        lines = f.read_text(encoding="utf-8").splitlines()
+    except OSError as exc:
+        bad.append(f"{f.relative_to(root)}: unreadable ({exc.strerror or exc})")
+        continue
+    for n, line in enumerate(lines, 1):
+        for name in root_qualified:
+            for cited in re.finditer(r"(?<![\w./-])(?:\./)?references/" + re.escape(name), line):
+                if not qualifier.match(line, cited.end()):
+                    bad.append(f"{f.relative_to(root)}:{n} cites references/{name} without naming the plugin root")
+if bad:
+    print("FAIL: " + "; ".join(bad)); sys.exit(1)
+print(f"ok:   shared references ({', '.join(shared)}) have one copy; root-qualified citations name the plugin root")
+PY
+
 # 6. Terminal signal lines in consumer SKILL.md files match schemas/headless-contract.md
 python3 - "$ROOT" <<'PY' || FAIL=1
 import re, sys, pathlib
@@ -1282,6 +1314,19 @@ if ! bash "$ROOT/scripts/test-commit-identity-policy.sh"; then
 fi
 if ! git_identity_unchanged "$ROOT" "$IDENTITY_BEFORE"; then
   FAIL=1
+fi
+# Offline model-gate planner/scorer fixtures; no model or network calls.
+if ! bash "$ROOT/scripts/test-eval-test-integrity-model.sh"; then
+  fail "test-integrity model evaluator fixtures failed"
+fi
+
+
+# The dogfood evaluator calls this script once with the guard set, proving the
+# repository gate without recursively creating disposable fixtures.
+if [ "${COMPOUND_LOOP_SKIP_TEST_INTEGRITY:-0}" != "1" ]; then
+  if ! COMPOUND_LOOP_IN_VALIDATE=1 bash "$ROOT/scripts/test-review-test-integrity.sh" dogfood; then
+    fail "test-integrity dogfood failed"
+  fi
 fi
 
 echo

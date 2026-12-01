@@ -31,7 +31,49 @@ When skipping, attest that all four conditions hold, citing the work's scope, th
 
 ## 2. Scope confirmation
 
-One compressed confirmation before spending research or authoring budget: state the scope read from the spec (stated intent plus any material forks) and ask the user to confirm or redirect, using the blocking-question pattern in `references/question-tools.md`. Skip the confirmation only for a trivial, single-unit plan with zero forks — proceed and say so in one line. When invoked as a dispatched phase worker under an AUTO gate (release-loop pipeline), this question is the orchestrator's to ask or waive — state the read scope in the ledger/log and proceed rather than blocking.
+One compressed confirmation before spending research or authoring budget: state the scope read from the spec (stated intent plus any material forks) and ask the user to confirm or redirect, using the blocking-question pattern in `references/question-tools.md` at the plugin root. Skip the confirmation only for a trivial, single-unit plan with zero forks — proceed and say so in one line. When invoked as a dispatched phase worker under an AUTO gate (release-loop pipeline), this question is the orchestrator's to ask or waive — state the read scope in the ledger/log and proceed rather than blocking.
+
+## Auto mode contract
+
+When `release-loop` supplies an exact `progress_path`, validate that ledger
+before planning. Require its `artifact_root` to match the ledger directory,
+reject unsafe paths, and select auto mode only when `flags` contains `--auto`.
+Interactive planning keeps its existing contract and approval gate.
+
+For auto mode, write `mode: auto` in frontmatter. Place the following sections
+before Architecture notes and Implementation Units:
+
+## Assumptions and Preconditions
+
+Use a five-field evidence table with exact columns `Claim`, `Command`, `Observed at`, `Observed result`, and `Evidence source`. Every live-assumption cell must
+be non-empty. If no live assumption exists, write one explicit non-empty
+`no-live-assumptions` statement.
+
+## Trade-offs
+
+Use the exact columns `Option`, `Metric it improves`, `Metric it degrades`,
+and `Measured cost`. Every data cell must be non-empty, every measured cost
+must contain an ASCII digit, and rows must include `Selected:` plus either
+`Rejected:` or `No rejected alternative:`.
+
+Retain the separate `Assumption Recheck` section as the fresh-evidence
+authority. Record non-goals under `## Non-goals` or `### Out` and residual
+risks under `## Residual Risks`, `## Risks`, or `## Risks and Mitigations`.
+`## Success Criteria` needs at least one backticked proving command with
+arguments or a path, and a `Negative controls:` line that names the controls
+that must fail; a value such as `none` or `N/A` fails. The
+validator reads only text outside code fences. State the selected option and
+why each rejected option loses on its named metric. Set `planning_skill_root`
+to the directory containing this loaded `SKILL.md`, then run the standalone
+validator before committing:
+
+```sh
+python3 "$planning_skill_root/scripts/validate-auto-artifact.py" --mode auto <plan-path>
+```
+
+If exact ledger selection, the explicit assumption and trade-off sections,
+non-goals, residual risks, or validator controls cannot be preserved, stop and
+return to the Design gate. Do not infer either section from arbitrary prose.
 
 ## 3. Context research
 
@@ -119,7 +161,7 @@ Use the code or non-code unit template from `schemas/plan-schema.md` as-is — d
 
 A **stateful ceremony** is a workflow whose deliverable can cross an observable side-effect boundary. An **outward-publication boundary** — any action that makes an artifact accessible outside the local repository's default branch (pushing to a remote, creating a remote repository, publishing to a registry, creating a GitHub/platform release, changing repository visibility) — constitutes a stateful ceremony. A plan carrying the stateless fallback whose units include any of these transitions has a recognition error. A **durable transition** is a step that changes persisted or externally observable state across invocations.
 
-If the deliverable contains a stateful ceremony, add a **Mutation/failure-state matrix** plan section. Include one row for every durable transition. Each row must name the transition identity, pre-state, action, expected post-state, owning implementation unit, and evidence owner that will produce disposable fixture evidence under `<artifact_root>/evidence/U<N>/`. Fill all six outcome classes: success; forced failure; rerun; rollback or compensation; headless; and cancellation or abort. Every forced-failure outcome names an executable probe, a safe injection boundary and isolation approach, the exact partial durable state, and its compensation owner. Irreversible transitions describe compensation or explicit manual recovery rather than fictional rollback. Blank cells are invalid; every not-applicable cell gives a concrete reason tied to the interface or irreversibility boundary.
+If the deliverable contains a stateful ceremony, add a **Mutation/failure-state matrix** plan section. Include one row for every durable transition. Each row must name the transition identity, pre-state, action, expected post-state, owning implementation unit, and evidence owner that will produce disposable fixture evidence under `<artifact_root>/evidence/U<N>/`. Fill all six outcome classes: success; forced failure; rerun; rollback or compensation; headless; and cancellation or abort. Every forced-failure outcome names an executable probe, a safe injection boundary and isolation approach, the exact partial durable state, and its compensation owner. Irreversible transitions describe compensation or explicit manual recovery rather than fictional rollback. Blank cells are invalid; every not-applicable cell gives a concrete reason tied to the interface or irreversibility boundary. Every matrix cell escapes every literal `|` as `\|`, because a Markdown parser otherwise splits the cell at the pipe. A command, probe, or condition may instead live in a fenced code block outside the table that the cell references. Every such command passes `bash -n` after unescaping.
 
 Use `references/stateful-ceremony-matrix-example.md` as the worked example and `docs/solutions/workflow-issues/review-introduced-state-machine-deviation.md` as the deviation authority; link them rather than duplicating their contracts. Changing an approved matrix row or outcome is observable behavior and triggers item 3's deviation-addendum rule before release.
 
@@ -160,7 +202,7 @@ Before finalizing, the author (not a subagent) checks:
   next step is a plan gap, not an implementation-time unknown. A known value
   deliberately out of scope goes to Deferred to Follow-Up Work with its reason, and
   a verdict no unit consumes is itself either a gap or a deliberate Deferred entry.
-- **Mutation/failure-state completeness** — when the deliverable contains a stateful ceremony, confirm every durable transition has a row with transition identity, pre-state, action, expected post-state, all six outcome classes, and an implementation-unit/evidence-owner mapping. Confirm irreversible transitions name compensation or manual recovery, every forced failure uses safe isolated injection, and no cell is blank or uses not-applicable without a concrete reason. Otherwise confirm the exact stateless fallback is present.
+- **Mutation/failure-state completeness** — when the deliverable contains a stateful ceremony, confirm every durable transition has a row with transition identity, pre-state, action, expected post-state, all six outcome classes, and an implementation-unit/evidence-owner mapping. Confirm irreversible transitions name compensation or manual recovery, every forced failure uses safe isolated injection, and no cell is blank or uses not-applicable without a concrete reason. Confirm no matrix cell holds an unescaped `|`, and every command in a cell or its referenced fenced block passes `bash -n`. Otherwise confirm the exact stateless fallback is present.
 - **Placeholder scan** — search for step 13's red flags; fix inline.
 - **Type consistency** — do signatures, names, and types agree across units (a function `clearLayers()` in U2 and `clearFullLayers()` in U5 is a bug)?
 - **Callers + invariants** — for code units, who calls the functions being changed, and what invariants must still hold afterward?
@@ -173,7 +215,7 @@ Fix issues inline; no separate review pass is needed.
 
 ## 15. Deepening pass
 
-After self-review, run the confidence check in `references/deepening.md`: six trigger categories score the plan (vague rationale, missing risk treatment, weak sequencing, thin external grounding, unclear verification, thin scenario coverage) — skip deepening entirely when nothing scores. When triggered, dispatch reviewer personas — Architecture and Feasibility always-on, Security/Risk and Scope/Coherence conditional on activation signals — per the dispatch ladder in `references/dispatch-degradation.md` (native parallel → sequential passes; correctness never depends on parallelism being available). Change discipline: tightening prose is in scope; writing implementation code is not; U-IDs are never renumbered; superseded text is resolved in place, never stacked as a separate layer.
+After self-review, run the confidence check in `references/deepening.md`: six trigger categories score the plan (vague rationale, missing risk treatment, weak sequencing, thin external grounding, unclear verification, thin scenario coverage) — skip deepening entirely when nothing scores. When triggered, dispatch reviewer personas — Architecture and Feasibility always-on, Security/Risk and Scope/Coherence conditional on activation signals — per the dispatch ladder in `references/dispatch-degradation.md` (plugin root; native parallel → sequential passes; correctness never depends on parallelism being available). Change discipline: tightening prose is in scope; writing implementation code is not; U-IDs are never renumbered; superseded text is resolved in place, never stacked as a separate layer.
 
 ## 16. Outstanding-question triage
 

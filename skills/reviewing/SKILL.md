@@ -88,13 +88,17 @@ Write a 2-3 line intent summary (PR title/body, commits, `plan:`, conversation) 
 
 ## Step 4: Dispatch
 
-Degradation ladder per `references/dispatch-degradation.md` (native parallel -> sequential passes -> single-call fallback; capacity errors are backpressure, never lane failure). **Model tiering**: `correctness`, `security`, and `adversarial` inherit the session model (highest-stakes analysis); every other lane runs on the harness's mid-tier model. The orchestrating pass (this skill) also inherits the session model.
+Degradation ladder per `references/dispatch-degradation.md` (plugin root; native parallel -> sequential passes -> single-call fallback; capacity errors are backpressure, never lane failure). **Model tiering**: `correctness`, `security`, and `adversarial` inherit the session model (highest-stakes analysis); every other lane runs on the harness's mid-tier model. The orchestrating pass (this skill) also inherits the session model.
 
 For each integrity mechanism, add one invariant-attack instruction to the dispatch. It asks for the cheapest artifact that satisfies every written check while violating the mechanism's stated guarantee. Keep conformance review as a separate obligation.
+
+For every full review, including every phase-gate review, dispatch the `test-integrity` sub-check as part of the always-on `tests` lane regardless of whether tests change; follow [references/test-integrity.md](references/test-integrity.md). For a phase-gate event, persist its raw evidence and normalized findings in the event-owned record under `<artifact_root>/reviews/events/` before verdict selection. A missing, cancelled, stale-event, stale-head, or malformed record is a degraded lane failure that blocks `clean`; apply the worker-failure rule in [references/merge-pipeline.md](references/merge-pipeline.md).
 
 ## Step 5: Merge, Dedup, Confidence Gate
 
 Full pipeline in `references/merge-pipeline.md` (fingerprint dedup, cross-lane promotion, mode-aware demotion, confidence gate last with the P0-at-50 exception, atomic artifact writes). Severity is **P0-P3 everywhere** -- the envelope's critical/important/minor `rollup` is a presentation-only projection, never a second severity scale.
+
+Grade severity by the success criterion the finding threatens, not by the size or reachability of the code path it sits in (`CONCEPTS.md`: threatened-criterion severity). A hole in an integrity mechanism the change exists to build, or a defect that defeats a named success criterion, is never below P1, however narrow its current blast radius.
 
 ## Step 6: Verification (dual path)
 
