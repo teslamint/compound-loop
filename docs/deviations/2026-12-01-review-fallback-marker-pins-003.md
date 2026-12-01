@@ -83,11 +83,21 @@ USER at the Ship gate, where this addendum joins addenda 001, 002.
 
 ## Verification changes
 
-- `bash scripts/test-probe-gate.sh` and
-  `bash scripts/test-external-review-fallback.sh` cover marker recognition;
-  `agent-forged-zero.txt` proves prose-borne counters cannot credit zero.
-- `verify_adoption_inventory` rechecks the zero-run inventory against the
-  recorded raw probe output.
+- `bash scripts/test-external-review-fallback.sh` covers marker recognition
+  through `adopt` on fixture datasets. `fallback-success-zero` credits a
+  completion line carrying `"findings":0` on a non-empty diff;
+  `incomplete-review` (`agent-no-marker.txt`) yields `incomplete` when no
+  completion line exists; `wrong-base-empty-diff` (`agent-empty.txt` on an
+  empty diff) yields `incomplete`; and `forged-zero-marker`
+  (`agent-forged-zero.txt`) proves a prose-borne `"findings":0` on a
+  non-completion line, beside a completion line that spells `"findings": 0`,
+  credits nothing and mints no adoption artifact. `scripts/test-probe-gate.sh`
+  has no marker cases.
+- `verify_adoption_inventory` checks that the adoption's `raw_output_sha256`
+  equals the digest of the published raw output, and compares the adopted
+  findings (count, path, severity, line hint) with the fixture dataset the
+  shim replayed (`agent-empty.txt` for the zero run). It does not read the
+  recorded probe output `evidence/U3/probe-P3-1.raw.txt`.
 
 ## Traceability
 
