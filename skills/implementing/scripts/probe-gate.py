@@ -58,11 +58,11 @@ FIELD_RE = re.compile(r"^    ([a-z_]+):\s?(.*)$")
 STEP_RE = re.compile(r"^      \d+\.\s+\S")
 PREREQ_RE = re.compile(r"^Prerequisites:\s*(.*)$")
 FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
-UNIT_COMPLETE = re.compile(
-    r"Unit\s+(?:U)?(\d+):\s*complete\b[^\n]*?\bcommits?\s+([^)\n]+)",
-    re.IGNORECASE,
-)
-COMMIT_TOKEN = re.compile(r"[0-9a-fA-F]{4,40}")
+UNIT_COMPLETE = re.compile(r"Unit\s+(?:U)?(\d+):\s*complete\b(.*)", re.IGNORECASE)
+COMMITS_CLAUSE = re.compile(r"\bcommits?\s+([^)\n]+)", re.IGNORECASE)
+COMMIT_TOKEN = re.compile(r"[0-9a-fA-F]{4,40}\Z")
+RANGE_ITEM = re.compile(r"(\S+?)\s*(\.{2,})\s*(\S+)\Z")
+SINGLE_ITEM = re.compile(r"\S+\Z")
 
 
 def resolve_commit(repo, token):
@@ -99,57 +99,59 @@ def oriented_pair(repo, left, right):
 def expand_commit_expression(repo, expression):
     """Resolve the ``commits`` tail of one ledger completion line.
 
-    Accepted spellings are single revisions, comma-separated lists, and
-    ``A..B`` ranges in either orientation. Range bases are excluded because
-    they name the predecessor lineage, not work the unit landed.
+    Returns ``(commits, problems)``. The list ends at ``;`` or at the first
+    comma-separated item that is prose (whitespace other than around ``..``).
+    Accepted items are abbreviated or full hexadecimal revisions and ``A..B``
+    ranges in either orientation, with optional whitespace around ``..``.
+    Range bases are excluded because they name the predecessor lineage, not
+    work the unit landed. A three-dot range, a symbolic ref, or a revision
+    that does not resolve is skipped and reported, as is a clause that names
+    no commit, so a malformed clause can never silently attribute nothing.
     """
     commits = set()
-    position = 0
-    length = len(expression)
-    while position < length:
-        while position < length and expression[position] in " \t,":
-            position += 1
-        token = COMMIT_TOKEN.match(expression, position)
-        if token is None:
+    problems = []
+    for item in expression.split(";", 1)[0].split(","):
+        item = item.strip()
+        ranged = RANGE_ITEM.match(item)
+        if ranged is None and SINGLE_ITEM.match(item) is None:
             break
-        left = resolve_commit(repo, token.group(0))
-        if left is None:
-            break
-        position = token.end()
-        while position < length and expression[position] == " ":
-            position += 1
-        if expression.startswith("..", position):
-            position += 2
-            partner = COMMIT_TOKEN.match(expression, position)
-            if partner is None:
-                break
-            right = resolve_commit(repo, partner.group(0))
-            if right is None:
-                break
-            position = partner.end()
-            oriented = oriented_pair(repo, left, right)
-            if oriented is None:
-                commits.update((left, right))
-            else:
-                older, newer = oriented
-                walked = subprocess.run(
-                    ("git", "rev-list", "%s..%s" % (older, newer)),
-                    cwd=str(repo),
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    universal_newlines=True,
-                )
-                if walked.returncode == 0:
-                    commits.update(row.strip() for row in walked.stdout.splitlines() if row.strip())
-        else:
-            commits.add(left)
-        while position < length and expression[position] == " ":
-            position += 1
-        if position < length and expression[position] == ",":
-            position += 1
+        if ranged is not None and ranged.group(2) != "..":
+            problems.append("%s is not an A..B range" % item)
             continue
-        break
-    return commits
+        tokens = (ranged.group(1), ranged.group(3)) if ranged is not None else (item,)
+        resolved = []
+        for token in tokens:
+            if COMMIT_TOKEN.match(token) is None:
+                problems.append("%s is not a hexadecimal revision" % token)
+                continue
+            commit = resolve_commit(repo, token)
+            if commit is None:
+                problems.append("%s does not resolve to a commit" % token)
+                continue
+            resolved.append(commit)
+        if len(resolved) != len(tokens):
+            continue
+        if ranged is None:
+            commits.add(resolved[0])
+            continue
+        left, right = resolved
+        oriented = oriented_pair(repo, left, right)
+        if oriented is None:
+            commits.update((left, right))
+            continue
+        older, newer = oriented
+        walked = subprocess.run(
+            ("git", "rev-list", "%s..%s" % (older, newer)),
+            cwd=str(repo),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            universal_newlines=True,
+        )
+        if walked.returncode == 0:
+            commits.update(row.strip() for row in walked.stdout.splitlines() if row.strip())
+    if not commits and not problems:
+        problems.append("no commit is named")
+    return commits, problems
 
 
 def is_ancestor(repo, candidate, head):
@@ -413,21 +415,28 @@ class Context(object):
         attempt, key = found[-1]
         path = self.repo / self.root / key
         evidence = "%s/%s" % (self.root, key)
-        damaged = {"_invalid": True, "_attempt": attempt, "_path": evidence}
+
+        def damaged(reason):
+            return {"_invalid": True, "_attempt": attempt, "_path": evidence, "_reason": reason}
+
         if path.is_symlink() or not path.is_file():
-            return damaged
+            return damaged("published record is not a regular file")
         try:
             if core.sha256(path) != self.owned.get(key):
-                return damaged
+                return damaged("published record does not match its journal digest")
             values = read_frontmatter(path)
-        except OSError:
-            return damaged
+        except (OSError, UnicodeError):
+            return damaged("published record is unreadable")
         values["_attempt"] = attempt
         values["_path"] = evidence
         return values
 
     def unit_commits(self, unit_id):
-        """Attribute one unit's landed commits from its ledger completion line."""
+        """Attribute one unit's landed commits from its ledger completion lines.
+
+        Returns ``(commits, problems)``; each problem names the clause it came
+        from.
+        """
         cached = getattr(self, "_unit_commit_cache", None)
         if cached is None:
             cached = self._unit_commit_cache = {}
@@ -435,20 +444,31 @@ class Context(object):
             return cached[unit_id]
         number = int(unit_id[1:])
         harvested = set()
+        problems = []
         for row in self.ledger_text.splitlines():
             match = UNIT_COMPLETE.search(row)
             if match is None or int(match.group(1)) != number:
                 continue
-            harvested.update(expand_commit_expression(self.repo, match.group(2)))
-        cached[unit_id] = harvested
-        return harvested
+            clause = COMMITS_CLAUSE.search(match.group(2))
+            if clause is None:
+                problems.append("Unit %d: complete line carries no commits clause" % number)
+                continue
+            commits, faults = expand_commit_expression(self.repo, clause.group(1))
+            harvested.update(commits)
+            quoted = clause.group(0).split(";", 1)[0].strip()
+            problems.extend(
+                'Unit %d: complete commits clause "%s": %s' % (number, quoted, fault)
+                for fault in faults
+            )
+        cached[unit_id] = (harvested, problems)
+        return cached[unit_id]
 
     def anchor_late(self, unit, subject_head):
         if not subject_head:
             return False
         return any(
             is_ancestor(self.repo, candidate, subject_head)
-            for candidate in self.unit_commits(unit)
+            for candidate in self.unit_commits(unit)[0]
         )
 
 
@@ -490,10 +510,18 @@ def worst(statuses):
 
 def unit_report(ctx, unit_id):
     if ctx.errors:
-        return {"unit": unit_id, "prerequisites": [], "status": "invalid"}
+        return {"unit": unit_id, "prerequisites": [], "status": "invalid", "reason": "; ".join(ctx.errors)}
     unit = ctx.units.get(unit_id)
     prerequisites = []
     statuses = []
+    reasons = []
+    if unit is not None and unit.prerequisites:
+        # A completion line whose commits clause does not resolve would
+        # attribute nothing and silently disable the anchor.
+        anchor_problems = ctx.unit_commits(unit_id)[1]
+        if anchor_problems:
+            statuses.append("invalid")
+            reasons.extend(anchor_problems)
     if unit is not None:
         for prereq in unit.prerequisites:
             record = ctx.latest_record(prereq)
@@ -520,6 +548,7 @@ def unit_report(ctx, unit_id):
                     }
                 )
                 statuses.append("invalid")
+                reasons.append("%s: %s" % (prereq, record.get("_reason")))
                 continue
             outcome = record.get("outcome", "")
             fallback_used = record.get("fallback_used", "false") == "true"
@@ -544,7 +573,10 @@ def unit_report(ctx, unit_id):
                 }
             )
             statuses.append(status)
-    return {"unit": unit_id, "prerequisites": prerequisites, "status": worst(statuses)}
+    report = {"unit": unit_id, "prerequisites": prerequisites, "status": worst(statuses)}
+    if reasons:
+        report["reason"] = "; ".join(reasons)
+    return report
 
 
 def command_validate(args):
@@ -592,13 +624,22 @@ def command_audit(args):
         if row["status"] == "pass" and ctx.dispatched(unit_id) and not ctx.briefed(unit_id):
             row["status"] = "unbriefed"
         owner_stamped = []
+        owner_invalid = []
         for probe_id in ctx.units[unit_id].probes:
             record = ctx.latest_record(probe_id)
             if record is None:
                 continue
+            if record.get("_invalid"):
+                # A damaged owned record carries no trustworthy late_for, so
+                # surface it instead of dropping it from owner_stamped.
+                owner_invalid.append(probe_id)
+                continue
             if unit_id in parse_list(record.get("late_for", "[]")):
                 owner_stamped.append(probe_id)
         row["owner_stamped"] = owner_stamped
+        if owner_invalid:
+            row["owner_invalid"] = owner_invalid
+            row["status"] = "invalid"
         sys.stdout.write(json.dumps(row) + "\n")
     return 0
 

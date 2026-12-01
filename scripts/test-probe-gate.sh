@@ -409,6 +409,15 @@ check_status() {
   gate "$1" check --unit "$2" 2>/dev/null | status_of
 }
 
+check_field() {
+  # check_field REPO UNIT FIELD
+  gate "$1" check --unit "$2" 2>/dev/null | python3 -c '
+import json, sys
+value = json.loads(sys.stdin.read()).get(sys.argv[1])
+print("" if value is None else value)
+' "$3"
+}
+
 audit_field() {
   # audit_field REPO UNIT FIELD
   gate "$1" audit --all 2>/dev/null | python3 -c '
@@ -565,6 +574,7 @@ case_record_digest_enforced() {
   sed -i.bak 's|^late_for: \[[^]]*\]$|late_for: []|' "$repo/$ARTIFACT_ROOT/evidence/U1/probe-P1-1.md"
   rm -f "$repo/$ARTIFACT_ROOT/evidence/U1/probe-P1-1.md.bak"
   check_eq "invalid" "$(check_status "$repo" U3)" "check U3"
+  check_contains "$(check_field "$repo" U3 reason)" "P1: published record does not match its journal digest" "check reason"
   end
 }
 
@@ -600,6 +610,97 @@ case_anchor_excludes_base() {
   printf -- '- 2026-09-09T01:00:00Z implement: Unit 3: complete (commits %.7s..%.7s); review clean\n' "$probe" "$follower" >>"$repo/$PROGRESS"
   own_artifact "$repo" "reports/U3-report.md" "Baseline $probe inherited; landed $follower."
   check_eq "pass" "$(check_status "$repo" U3)" "check U3"
+  end
+}
+
+anchor_form_case() {
+  # anchor_form_case NAME CLAUSE_TEMPLATE EXPECTED_STATUS REASON_FRAGMENT [PREREQ_STATUS]
+  # Code lands before the probe; CLAUSE_TEMPLATE expands %B (base before the
+  # unit), %C (the pre-probe code commit), and %D (a second pre-probe commit),
+  # each abbreviated to seven characters. PREREQ_STATUS, when given, is the
+  # expected status of prerequisite P1 itself.
+  local name="$1" template="$2" expected="$3" fragment="$4" prereq_status="${5:-}"
+  begin "$name"
+  local repo before coded second clause
+  repo="$(fixture_default "$name")"
+  before="$(git -C "$repo" rev-parse HEAD)"
+  coded="$(commit_label "$repo" prior-code.txt 'pre-probe code')"
+  second="$(commit_label "$repo" prior-code-2.txt 'second pre-probe code')"
+  record_both "$repo"
+  clause="${template//%B/${before:0:7}}"
+  clause="${clause//%C/${coded:0:7}}"
+  clause="${clause//%D/${second:0:7}}"
+  printf -- '- 2026-09-09T01:00:00Z implement: Unit 3: complete (%s); review clean\n' "$clause" >>"$repo/$PROGRESS"
+  check_eq "$expected" "$(check_status "$repo" U3)" "check U3"
+  check_eq "$expected" "$(audit_field "$repo" U3 status)" "audit U3"
+  if [ -n "$fragment" ]; then
+    check_contains "$(check_field "$repo" U3 reason)" "$fragment" "check reason"
+  else
+    check_eq "" "$(check_field "$repo" U3 reason)" "check reason"
+  fi
+  if [ -n "$prereq_status" ]; then
+    check_eq "$prereq_status" "$(gate "$repo" check --unit U3 2>/dev/null | python3 -c 'import json,sys; print(json.loads(sys.stdin.read())["prerequisites"][0]["status"])')" "check U3 P1 status"
+  fi
+  end
+}
+
+case_anchor_single_commit() {
+  anchor_form_case code-ancestor-of-probe-single-commit 'commit %C' late ""
+}
+
+case_anchor_commit_list() {
+  anchor_form_case code-ancestor-of-probe-commit-list 'commits %C, %D' late ""
+}
+
+case_anchor_spaced_range() {
+  anchor_form_case anchor-spaced-range 'commits %B .. %D' late ""
+}
+
+case_anchor_stale_sha_first() {
+  anchor_form_case anchor-stale-sha-first-invalid 'commits deadbee, %C' invalid \
+    'Unit 3: complete commits clause "commits deadbee, ' late
+}
+
+case_anchor_three_dot_range() {
+  anchor_form_case anchor-three-dot-range-invalid 'commits %B...%D' invalid 'is not an A..B range'
+}
+
+case_anchor_symbolic_ref() {
+  anchor_form_case anchor-symbolic-ref-invalid 'commits HEAD~0' invalid \
+    'Unit 3: complete commits clause "commits HEAD~0": HEAD~0 is not a hexadecimal revision'
+}
+
+case_anchor_no_commit() {
+  anchor_form_case anchor-clause-without-commit-invalid 'commits pending review' invalid \
+    'Unit 3: complete commits clause "commits pending review": no commit is named'
+}
+
+case_record_symlink_rejected() {
+  begin record-symlink-rejected
+  local repo record
+  repo="$(fixture_default record-symlink-rejected)"
+  record_both "$repo"
+  record="$repo/$ARTIFACT_ROOT/evidence/U1/probe-P1-1.md"
+  mv "$record" "$FIXTURE/record-symlink-target.md"
+  ln -s "$FIXTURE/record-symlink-target.md" "$record"
+  check_eq "invalid" "$(check_status "$repo" U3)" "check U3"
+  check_contains "$(check_field "$repo" U3 reason)" "P1: published record is not a regular file" "check reason"
+  end
+}
+
+case_audit_owner_invalid() {
+  begin audit-owner-row-shows-invalid-record
+  local repo record
+  repo="$(fixture_default audit-owner-row-shows-invalid-record)"
+  own_artifact "$repo" "briefs/U1-brief.md" "U1 brief"
+  record_both "$repo"
+  record="$repo/$ARTIFACT_ROOT/evidence/U1/probe-P1-1.md"
+  check_eq '["P1", "P2"]' "$(audit_field "$repo" U1 owner_stamped)" "audit owner_stamped before tamper"
+  sed -i.bak 's|^late_for: \[[^]]*\]$|late_for: []|' "$record"
+  rm -f "$record.bak"
+  check_eq '["P2"]' "$(audit_field "$repo" U1 owner_stamped)" "audit owner_stamped after tamper"
+  check_eq '["P1"]' "$(audit_field "$repo" U1 owner_invalid)" "audit owner_invalid"
+  check_eq "invalid" "$(audit_field "$repo" U1 status)" "audit U1"
   end
 }
 
@@ -826,6 +927,15 @@ case_code_ancestor_of_probe
 case_record_digest_enforced
 case_abbreviated_anchor
 case_anchor_excludes_base
+case_anchor_single_commit
+case_anchor_commit_list
+case_anchor_spaced_range
+case_anchor_stale_sha_first
+case_anchor_three_dot_range
+case_anchor_symbolic_ref
+case_anchor_no_commit
+case_record_symlink_rejected
+case_audit_owner_invalid
 case_unavailable_without_fallback
 case_failed
 case_contradiction
