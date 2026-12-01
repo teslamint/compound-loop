@@ -1302,6 +1302,11 @@ if ! bash "$ROOT/scripts/test-probe-gate.sh"; then
   FAIL=1
 fi
 
+# 18. External review fallback fixtures
+if ! bash "$ROOT/scripts/test-external-review-fallback.sh"; then
+  FAIL=1
+fi
+
 # 16. Release-loop conformance corpus and semantic mutations (no model calls)
 if ! bash "$ROOT/scripts/test-release-loop-conformance.sh" static; then
   fail "release-loop static conformance failed"
