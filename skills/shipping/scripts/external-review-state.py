@@ -9,6 +9,7 @@ output, an evidence record, and an immutable adoption artifact.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import platform
@@ -383,6 +384,54 @@ def fingerprint_key(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
+def normalize_inventory(entries):
+    """Reduce an inventory to comparable (fingerprint, severity) multiplicity."""
+    if not isinstance(entries, list):
+        return None
+    tally = {}
+    for item in entries:
+        if not isinstance(item, dict):
+            return None
+        severity = str(item.get("severity"))
+        if severity not in LEVELS:
+            return None
+        key = (fingerprint_key(item.get("fingerprint")), severity)
+        tally[key] = tally.get(key, 0) + 1
+    return sorted((fingerprint, severity, count) for (fingerprint, severity), count in tally.items())
+
+
+def owned_result_inventory(path):
+    """Parse the journal-owned result bytes into inventory rows.
+
+    The header establishes the authoritative inventory; the body line must
+    agree with it so a partially rewritten result cannot smuggle rows in.
+    """
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return None
+    lines = [row for row in text.splitlines() if row.strip()]
+    if len(lines) < 2:
+        return None
+    try:
+        header = json.loads(lines[0])
+        body = json.loads(lines[1])
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(header, dict) or header.get("schema") != "review-result/v1":
+        return None
+    if not isinstance(body, dict) or body.get("schema") != "review-body/v1":
+        return None
+    rows = header.get("finding_inventory")
+    stated = body.get("findings")
+    normalized = normalize_inventory(rows)
+    if normalized is None or not isinstance(stated, list):
+        return None
+    if len(stated) != sum(count for _, _, count in normalized):
+        return None
+    return normalized, rows
+
+
 LEVELS = tuple("P%d" % position for position in range(4))
 RANKS = {level: position for position, level in enumerate(LEVELS)}
 FROM_ADAPTER = {"critical": LEVELS[0], "major": LEVELS[1]}
@@ -456,7 +505,7 @@ def run_decide(options):
                 pauses = filter_wait_history(ledger_lines, fetched_pr_head)
                 attempts = len(pauses)
                 if attempts >= MAX_WAIT_LINES:
-                    conclusion = closed_decision(ledger, payload, submitted_local, ledger_lines)
+                    conclusion = closed_decision(ledger, payload, submitted_local, ledger_lines, fetched_pr_head)
                 else:
                     beats = [beat for beat, _ in pauses if beat is not None]
                     latest = max(beats) if beats else None
@@ -477,7 +526,7 @@ def run_decide(options):
     return 0
 
 
-def closed_decision(ledger, payload, local_review, ledger_lines):
+def closed_decision(ledger, payload, local_review, ledger_lines, fetched_pr_head):
     current_event = local_review.get("event_id") if isinstance(local_review, dict) else None
     if count_fallback_rounds(ledger_lines, current_event) >= MAX_ROUNDS:
         return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_ROUNDS, "another local-review round exceeds the per-PR cap")
@@ -548,6 +597,13 @@ def closed_decision(ledger, payload, local_review, ledger_lines):
     result_file = ledger.repository / ledger.artifact_root / scoped_result
     if not result_file.is_file() or result_file.is_symlink() or core.sha256(result_file) != bound_result_sha256:
         return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_UNOWNED, "the result file and ledger digest disagree")
+    parsed_result = owned_result_inventory(result_file)
+    if parsed_result is None:
+        return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_UNOWNED, "the owned result is not a review-result/v1 header plus a review-body/v1 line")
+    result_rows, raw_result_rows = parsed_result
+    ledger_rows = normalize_inventory(event_record.get("finding_inventory"))
+    if ledger_rows is None or ledger_rows != result_rows:
+        return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_UNOWNED, "the ledger inventory disagrees with the journal-owned result bytes")
 
     bound_adoption = event_record.get("source_adoption_path")
     if not isinstance(bound_adoption, str):
@@ -569,9 +625,30 @@ def closed_decision(ledger, payload, local_review, ledger_lines):
     except (OSError, ValueError):
         return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_UNOWNED, "the adoption artifact must live inside the run scope")
     try:
-        adoption_document = json.loads(resolved_adoption.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError):
+        adoption_blob = resolved_adoption.read_bytes()
+        adoption_digest = hashlib.sha256(adoption_blob).hexdigest()
+    except OSError:
+        return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_UNOWNED, "adoption artifact is not readable")
+    scoped_adoption = ledger.scoped_path(str(resolved_adoption))
+    if scoped_adoption is None or scoped_adoption not in ledger.owned_digests:
+        return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_UNOWNED, "publish the adoption artifact through the packaged publisher")
+    if ledger.owned_digests[scoped_adoption] != adoption_digest:
+        return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_UNOWNED, "the adoption artifact no longer matches its journal digest")
+    announced_adoption = event_record.get("source_adoption_sha256")
+    if isinstance(announced_adoption, str) and announced_adoption != adoption_digest:
+        return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_UNOWNED, "the event binds a different adoption digest")
+    try:
+        adoption_document = json.loads(adoption_blob.decode("utf-8"))
+    except (UnicodeError, json.JSONDecodeError):
         return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_SHRINK, "adoption artifact is missing or malformed")
+    adoption_head = adoption_document.get("pr_head")
+    reviewed_head = event_record.get("reviewed_head")
+    if adoption_head != fetched_pr_head or reviewed_head != fetched_pr_head:
+        conclusion = decision_payload(LABEL_STUCK, STALE, None, "discard the event and adoption, then re-enter classification on the fetched head")
+        conclusion["reviewed_pr_head"] = adoption_head
+        conclusion["event_pr_head"] = reviewed_head
+        conclusion["pr_head"] = fetched_pr_head
+        return conclusion
     adoption_findings = adoption_document.get("findings")
     credited_zero = (
         local_exit_status == 0
@@ -585,7 +662,7 @@ def closed_decision(ledger, payload, local_review, ledger_lines):
     if not adoption_findings and not credited_zero:
         return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_SHRINK, "adoption artifact carries no findings")
 
-    known_severity_ranks = severity_counts(event_record.get("finding_inventory"))
+    known_severity_ranks = severity_counts(raw_result_rows)
     underrepresented = False
     for adopted_finding in adoption_findings:
         if not isinstance(adopted_finding, dict):
@@ -706,7 +783,7 @@ def parse_adapter_output(text):
                 "fingerprint": {
                     "path": file_path if isinstance(file_path, str) else None,
                     "line": line_hint,
-                    "rule_id": None,
+                    "rule_id": "adoption-%d" % (len(parsed_findings) + 1),
                 },
                 "severity": FROM_ADAPTER.get(str(finding_item.get("severity")), LEVELS[1]),
             })

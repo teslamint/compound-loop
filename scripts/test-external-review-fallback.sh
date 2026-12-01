@@ -122,6 +122,11 @@ write("agent-weird-severity.txt", [
     '{"type":"finding","severity":"nitpick","fileName":"calc.py","codegenInstructions":"Minor taste remark.","suggestions":[]}',
     completion(1),
 ])
+write("agent-same-line.txt", [
+    '{"type":"finding","severity":"critical","fileName":"calc.py","codegenInstructions":"Alpha defect at line 4.","suggestions":["alpha"]}',
+    '{"type":"finding","severity":"major","fileName":"calc.py","codegenInstructions":"Beta defect at line 4.","suggestions":["beta"]}',
+    completion(2),
+])
 PY
 }
 
@@ -333,7 +338,7 @@ adopted_evidence() { json_field evidence "$captured_stdout"; }
 adopted_finding_count() { json_field findings_count "$captured_stdout"; }
 
 publish_event_body() {
-  # publish_event_body ESTATE TAG BODY
+  # publish_event_body ESTATE TAG SOURCE_TEXT
   local repo="$1" tag="$2" body="$3"
   mkdir -p "$repo/$ARTIFACT_ROOT/.tmp"
   printf '%s\n' "$body" > "$repo/$ARTIFACT_ROOT/.tmp/$tag.source"
@@ -344,26 +349,88 @@ publish_event_body() {
     "$repo/$ARTIFACT_ROOT/reviews/events/$tag.md"
 }
 
-append_review_event() {
-  # append_review_event ESTATE EVENT_ID TAG STATE DIGEST MODE ADOPTION_REL
-  "$PYTHON" - "$1/$PROGRESS" "$ARTIFACT_ROOT" "$2" "$3" "$4" "$5" "$6" "$7" "$1/$7" <<'PY'
+render_event_assets() {
+  # render_event_assets ESTATE ADOPTION_REL TRANSFORMATION DIRECTORY
+  local repo="$1" adoption_rel="$2" transformation="$3" directory="$4"
+  "$PYTHON" - "$repo/$adoption_rel" "$transformation" "$directory" <<'PY'
 import json
 import sys
 
-book, root, event_id, tag, state, digest, mode, adoption_rel, adoption_abs = sys.argv[1:]
-adoption = json.load(open(adoption_abs, encoding="utf-8"))
-inventory = []
-for position, item in enumerate(adoption["findings"]):
-    if mode == "drop" and position == 0:
-        continue
-    severity = item["severity"]
-    if mode == "downgrade" and position == 0:
-        severity = "P2" if severity == "P0" else "P3"
-    inventory.append({
-        "fingerprint": item["fingerprint"],
-        "severity": severity,
-        "source": event_id,
-    })
+adoption_path, transformation, directory = sys.argv[1:]
+adoption = json.load(open(adoption_path, encoding="utf-8"))
+
+ordered = []
+for item in adoption["findings"]:
+    ordered.append({"fingerprint": dict(item["fingerprint"]), "severity": item["severity"]})
+
+grades = {"P0": 3999, "P1": 3899, "P2": 3750, "P3": 3749}
+
+if transformation == "drop":
+    ordered = ordered[1:]
+elif transformation == "downgrade":
+    if ordered:
+        first = ordered[0]["severity"]
+        ordered[0] = {"fingerprint": ordered[0]["fingerprint"], "severity": "P2" if first == "P0" else "P3"}
+elif transformation.startswith("omit"):
+    index = int(transformation[len("omit"):])
+    ordered = ordered[:index] + ordered[index + 1:]
+elif transformation == "dedup":
+    folded = {}
+    order = []
+    for row in ordered:
+        slot = repr(sorted(row["fingerprint"].items()))
+        if slot not in folded:
+            folded[slot] = row
+            order.append(slot)
+        elif grades[row["severity"]] > grades[folded[slot]["severity"]]:
+            folded[slot] = row
+    ordered = [folded[key] for key in order]
+elif transformation not in ("full", "results-hidden", "started"):
+    raise SystemExit("unknown event transformation %s" % transformation)
+
+document_rows = [] if transformation == "results-hidden" else ordered
+
+def inventory(rows):
+    return [
+        {"fingerprint": row["fingerprint"], "severity": row["severity"], "source": "fixture"}
+        for row in rows
+    ]
+
+header = {
+    "schema": "review-result/v1",
+    "outcome": "clean" if not document_rows else "actionable",
+    "finding_inventory": inventory(document_rows),
+}
+body = {
+    "schema": "review-body/v1",
+    "outcome": "clean" if not document_rows else "actionable",
+    "findings": [
+        {"fingerprint": row["fingerprint"], "severity": row["severity"]}
+        for row in document_rows
+    ],
+}
+document = json.dumps(header, separators=(",", ":")) + "\n" + json.dumps(body, separators=(",", ":")) + "\n"
+with open(directory + "/result.md", "w", encoding="utf-8") as stream:
+    stream.write(document)
+with open(directory + "/inventory.json", "w", encoding="utf-8") as stream:
+    json.dump(inventory(ordered), stream)
+PY
+}
+
+append_review_event() {
+  # append_review_event ESTATE EVENT_ID TAG STATE DIGEST INVENTORY REL ADOPTION_REL
+  "$PYTHON" - "$1" "$1/$PROGRESS" "$ARTIFACT_ROOT" "$2" "$3" "$4" "$5" "$6" "$7" <<'PY'
+import hashlib
+import json
+import subprocess
+import sys
+
+repo, book, root, event_id, tag, state, digest, inventory_file, adoption_rel = sys.argv[1:]
+reviewed_head = subprocess.check_output(
+    ["git", "-C", repo, "rev-parse", "HEAD"], text=True
+).strip()
+adoption_digest = hashlib.sha256(open(repo + "/" + adoption_rel, "rb").read()).hexdigest()
+inventory = json.load(open(inventory_file, encoding="utf-8")) if inventory_file != "-" else []
 kind, subject, ordinal = event_id.split(":")
 reference = "%s/reviews/events/%s.md" % (root, tag)
 lines = [
@@ -372,7 +439,7 @@ lines = [
     "    subject: %s" % subject,
     "    ordinal: %s" % ordinal,
     "    state: %s" % state,
-    "    reviewed_head: cafebabecafebabecafebabecafebabecafebabe",
+    "    reviewed_head: %s" % reviewed_head,
     "    result_path: %s" % reference,
     "    result_sha256: %s" % ("null" if digest == "-" else digest),
     "    outcome: %s" % ("null" if state == "started" else "actionable"),
@@ -380,7 +447,7 @@ lines = [
     "    source_review_event: null",
     "    re_review_of: null",
     "    source_adoption_path: %s" % adoption_rel,
-    "    source_adoption_sha256: null",
+    "    source_adoption_sha256: %s" % adoption_digest,
 ]
 text = open(book, encoding="utf-8").read()
 rows = text.splitlines()
@@ -635,22 +702,22 @@ make_tag() {
 }
 
 publish_review_event() {
-  # publish_review_event ESTATE TAG EVENT_ID MODE ADOPTION_REL
-  local repo="$1" event_tag="$2" event_id_arg="$3" storage_mode="$4" adoption_rel="$5" digest
-  digest="$(publish_event_body "$repo" "$event_tag" 'deterministic fixture result body')"
-  if [ "$storage_mode" = foreign ]; then
-    digest="0000000000000000000000000000000000000000000000000000000000000000"
-  fi
-  if [ "$storage_mode" = started ]; then
-    append_review_event "$repo" "$event_id_arg" "$event_tag" started - started "$adoption_rel"
+  # publish_review_event ESTATE TAG EVENT_ID TRANSFORMATION ADOPTION_REL
+  local repo="$1" event_tag="$2" event_id_arg="$3" transformation="$4" adoption_rel="$5"
+  local workspace digest
+  workspace="$(mktemp -d "$FIXTURE/assets.XXXXXX")"
+  render_event_assets "$repo" "$adoption_rel" "$transformation" "$workspace"
+  digest="$(publish_event_body "$repo" "$event_tag" "$(cat "$workspace/result.md")")"
+  if [ "$transformation" = "started" ]; then
+    append_review_event "$repo" "$event_id_arg" "$event_tag" started - - "$adoption_rel"
   else
-    append_review_event "$repo" "$event_id_arg" "$event_tag" complete "$digest" "$storage_mode" "$adoption_rel"
+    append_review_event "$repo" "$event_id_arg" "$event_tag" complete "$digest" "$workspace/inventory.json" "$adoption_rel"
   fi
   printf '%s' "$event_id_arg"
 }
 
 setup_adoption() {
-  # setup_adoption NICKNAME MOTION DATASET EVENT_SUFFIX MODE OPTIONS
+  # setup_adoption NICKNAME MOTION DATASET EVENT_SUFFIX TRANSFORMATION OPTIONS
   local test_name="$1" mobility="$2" dataset_arg="$3" id_suffix="$4" storage_mode="$5" options="$6"
   SETUP_REPO="$(clone_repository "arranged-$test_name" "$mobility")"
   SETUP_HEAD="$(current_head "$SETUP_REPO")"
@@ -785,6 +852,125 @@ case_manifest_digest() {
   corrupt_event_digest "$SETUP_REPO"
   assert_decision "$SETUP_REPO" "$SETUP_INPUT" stuck blocked manifest-digest-unowned
   finish_case
+}
+
+mutate_adoption() {
+  # mutate_adoption REPO ADOPTION_REL OPERATION
+  "$PYTHON" - "$1/$2" "$3" <<'PY'
+import json
+import sys
+
+path, operation = sys.argv[1:]
+document = json.load(open(path, encoding="utf-8"))
+findings = document["findings"]
+if operation == "severity-low":
+    lowered = "P2" if findings[0]["severity"] == "P0" else "P3"
+    findings[0]["severity"] = lowered
+elif operation == "drop-first":
+    findings = findings[1:]
+elif operation == "empty":
+    findings = []
+else:
+    raise SystemExit("unknown adoption mutation %s" % operation)
+document["findings"] = findings
+with open(path, "w", encoding="utf-8") as stream:
+    json.dump(document, stream)
+PY
+}
+
+refresh_decision_input() {
+  # refresh_decision_input TEST_NAME REPO HEAD OPTIONS
+  local test_name="$1" repo="$2" head="$3" options="$4"
+  write_local_block "$FIXTURE/$test_name.locals.json" "$repo" "$SETUP_EVENT" "$SETUP_ADOPTION" "$options"
+  "$PYTHON" - "$FIXTURE/$test_name.locals.json" "$head" <<'PY'
+import json
+import sys
+
+path, head = sys.argv[1:]
+payload = json.load(open(path, encoding="utf-8"))
+payload["local"]["pr_head"] = head
+with open(path, "w", encoding="utf-8") as stream:
+    json.dump(payload, stream)
+PY
+  write_decide_input "$FIXTURE/$test_name.decision.json" "$head" "$FIXTURE/$test_name.locals.json"
+}
+
+case_adoption_severity_edit() {
+  start_case adoption-post-publish-severity-edit
+  setup_adoption amended-moving moving agent-two-findings.txt 018 full ""
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  mutate_adoption "$SETUP_REPO" "$SETUP_ADOPTION" severity-low
+  assert_decision "$SETUP_REPO" "$SETUP_INPUT" stuck blocked manifest-digest-unowned
+  finish_case
+}
+
+case_adoption_drop_edit() {
+  start_case adoption-post-publish-dropped-finding
+  setup_adoption amended-dropped moving agent-two-findings.txt 019 full ""
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  mutate_adoption "$SETUP_REPO" "$SETUP_ADOPTION" drop-first
+  assert_decision "$SETUP_REPO" "$SETUP_INPUT" stuck blocked manifest-digest-unowned
+  finish_case
+}
+
+case_adoption_empty_edit() {
+  start_case adoption-post-publish-emptied-findings
+  setup_adoption amended-empty moving agent-two-findings.txt 026 full ""
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  mutate_adoption "$SETUP_REPO" "$SETUP_ADOPTION" empty
+  refresh_decision_input amended-empty "$SETUP_REPO" "$SETUP_HEAD" zeros
+  assert_decision "$SETUP_REPO" "$SETUP_INPUT" stuck blocked manifest-digest-unowned
+  finish_case
+}
+
+case_adoption_head_rebinding() {
+  start_case adoption-head-rebinding-rejected
+  setup_adoption rebound moving agent-two-findings.txt 024 full ""
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  advance_repository "$SETUP_REPO" head-moved-after-adoption
+  local successor
+  successor="$(current_head "$SETUP_REPO")"
+  seed_wait_rows "$SETUP_REPO" "$successor" "2" "2" "2"
+  refresh_decision_input rebound "$SETUP_REPO" "$successor" ""
+  assert_decision "$SETUP_REPO" "$SETUP_INPUT" stuck stale -
+  finish_case
+}
+
+case_result_bytes_lead() {
+  start_case result-bytes-dominate-ledger-inventory
+  setup_adoption concealed moving agent-two-findings.txt 025 results-hidden ""
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  assert_decision "$SETUP_REPO" "$SETUP_INPUT" stuck blocked manifest-digest-unowned
+  finish_case
+}
+
+case_distinct_rule_identities() {
+  start_case same-line-findings-need-distinct-rule-ids
+  setup_adoption twins moving agent-same-line.txt 022 dedup ""
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  "$PYTHON" - "$SETUP_REPO/$SETUP_ADOPTION" <<'PY'
+import json
+import sys
+
+adoption = json.load(open(sys.argv[1], encoding="utf-8"))
+labels = [item["fingerprint"]["rule_id"] for item in adoption["findings"]]
+if len(set(labels)) != len(labels) or any(not label for label in labels):
+    raise SystemExit("adopted findings do not carry distinct rule ids: %r" % labels)
+PY
+  assert_decision "$SETUP_REPO" "$SETUP_INPUT" stuck local-fallback -
+  finish_case
+}
+
+case_same_line_partial_loss() {
+  # Removing either coincident finding must still fail closed.
+  local index
+  for index in 0 1; do
+    start_case "same-line-dropped-finding-$index-still-blocks"
+    setup_adoption "twins-omit-$index" moving agent-same-line.txt "02$((3 + index))" "omit$index" ""
+    seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+    assert_decision "$SETUP_REPO" "$SETUP_INPUT" stuck blocked manifest-shrink
+    finish_case
+  done
 }
 
 case_manifest_path() {
@@ -1087,6 +1273,13 @@ exercise_everything() {
   case_manifest_downgrade
   case_manifest_started
   case_manifest_digest
+  case_adoption_severity_edit
+  case_adoption_drop_edit
+  case_adoption_empty_edit
+  case_adoption_head_rebinding
+  case_result_bytes_lead
+  case_distinct_rule_identities
+  case_same_line_partial_loss
   case_never_waived
 }
 

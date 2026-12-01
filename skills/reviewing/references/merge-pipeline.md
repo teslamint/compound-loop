@@ -44,7 +44,7 @@ The generic disposition operation may record only reasoned `deferred`; it reject
 
 If the source predates wrappers, require `review-legacy-source-adoption/v1`. Validate its immutable artifact digest, source event, exact legacy result path and SHA-256, reviewed head, outcome, and full severity inventory. Never rewrite the legacy result.
 
-If the source is an `external-review-adoption/v1` artifact, require the inventory to contain every adoption fingerprint with severity greater than or equal to the adoption severity. A dropped or downgraded fingerprint blocks with `manifest-shrink`. Compare fingerprints by exact `path`, `line`, and `rule_id`.
+If the source is an `external-review-adoption/v1` artifact, require the inventory to contain every adoption fingerprint with severity greater than or equal to the adoption severity. This source is an explicit exemption from §2's fingerprint formula: carry each adopted fingerprint, including its `rule_id`, verbatim, so two findings that share a path and line remain distinct rows instead of merging. A dropped or downgraded fingerprint blocks with `manifest-shrink`. Compare fingerprints by exact `path`, `line`, and `rule_id`.
 
 The verdict cannot be `clean` while any actionable fingerprint lacks an allowed disposition. A complete control inventory may return `clean`; omitted, extra, wrong-source, still-present, and deferred P0-P2 mutants must block.
 
