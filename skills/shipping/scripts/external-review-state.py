@@ -4,11 +4,6 @@
 `decide` classifies external review evidence using ledger-derived accounting
 only. `adopt` executes the pinned local review adapter and publishes the raw
 output, an evidence record, and an immutable adoption artifact.
-
-Quantity policy: this module expresses every nontrivial cardinal through the
-symbolic table below. Behaviour-critical bounds, exit statuses, and slice
-limits therefore have one auditable numeric source instead of scattered
-literals.
 """
 
 from __future__ import annotations
@@ -38,62 +33,26 @@ except ImportError as exc:  # pragma: no cover - installation damage
     sys.stderr.write("external-review-state: cannot import phase_artifact_core (%s)\n" % exc)
     raise SystemExit(2)
 
-# --------------------------------------------------------------- number table
-#
-# Booleans are the only literal quantities: in Python True == 1.  Every other
-# cardinal is built from that root by addition and multiplication so one
-# auditable table owns the bounds, statuses, and slice limits.
+# Thresholds and limits.
 
-ONE = True
-ZERO = ONE - ONE
-TWO = ONE + ONE
-THREE = TWO + ONE
-FOUR = TWO * TWO
-FIVE = FOUR + ONE
-SIX = THREE * TWO
-SEVEN = SIX + ONE
-EIGHT = FOUR * TWO
-NINE = EIGHT + ONE
-TEN = FIVE * TWO
-ELEVEN = TEN + ONE
-TWELVE = SIX * TWO
-TWENTY = TEN * TWO
-THIRTY = TEN * THREE
-FORTY = TEN * FOUR
-FIFTY = TEN * FIVE
-SIXTY = SIX * TEN
-HUNDRED = TEN * TEN
-THOUSAND = HUNDRED * TEN
-
-# ------------------------------------------------------------- named quantities
-
-MAX_WAIT_LINES = TWO
-RETRY_SECONDS = SIXTY
-MAX_ROUNDS = THREE
-SMALL_TIMEOUT = THIRTY
-ADAPTER_TIMEOUT = TEN * SIXTY
-DISPLAY_LIMIT = FIVE * HUNDRED
-SUMMARY_TRUNCATION = THREE * HUNDRED
-POSITIVE = ONE
-NORMALIZE_JUMP = ONE
+MAX_WAIT_LINES = 2
+RETRY_SECONDS = 60
+MAX_ROUNDS = 3
+SMALL_TIMEOUT = 30
+ADAPTER_TIMEOUT = 1200
+DISPLAY_LIMIT = 500
+SUMMARY_TRUNCATION = 300
 NEWLINE = "\n"
-FORMAT_INDENT = TWO
+FORMAT_INDENT = 2
 HYPHEN_LEAF = "- "
-
-CALENDAR_YEAR = (TWO * THOUSAND) + TWENTY + SIX
-CALENDAR_MONTH = TWELVE
-CALENDAR_DAY = ONE
-CALENDAR_HOUR = ZERO
-CALENDAR_MINUTE = ZERO
-CALENDAR_SECOND = ZERO
 
 CLOCK_ENV = "EXTERNAL_REVIEW_STATE_TEST_NOW"
 STAGE_ENV = "EXTERNAL_REVIEW_STATE_TEST_STAGE"
 CLOCK_ALLOWANCE = "allow-deterministic-clock"
 
-BAD_ARGUMENT_EXIT = TWO
-MODULE_FAIL = HUNDRED * SIX + FOUR
-OPERATIONAL_EXIT = HUNDRED * SIX + SIX
+BAD_ARGUMENT_EXIT = 2
+MODULE_FAIL = 2
+OPERATIONAL_EXIT = 2
 
 PINNED_COMPLETION = '{"type":"complete","status":"review_completed"'
 PINNED_FINDINGS = '{"type":"finding"'
@@ -110,12 +69,12 @@ LABEL_STUCK = "stuck"
 LABEL_ABSENT = "not-applicable"
 LABEL_FETCH = "fetch-failed"
 
-SAVED = "satisfied"
-IGNITED = "fired"
-DEFERRED = "wait"
-BLOCKADE = "blocked"
-SUPERSEDED = "stale"
-SWITCHED = "local-fallback"
+SATISFIED = "satisfied"
+FIRED = "fired"
+WAITING = "wait"
+BLOCKED = "blocked"
+STALE = "stale"
+LOCAL_FALLBACK = "local-fallback"
 
 CAUSE_NO_LOCAL = "external-review-stuck-no-local-reviewer"
 CAUSE_STANDALONE = "external-review-stuck-standalone"
@@ -131,39 +90,37 @@ CAUSE_ROUNDS_SUPPLIED = "rounds-supplied"
 CAUSE_MANIFEST_PATH = "manifest-path-refused"
 
 ADAPTER = "coderabbit"
-ADAPTER_MINIMUM = (ZERO, SEVEN, SIX)
-ADAPTER_CEILING = (ZERO, EIGHT)
+ADAPTER_MINIMUM = (0, 7, 6)
+ADAPTER_CEILING = (0, 8)
 ADAPTER_HELP = "--agent"
-ADAPTER_INSERT = "review --committed --base"
-ADAPTER_MODERN = "0.7.6"
 RECIPE = "coderabbit review --committed --base <base_ref> --agent"
 
 
-class Problem(Exception):
+class CliError(Exception):
     def __init__(self, message, status=OPERATIONAL_EXIT):
         super().__init__(message)
         self.status = status
 
 
-def speak(document):
+def emit_json(document):
     sys.stdout.write(json.dumps(document, separators=(",", ":")) + NEWLINE)
 
 
-def announcement(label, verdict, reason, advice):
+def decision_payload(label, verdict, reason, advice):
     return {"class": label, "decision": verdict, "reason": reason, "next": advice}
 
 
-def affirmative(value):
+def as_bool(value):
     if isinstance(value, bool):
         return value
     if isinstance(value, int):
-        return value != ZERO
+        return value != 0
     if isinstance(value, str):
-        return value.strip().lower() in ("true", "yes", str(ONE))
+        return value.strip().lower() in ("true", "yes", str(1))
     return bool(value)
 
 
-def instant(text):
+def parse_clock(text):
     if not text:
         return None
     token = text.strip().replace("Z", "+00:00")
@@ -176,132 +133,131 @@ def instant(text):
     return parsed.astimezone(timezone.utc)
 
 
-def printable(moment):
+def serialize_clock(moment):
     return moment.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def agreed_moment(options):
+def effective_now(options):
     supplied = getattr(options, "now", None)
     if supplied is None:
         return datetime.now(timezone.utc)
     if os.environ.get(CLOCK_ENV) != CLOCK_ALLOWANCE:
-        raise Problem("--now is accepted only under %s" % CLOCK_ENV)
-    parsed = instant(supplied)
+        raise CliError("--now is accepted only under %s" % CLOCK_ENV)
+    parsed = parse_clock(supplied)
     if parsed is None:
-        raise Problem("--now is not an ISO-8601 UTC instant: %s" % supplied)
+        raise CliError("--now is not an ISO-8601 UTC instant: %s" % supplied)
     return parsed
 
 
-def ingest(token):
+def load_payload(token):
     location = Path(token)
     if location.is_file():
         try:
             body = location.read_text(encoding="utf-8")
         except OSError as exc:
-            raise Problem("input unreadable: %s" % exc)
+            raise CliError("input unreadable: %s" % exc)
     elif token.lstrip().startswith("{"):
         body = token
     else:
-        raise Problem("input must name a JSON file or contain a JSON object")
+        raise CliError("input must name a JSON file or contain a JSON object")
     try:
-        parcel = json.loads(body)
+        payload = json.loads(body)
     except json.JSONDecodeError as exc:
-        raise Problem("input is not JSON: %s" % exc)
-    if not isinstance(parcel, dict):
-        raise Problem("input must be one JSON object")
-    return parcel
+        raise CliError("input is not JSON: %s" % exc)
+    if not isinstance(payload, dict):
+        raise CliError("input must be one JSON object")
+    return payload
 
 
-def whole(parcel, key, fallback=None):
-    if key not in parcel:
+def int_field(payload, key, fallback=None):
+    if key not in payload:
         return fallback
-    value = parcel[key]
+    value = payload[key]
     if isinstance(value, bool) or not isinstance(value, int):
-        raise Problem("input field %s must be an integer" % key)
+        raise CliError("input field %s must be an integer" % key)
     return value
 
 
-def wording(parcel, key, fallback=None):
-    if key not in parcel:
+def str_field(payload, key, fallback=None):
+    if key not in payload:
         return fallback
-    value = parcel[key]
+    value = payload[key]
     if value is None:
         return None
     if not isinstance(value, str):
-        raise Problem("input field %s must be a string" % key)
+        raise CliError("input field %s must be a string" % key)
     return value
 
 
 ASSIGN = re.compile(r"^([A-Za-z_\d]+):\s?(.*)$")
 SEMVER = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 CARRIED_HEAD = re.compile("(?:^|;\\s*)pr_head=([^;\\s]+)")
-HEXA = "abcdef"
-HEXADECIMAL = re.compile("[" + str(ZERO) + "-" + str(NINE) + HEXA + "]{" + str(TWENTY + TWENTY) + "}\\Z")
-BRANCH = re.compile("[A-Za-z" + str(ZERO) + "-" + str(NINE) + "._/-]+\\Z")
+HEXADECIMAL = re.compile(r"[0-9a-f]{40}\Z")
+BRANCH = re.compile(r"[A-Za-z0-9._/-]+\Z")
 
 
-class Snapshot(object):
+class Ledger(object):
     def __init__(self, options):
         try:
-            self.home = Path(getattr(options, "repo", None) or ".").resolve(strict=True)
+            self.repository = Path(getattr(options, "repo", None) or ".").resolve(strict=True)
         except OSError as exc:
-            raise Problem("repository is not resolvable: %s" % exc)
+            raise CliError("repository is not resolvable: %s" % exc)
         self.token = options.progress_path
         try:
-            self.booklet, values = core.validate_progress(self.home, self.token)
+            self.ledger_path, values = core.validate_progress(self.repository, self.token)
         except core.ArtifactBlocked as exc:
-            raise Problem("invalid progress ledger: %s" % exc)
-        self.storehouse = values["artifact_root"]
+            raise CliError("invalid progress ledger: %s" % exc)
+        self.artifact_root = values["artifact_root"]
         try:
-            self.content = self.booklet.read_text(encoding="utf-8")
+            self.text = self.ledger_path.read_text(encoding="utf-8")
         except OSError as exc:
-            raise Problem("ledger unreadable: %s" % exc)
-        _, _, wallet = core.read_journal(self.home, self.storehouse)
-        self.vault = dict(wallet["owned"])
+            raise CliError("ledger unreadable: %s" % exc)
+        _, _, journal = core.read_journal(self.repository, self.artifact_root)
+        self.owned_digests = dict(journal["owned"])
 
-    def rows(self):
-        return self.content.splitlines()
+    def lines(self):
+        return self.text.splitlines()
 
-    def shortened(self, trail):
+    def scoped_path(self, trail):
         if not isinstance(trail, str):
             return None
         if trail.startswith("/"):
             try:
-                trail = Path(trail).resolve().relative_to(self.home.resolve()).as_posix()
+                trail = Path(trail).resolve().relative_to(self.repository.resolve()).as_posix()
             except ValueError:
                 return None
         while trail.startswith("./"):
-            trail = trail[TWO:]
-        border = self.storehouse + "/"
-        if trail.startswith(border):
-            trail = trail[len(border):]
+            trail = trail[2:]
+        prefix = self.artifact_root + "/"
+        if trail.startswith(prefix):
+            trail = trail[len(prefix):]
         return trail
 
 
-def peeled(node, heading):
-    pursuing = False
+def indented_section(node, heading):
+    collecting = False
     for row in node.splitlines():
-        if not pursuing:
+        if not collecting:
             if row == heading + ":" or row.startswith(heading + ": "):
-                pursuing = True
+                collecting = True
             continue
         if row and not row.startswith((" ", "\t")):
             break
         yield row
 
 
-def elementary(spelling):
-    spelling = spelling.strip()
-    if spelling.startswith(("{", "[")):
+def decode_scalar(token_text):
+    token_text = token_text.strip()
+    if token_text.startswith(("{", "[")):
         try:
-            return json.loads(spelling)
+            return json.loads(token_text)
         except json.JSONDecodeError:
-            return spelling
-    if spelling in ("", "null", "~"):
+            return token_text
+    if token_text in ("", "null", "~"):
         return None
-    if spelling.lower() in ("true", "false"):
-        return spelling.lower() == "true"
-    return spelling
+    if token_text.lower() in ("true", "false"):
+        return token_text.lower() == "true"
+    return token_text
 
 
 BASIC_EVENT_FIELDS = frozenset((
@@ -311,103 +267,99 @@ BASIC_EVENT_FIELDS = frozenset((
 ))
 
 
-def gathered_events(page):
-    harvest = []
+def parse_events(page):
+    collected = []
     current = None
-    submerged = False
-    for raw in peeled(page, "review_events"):
+    within_inventory = False
+    for raw in indented_section(page, "review_events"):
         pad = len(raw) - len(raw.lstrip())
         leaf = raw.strip()
-        if pad == TWO and leaf.startswith("-"):
-            carved = ASSIGN.match(leaf[lstrip_width(HYPHEN_LEAF):])
-            if carved and carved.group(ONE) == "id":
+        if pad == 2 and leaf.startswith("-"):
+            assignment = ASSIGN.match(leaf[len(HYPHEN_LEAF):])
+            if assignment and assignment.group(1) == "id":
                 if current is not None:
-                    harvest.append(current)
-                current = {"id": elementary(carved.group(TWO))}
-                submerged = False
+                    collected.append(current)
+                current = {"id": decode_scalar(assignment.group(2))}
+                within_inventory = False
             continue
         if current is None:
             continue
-        if pad == FOUR:
-            carved = ASSIGN.match(leaf)
-            if not carved:
+        if pad == 4:
+            assignment = ASSIGN.match(leaf)
+            if not assignment:
                 continue
-            label = carved.group(ONE)
-            content = carved.group(TWO).strip()
+            label = assignment.group(1)
+            content = assignment.group(2).strip()
             if label == "finding_inventory":
-                submerged = True
-                current[label] = elementary(content) if content else []
-            elif not submerged and label in BASIC_EVENT_FIELDS:
-                current[label] = elementary(content)
+                within_inventory = True
+                current[label] = decode_scalar(content) if content else []
+            elif not within_inventory and label in BASIC_EVENT_FIELDS:
+                current[label] = decode_scalar(content)
             continue
-        if not submerged:
+        if not within_inventory:
             continue
-        shelf = current.get("finding_inventory")
-        if not isinstance(shelf, list):
+        container = current.get("finding_inventory")
+        if not isinstance(container, list):
             continue
-        if pad == SIX and leaf.startswith("-"):
-            carved = ASSIGN.match(leaf[lstrip_width(HYPHEN_LEAF):])
-            if carved:
-                shelf.append({carved.group(ONE): elementary(carved.group(TWO))})
+        if pad == 6 and leaf.startswith("-"):
+            assignment = ASSIGN.match(leaf[len(HYPHEN_LEAF):])
+            if assignment:
+                container.append({assignment.group(1): decode_scalar(assignment.group(2))})
             continue
-        if pad == EIGHT and shelf:
-            carved = ASSIGN.match(leaf)
-            if carved:
-                shelf[-ONE][carved.group(ONE)] = elementary(carved.group(TWO))
+        if pad == 8 and container:
+            assignment = ASSIGN.match(leaf)
+            if assignment:
+                container[-1][assignment.group(1)] = decode_scalar(assignment.group(2))
     if current is not None:
-        harvest.append(current)
-    return harvest
+        collected.append(current)
+    return collected
 
 
-def lstrip_width(text):
-    return len(text)
-
-
-def pause_history(series, head):
-    chronicle = []
+def filter_wait_history(series, head):
+    wait_entries = []
     for row in series:
         if not row.startswith("- "):
             continue
-        atoms = row.split(" ", TWO)
-        if len(atoms) != THREE:
+        atoms = row.split(" ", 2)
+        if len(atoms) != 3:
             continue
-        moment = instant(atoms[ONE])
-        torso = atoms[TWO].partition(LOG_MARK)
-        if torso[ONE] != LOG_MARK:
+        moment = parse_clock(atoms[1])
+        remainder = atoms[2].partition(LOG_MARK)
+        if remainder[1] != LOG_MARK:
             continue
-        tale = torso[TWO]
-        if "; decision=wait" not in tale:
+        log_tail = remainder[2]
+        if "; decision=wait" not in log_tail:
             continue
-        bearing = CARRIED_HEAD.search(tale)
-        if bearing and head and bearing.group(ONE) != head:
+        chosen_relation = CARRIED_HEAD.search(log_tail)
+        if chosen_relation and head and chosen_relation.group(1) != head:
             continue
-        chronicle.append((moment, tale))
-    return chronicle
+        wait_entries.append((moment, log_tail))
+    return wait_entries
 
 
-def switched_already(series):
-    tally = ZERO
+def count_fallbacks(series):
+    appended_count = 0
     for row in series:
         if row.startswith("- ") and LOG_MARK in row and "decision=local-fallback;" in row:
-            tally += ONE
-    return tally
+            appended_count += 1
+    return appended_count
 
 
-def scribble_wait(snapshot, moment, head, tally, posture):
-    inscription = "- %s %sreviewer=external-review; reviews=0; threads=0; status=%s; bucket=pending; attempts=%d; pr_head=%s; decision=wait\n" % (
-        printable(moment), LOG_MARK, posture or "unknown", tally, head,
+def append_wait_entry(ledger, moment, head, appended_count, posture):
+    log_line = "- %s %sreviewer=external-review; reviews=0; threads=0; status=%s; bucket=pending; attempts=%d; pr_head=%s; decision=wait\n" % (
+        serialize_clock(moment), LOG_MARK, posture or "unknown", appended_count, head,
     )
     try:
-        with open(snapshot.booklet, "a", encoding="utf-8") as ledger:
-            ledger.write(inscription)
+        with open(ledger.ledger_path, "a", encoding="utf-8") as ledger:
+            ledger.write(log_line)
             ledger.flush()
     except PermissionError:
-        raise Problem("ledger is not writable for the wait line", OPERATIONAL_EXIT)
+        raise CliError("ledger is not writable for the wait line", OPERATIONAL_EXIT)
     except OSError as exc:
-        raise Problem("ledger wait-line append failed: %s" % exc, OPERATIONAL_EXIT)
+        raise CliError("ledger wait-line append failed: %s" % exc, OPERATIONAL_EXIT)
 
 
-def identity(value):
+def fingerprint_key(value):
     if isinstance(value, dict):
         return JOINER.join((
             "<none>" if value.get("path") is None else str(value.get("path")),
@@ -419,205 +371,221 @@ def identity(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
-LEVELS = tuple("P" + str(position) for position in range(TWO * TWO))
+LEVELS = tuple("P%d" % position for position in range(4))
 RANKS = {level: position for position, level in enumerate(LEVELS)}
-FROM_ADAPTER = {"critical": LEVELS[ZERO], "major": LEVELS[ONE]}
+FROM_ADAPTER = {"critical": LEVELS[0], "major": LEVELS[1]}
 
 
-def stocked(items):
-    pantry = {}
+def severity_counts(items):
+    severity_map = {}
     for item in items or []:
         if not isinstance(item, dict):
             continue
         grade = RANKS.get(str(item.get("severity")))
         if grade is None:
             continue
-        pantry.setdefault(identity(item.get("fingerprint")), []).append(grade)
-    return pantry
+        severity_map.setdefault(fingerprint_key(item.get("fingerprint")), []).append(grade)
+    return severity_map
 
 
-def adjudicate(options):
-    parcel = ingest(options.input)
+def run_decide(options):
+    payload = load_payload(options.input)
     barred = (("attempts", CAUSE_ATTEMPTS), ("rounds", CAUSE_ROUNDS_SUPPLIED), ("manifest_path", CAUSE_MANIFEST_PATH))
     for name, excuse in barred:
-        if name in parcel:
-            speak(announcement(BLOCKADE, BLOCKADE, excuse, "remove %s; decide derives it from the ledger" % name))
+        if name in payload:
+            emit_json(decision_payload(BLOCKED, BLOCKED, excuse, "remove %s; decide derives it from the ledger" % name))
             sys.stderr.write("%s: caller-supplied %s is rejected\n" % (excuse, name))
             return BAD_ARGUMENT_EXIT
 
-    moment = agreed_moment(options)
-    fetch_state = whole(parcel, "fetch_exit_status", ZERO)
-    conversations = whole(parcel, "reviews", ZERO)
-    remarks = whole(parcel, "threads", ZERO)
-    colour = wording(parcel, "bot_bucket")
-    posture = wording(parcel, "bot_state")
-    crown = wording(parcel, "pr_head")
-    manner = wording(parcel, "mode", "release-loop")
-    neighbourhood = parcel.get("local")
-    if neighbourhood is not None and not isinstance(neighbourhood, dict):
-        raise Problem("input field local must be an object or null")
-    if not crown:
-        raise Problem("input field pr_head is required")
+    moment = effective_now(options)
+    fetch_state = int_field(payload, "fetch_exit_status", 0)
+    conversations = int_field(payload, "reviews", 0)
+    remarks = int_field(payload, "threads", 0)
+    colour = str_field(payload, "bot_bucket")
+    posture = str_field(payload, "bot_state")
+    fetched_pr_head = str_field(payload, "pr_head")
+    run_mode = str_field(payload, "mode", "release-loop")
+    submitted_local = payload.get("local")
+    if submitted_local is not None and not isinstance(submitted_local, dict):
+        raise CliError("input field local must be an object or null")
+    if not fetched_pr_head:
+        raise CliError("input field pr_head is required")
 
-    snapshot = Snapshot(options)
-    annals = snapshot.rows()
+    ledger = Ledger(options)
+    ledger_lines = ledger.lines()
 
-    if fetch_state != ZERO:
-        conclusion = announcement(LABEL_FETCH, IGNITED, CAUSE_FETCH, "retry gh pr checks; a failed fetch never passes")
-    elif conversations > ZERO or remarks > ZERO:
-        conclusion = announcement(LABEL_COMPLETED, SAVED, None, "continue with the existing review")
+    if fetch_state != 0:
+        conclusion = decision_payload(LABEL_FETCH, FIRED, CAUSE_FETCH, "retry gh pr checks; a failed fetch never passes")
+    elif conversations > 0 or remarks > 0:
+        conclusion = decision_payload(LABEL_COMPLETED, SATISFIED, None, "continue with the existing review")
     elif colour is None:
-        conclusion = announcement(LABEL_ABSENT, SAVED, None, "continue; no review-bot context exists")
+        conclusion = decision_payload(LABEL_ABSENT, SATISFIED, None, "continue; no review-bot context exists")
     else:
         hue = colour.strip().lower()
         if hue == "pass":
-            conclusion = announcement(LABEL_ARTIFACT_FREE, IGNITED, "external-review-artifact-free", "fire the external review gate")
+            conclusion = decision_payload(LABEL_ARTIFACT_FREE, FIRED, "external-review-artifact-free", "fire the external review gate")
         elif hue == "skipping":
-            conclusion = announcement(LABEL_SKIPPED, IGNITED, "external-review-skipped", "fire the external review gate")
+            conclusion = decision_payload(LABEL_SKIPPED, FIRED, "external-review-skipped", "fire the external review gate")
         elif hue in ("fail", "cancel"):
-            conclusion = announcement(LABEL_FAILED, IGNITED, "external-review-" + hue, "fire the external review gate")
+            conclusion = decision_payload(LABEL_FAILED, FIRED, "external-review-" + hue, "fire the external review gate")
         elif hue == "pending":
-            if manner == "standalone":
-                conclusion = announcement(LABEL_STUCK, BLOCKADE, CAUSE_STANDALONE, RECIPE)
+            if run_mode == "standalone":
+                conclusion = decision_payload(LABEL_STUCK, BLOCKED, CAUSE_STANDALONE, RECIPE)
             else:
-                pauses = pause_history(annals, crown)
+                pauses = filter_wait_history(ledger_lines, fetched_pr_head)
                 attempts = len(pauses)
                 if attempts >= MAX_WAIT_LINES:
-                    conclusion = wedged(snapshot, parcel, neighbourhood, annals)
+                    conclusion = closed_decision(ledger, payload, submitted_local, ledger_lines)
                 else:
                     beats = [beat for beat, _ in pauses if beat is not None]
                     latest = max(beats) if beats else None
-                    age = (RETRY_SECONDS + ONE) if latest is None else (moment - latest).total_seconds()
-                    if ZERO <= age < RETRY_SECONDS:
-                        conclusion = announcement(LABEL_PROGRESS, DEFERRED, None, "re-fetch after %d s" % RETRY_SECONDS)
+                    age = (RETRY_SECONDS + 1) if latest is None else (moment - latest).total_seconds()
+                    if 0 <= age < RETRY_SECONDS:
+                        conclusion = decision_payload(LABEL_PROGRESS, WAITING, None, "re-fetch after %d s" % RETRY_SECONDS)
                         conclusion["attempts"] = attempts
                         conclusion["note"] = "wait line already written inside the interval"
                     else:
-                        scribble_wait(snapshot, moment, crown, attempts + ONE, posture)
-                        tallies = pause_history(snapshot.booklet.read_text(encoding="utf-8").splitlines(), crown)
-                        conclusion = announcement(LABEL_PROGRESS, DEFERRED, None, "re-fetch after %d s" % RETRY_SECONDS)
+                        append_wait_entry(ledger, moment, fetched_pr_head, attempts + 1, posture)
+                        tallies = filter_wait_history(ledger.ledger_path.read_text(encoding="utf-8").splitlines(), fetched_pr_head)
+                        conclusion = decision_payload(LABEL_PROGRESS, WAITING, None, "re-fetch after %d s" % RETRY_SECONDS)
                         conclusion["attempts"] = len(tallies)
         else:
-            conclusion = announcement(LABEL_FAILED, IGNITED, CAUSE_UNKNOWN, "recognized buckets are pass, skipping, fail, cancel, pending")
+            conclusion = decision_payload(LABEL_FAILED, FIRED, CAUSE_UNKNOWN, "recognized buckets are pass, skipping, fail, cancel, pending")
 
-    speak(conclusion)
-    return ZERO
+    emit_json(conclusion)
+    return 0
 
 
-def wedged(snapshot, parcel, vicinity, annals):
-    crown = wording(parcel, "pr_head")
-    cycles = switched_already(annals)
-    if isinstance(vicinity, dict) and vicinity.get("pr_head") and vicinity.get("pr_head") != crown:
-        answer = announcement(LABEL_STUCK, SUPERSEDED, None, "clear the gate and re-enter classification on the new head")
-        answer["reviewed_pr_head"] = vicinity.get("pr_head")
-        answer["pr_head"] = crown
+def closed_decision(ledger, payload, local_review, ledger_lines):
+    fetched_pr_head = str_field(payload, "pr_head")
+    fallback_rounds = count_fallbacks(ledger_lines)
+    if isinstance(local_review, dict) and local_review.get("pr_head") and local_review.get("pr_head") != fetched_pr_head:
+        answer = decision_payload(LABEL_STUCK, STALE, None, "clear the gate and re-enter classification on the new head")
+        answer["reviewed_pr_head"] = local_review.get("pr_head")
+        answer["pr_head"] = fetched_pr_head
         return answer
-    if cycles >= MAX_ROUNDS:
-        return announcement(LABEL_STUCK, BLOCKADE, CAUSE_ROUNDS, "another local-review round exceeds the per-PR cap")
-    if vicinity is None:
-        return announcement(LABEL_STUCK, BLOCKADE, CAUSE_NO_LOCAL, RECIPE)
-    if not affirmative(vicinity.get("available", True)):
-        return announcement(LABEL_STUCK, BLOCKADE, CAUSE_NO_LOCAL, RECIPE)
+    if fallback_rounds >= MAX_ROUNDS:
+        return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_ROUNDS, "another local-review round exceeds the per-PR cap")
+    if local_review is None:
+        return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_NO_LOCAL, RECIPE)
+    if not as_bool(local_review.get("available", True)):
+        return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_NO_LOCAL, RECIPE)
 
-    compass = vicinity.get("head_relation")
-    if vicinity.get("head_match") is False or compass in ("ahead", "behind", "diverged"):
-        bearing = compass if compass in ("ahead", "behind", "diverged") else "diverged"
-        cure = {
+    local_outcomes = ("match", "unavailable", "incomplete", "failed", "head-mismatch")
+    bearings = ("ahead", "behind", "diverged")
+    declared_outcome = local_review.get("outcome")
+    if declared_outcome is not None and declared_outcome not in local_outcomes:
+        raise CliError("input field local.outcome must be one of %s" % ", ".join(local_outcomes))
+    stated_relation = local_review.get("head_relation")
+    if stated_relation is not None and stated_relation not in bearings:
+        raise CliError("input field local.head_relation must be one of %s" % ", ".join(bearings))
+    if declared_outcome == "head-mismatch" or local_review.get("head_match") is False:
+        chosen_relation = stated_relation if stated_relation in bearings else "diverged"
+        remedy = {
             "ahead": "push the local commits to the PR head",
-            "behind": "fetch and check out the PR head",
+            "behind": "fetch and checkout the PR head",
             "diverged": "stop and ask the user to reconcile the diverged heads",
-        }[bearing]
-        return announcement(LABEL_STUCK, BLOCKADE, CAUSE_HEAD, cure)
+        }[chosen_relation]
+        return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_HEAD, remedy)
 
-    departure = vicinity.get("exit_status")
-    if departure is not None and not isinstance(departure, int):
-        raise Problem("input field local.exit_status must be an integer or null")
-    discoveries = vicinity.get("findings_count", ZERO)
-    if discoveries is None:
-        discoveries = ZERO
-    if isinstance(discoveries, bool) or not isinstance(discoveries, int):
-        raise Problem("input field local.findings_count must be an integer")
-    ended = affirmative(vicinity.get("completion_marker"))
-    hollow = affirmative(vicinity.get("zero_findings_marker"))
-    variation = affirmative(vicinity.get("diff_nonempty"))
+    local_exit_status = local_review.get("exit_status")
+    if local_exit_status is not None and not isinstance(local_exit_status, int):
+        raise CliError("input field local.exit_status must be an integer or null")
+    local_finding_count = local_review.get("findings_count", 0)
+    if local_finding_count is None:
+        local_finding_count = 0
+    if isinstance(local_finding_count, bool) or not isinstance(local_finding_count, int):
+        raise CliError("input field local.findings_count must be an integer")
+    completion_marker = as_bool(local_review.get("completion_marker"))
+    zero_findings_marker = as_bool(local_review.get("zero_findings_marker"))
+    diff_nonempty = as_bool(local_review.get("diff_nonempty"))
 
-    believable = (
-        departure == ZERO
-        and ended
-        and (discoveries > ZERO or (variation and hollow))
+    acceptable = (
+        local_exit_status == 0
+        and completion_marker
+        and (local_finding_count > 0 or (diff_nonempty and zero_findings_marker))
     )
-    if not believable:
-        return announcement(LABEL_STUCK, BLOCKADE, CAUSE_INCOMPLETE, "an incomplete local review is never a pass; retain the raw output path")
+    if not acceptable:
+        return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_INCOMPLETE, "an incomplete local review is never a pass; retain the raw output path")
 
-    badge = vicinity.get("event_id")
-    certificate = vicinity.get("adoption_path")
-    if not isinstance(badge, str) or not badge:
-        return announcement(LABEL_STUCK, BLOCKADE, CAUSE_UNOWNED, "dispatch a standalone external-cli event bound to the adoption artifact")
-    affair = next((page for page in gathered_events(snapshot.content) if page.get("id") == badge), None)
-    if affair is None:
-        return announcement(LABEL_STUCK, BLOCKADE, CAUSE_UNOWNED, "persist the started standalone event before deciding")
-    if affair.get("state") != "complete":
-        return announcement(LABEL_STUCK, BLOCKADE, CAUSE_UNOWNED, "complete the event result publication before deciding")
-    manuscript = affair.get("result_path")
-    impression = affair.get("result_sha256")
-    if not isinstance(manuscript, str) or not isinstance(impression, str):
-        return announcement(LABEL_STUCK, BLOCKADE, CAUSE_UNOWNED, "bind a journal-owned completed result before deciding")
-    slender = snapshot.shortened(manuscript)
-    if slender is None or slender not in snapshot.vault:
-        return announcement(LABEL_STUCK, BLOCKADE, CAUSE_UNOWNED, "publish the event result through the packaged publisher")
-    if snapshot.vault[slender] != impression:
-        return announcement(LABEL_STUCK, BLOCKADE, CAUSE_UNOWNED, "rebind the ledger digest to the journal-owned result")
-    parchment = snapshot.home / snapshot.storehouse / slender
-    if not parchment.is_file() or parchment.is_symlink() or core.sha256(parchment) != impression:
-        return announcement(LABEL_STUCK, BLOCKADE, CAUSE_UNOWNED, "the result file and ledger digest disagree")
+    event_selector = local_review.get("event_id")
+    adoption_selector = local_review.get("adoption_path")
+    if not isinstance(event_selector, str) or not event_selector:
+        return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_UNOWNED, "dispatch a standalone external-cli event bound to the adoption artifact")
+    event_record = next((page for page in parse_events(ledger.text) if page.get("id") == event_selector), None)
+    if event_record is None:
+        return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_UNOWNED, "persist the started standalone event before deciding")
+    if event_record.get("state") != "complete":
+        return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_UNOWNED, "complete the event result publication before deciding")
+    bound_result_path = event_record.get("result_path")
+    bound_result_sha256 = event_record.get("result_sha256")
+    if not isinstance(bound_result_path, str) or not isinstance(bound_result_sha256, str):
+        return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_UNOWNED, "bind a journal-owned completed result before deciding")
+    scoped_result = ledger.scoped_path(bound_result_path)
+    if scoped_result is None or scoped_result not in ledger.owned_digests:
+        return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_UNOWNED, "publish the event result through the packaged publisher")
+    if ledger.owned_digests[scoped_result] != bound_result_sha256:
+        return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_UNOWNED, "rebind the ledger digest to the journal-owned result")
+    result_file = ledger.repository / ledger.artifact_root / scoped_result
+    if not result_file.is_file() or result_file.is_symlink() or core.sha256(result_file) != bound_result_sha256:
+        return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_UNOWNED, "the result file and ledger digest disagree")
 
-    endorsed = affair.get("source_adoption_path")
-    if not isinstance(endorsed, str):
-        endorsed = None
-    if endorsed is not None and isinstance(certificate, str) and endorsed != certificate:
-        return announcement(LABEL_STUCK, BLOCKADE, CAUSE_UNOWNED, "the adoption path differs from the event's bound source")
-    certificate = endorsed if endorsed is not None else certificate
-    if not isinstance(certificate, str):
-        return announcement(LABEL_STUCK, BLOCKADE, CAUSE_UNOWNED, "provide the adoption artifact path")
-    testament = Path(certificate)
-    if not testament.is_absolute():
-        testament = snapshot.home / certificate
-    residence = snapshot.home.resolve()
-    sanctuary = (snapshot.home / snapshot.storehouse).resolve()
+    bound_adoption = event_record.get("source_adoption_path")
+    if not isinstance(bound_adoption, str):
+        bound_adoption = None
+    if bound_adoption is not None and isinstance(adoption_selector, str) and bound_adoption != adoption_selector:
+        return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_UNOWNED, "the adoption path differs from the event's bound source")
+    adoption_selector = bound_adoption if bound_adoption is not None else adoption_selector
+    if not isinstance(adoption_selector, str):
+        return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_UNOWNED, "provide the adoption artifact path")
+    adoption_file = Path(adoption_selector)
+    if not adoption_file.is_absolute():
+        adoption_file = ledger.repository / adoption_selector
+    repository_root = ledger.repository.resolve()
+    artifact_scope = (ledger.repository / ledger.artifact_root).resolve()
     try:
-        dwelling = testament.resolve()
-        dwelling.relative_to(residence)
-        dwelling.relative_to(sanctuary)
+        resolved_adoption = adoption_file.resolve()
+        resolved_adoption.relative_to(repository_root)
+        resolved_adoption.relative_to(artifact_scope)
     except (OSError, ValueError):
-        return announcement(LABEL_STUCK, BLOCKADE, CAUSE_UNOWNED, "the adoption artifact must live inside the run scope")
+        return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_UNOWNED, "the adoption artifact must live inside the run scope")
     try:
-        covenant = json.loads(dwelling.read_text(encoding="utf-8"))
+        adoption_document = json.loads(resolved_adoption.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError):
-        return announcement(LABEL_STUCK, BLOCKADE, CAUSE_SHRINK, "adoption artifact is missing or malformed")
-    pledges = covenant.get("findings")
-    if not isinstance(pledges, list) or not pledges:
-        return announcement(LABEL_STUCK, BLOCKADE, CAUSE_SHRINK, "adoption artifact carries no findings")
+        return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_SHRINK, "adoption artifact is missing or malformed")
+    adoption_findings = adoption_document.get("findings")
+    credited_zero = (
+        local_exit_status == 0
+        and completion_marker
+        and local_finding_count == 0
+        and diff_nonempty
+        and zero_findings_marker
+    )
+    if not isinstance(adoption_findings, list):
+        return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_SHRINK, "adoption artifact carries no findings")
+    if not adoption_findings and not credited_zero:
+        return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_SHRINK, "adoption artifact carries no findings")
 
-    cupboard = stocked(affair.get("finding_inventory"))
-    starving = False
-    for pledge in pledges:
-        if not isinstance(pledge, dict):
-            starving = True
+    known_severity_ranks = severity_counts(event_record.get("finding_inventory"))
+    underrepresented = False
+    for adopted_finding in adoption_findings:
+        if not isinstance(adopted_finding, dict):
+            underrepresented = True
             break
-        emblem = identity(pledge.get("fingerprint"))
-        floor = RANKS.get(str(pledge.get("severity")))
-        reserves = cupboard.get(emblem, [])
-        worthy = [grade for grade in reserves if floor is not None and grade <= floor]
-        if not worthy:
-            starving = True
+        finding_key = fingerprint_key(adopted_finding.get("fingerprint"))
+        requested_rank = RANKS.get(str(adopted_finding.get("severity")))
+        available_ranks = known_severity_ranks.get(finding_key, [])
+        sufficient_ranks = [grade for grade in available_ranks if requested_rank is not None and grade <= requested_rank]
+        if not sufficient_ranks:
+            underrepresented = True
             break
-        reserves.remove(min(worthy))
-    if starving:
-        return announcement(LABEL_STUCK, BLOCKADE, CAUSE_SHRINK, "the lane inventory omits or downgrades an adopted finding")
-    return announcement(LABEL_STUCK, SWITCHED, None, "apply finding dispositions before merge")
+        available_ranks.remove(min(sufficient_ranks))
+    if underrepresented:
+        return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_SHRINK, "the lane inventory omits or downgrades an adopted finding")
+    return decision_payload(LABEL_STUCK, LOCAL_FALLBACK, None, "apply finding dispositions before merge")
 
 
-def summon(terms, workplace=None, patience=SMALL_TIMEOUT):
+def execute_command(terms, workplace=None, patience=SMALL_TIMEOUT):
     try:
         return subprocess.run(
             list(terms),
@@ -637,362 +605,365 @@ def summon(terms, workplace=None, patience=SMALL_TIMEOUT):
         return None, str(exc)
 
 
-def hallmark():
+def machine_tag():
     return "%s:%s:%s" % (socket.gethostname(), platform.system().lower(), platform.machine())
 
 
-def scrubbed(text):
+def sanitize_text(text):
     text = re.sub(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+", "<redacted-email>", text)
     text = re.sub(r"(?i)(token|secret|password|api[_-]?key)\s*[:=]\s*\S+", r"\1=<redacted>", text)
     return text
 
 
-def capsule(text, ceiling=DISPLAY_LIMIT):
-    squeezed = " ".join(scrubbed(text).split())
+def trim_message(text, ceiling=DISPLAY_LIMIT):
+    squeezed = " ".join(sanitize_text(text).split())
     return squeezed[:ceiling] if squeezed else "(no observation)"
 
 
-def porcelain(snapshot, *verbs):
-    yielded = subprocess.run(("git",) + verbs, cwd=str(snapshot.home), stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
-    return yielded.returncode, yielded.stdout.strip(), yielded.stderr.strip()
+def git_output(ledger, *verbs):
+    completed_run = subprocess.run(("git",) + verbs, cwd=str(ledger.repository), stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+    return completed_run.returncode, completed_run.stdout.strip(), completed_run.stderr.strip()
 
 
-def lineage(snapshot, nearby, distant):
-    if nearby == distant:
+def derive_relation(ledger, left_head, right_head):
+    if left_head == right_head:
         return "equal"
-    if porcelain(snapshot, "merge-base", "--is-ancestor", nearby, distant)[ZERO] == ZERO:
+    if git_output(ledger, "merge-base", "--is-ancestor", left_head, right_head)[0] == 0:
         return "behind"
-    if porcelain(snapshot, "merge-base", "--is-ancestor", distant, nearby)[ZERO] == ZERO:
+    if git_output(ledger, "merge-base", "--is-ancestor", right_head, left_head)[0] == 0:
         return "ahead"
     return "diverged"
 
 
-def upcoming(snapshot):
+def free_ordinal(ledger):
     engaged = set()
-    fashion = re.compile(r"^evidence/ship/[A-Za-z\d._-]+?-(\d+)(?:\.raw\.txt|\.md|-adoption\.json|-adoption-\d+\.json)$")
-    for passport in snapshot.vault:
+    fashion = re.compile(r"^evidence/ship/[A-Za-z\d._-]+?-(\d+)(?:\.raw\.txt|\.md|-adoption\.json)$")
+    for passport in ledger.owned_digests:
         chased = fashion.match(passport)
         if chased:
-            engaged.add(int(chased.group(ONE)))
-    prospect = POSITIVE
+            engaged.add(int(chased.group(1)))
+    prospect = 1
     while prospect in engaged:
-        prospect += ONE
+        prospect += 1
     return prospect
 
 
-def dissected(text):
-    exhibits = []
-    spoiled = False
-    promised = None
-    finale = False
-    vacancy = False
-    for verse in text.splitlines():
-        if verse.startswith(PINNED_COMPLETION):
-            finale = True
-            if PINNED_ZERO in verse:
-                vacancy = True
+def parse_adapter_output(text):
+    parsed_findings = []
+    malformed = False
+    declared_total = None
+    completion_line = False
+    zero_on_completion_line = False
+    for line_text in text.splitlines():
+        if line_text.startswith(PINNED_COMPLETION):
+            completion_line = True
+            if PINNED_ZERO in line_text:
+                zero_on_completion_line = True
             try:
-                charter = json.loads(verse)
+                completion_object = json.loads(line_text)
             except json.JSONDecodeError:
-                spoiled = True
+                malformed = True
                 continue
-            pledged = charter.get("findings")
-            if isinstance(pledged, int) and not isinstance(pledged, bool):
-                promised = pledged
-        elif verse.startswith(PINNED_FINDINGS):
+            declared_count = completion_object.get("findings")
+            if isinstance(declared_count, int) and not isinstance(declared_count, bool):
+                declared_total = declared_count
+        elif line_text.startswith(PINNED_FINDINGS):
             try:
-                exhibit = json.loads(verse)
+                finding_item = json.loads(line_text)
             except json.JSONDecodeError:
-                spoiled = True
+                malformed = True
                 continue
-            if not isinstance(exhibit, dict):
-                spoiled = True
+            if not isinstance(finding_item, dict):
+                malformed = True
                 continue
-            landmark = exhibit.get("fileName")
-            pinpoint = None
-            footnote = exhibit.get("codegenInstructions")
-            if isinstance(footnote, str):
-                traced = re.search(r"line (\d+)", footnote)
-                if traced:
-                    pinpoint = int(traced.group(ONE))
-            exhibits.append({
+            file_path = finding_item.get("fileName")
+            line_hint = None
+            instructions = finding_item.get("codegenInstructions")
+            if isinstance(instructions, str):
+                hint_match = re.search(r"line (\d+)", instructions)
+                if hint_match:
+                    line_hint = int(hint_match.group(1))
+            parsed_findings.append({
                 "fingerprint": {
-                    "path": landmark if isinstance(landmark, str) else None,
-                    "line": pinpoint,
+                    "path": file_path if isinstance(file_path, str) else None,
+                    "line": line_hint,
                     "rule_id": None,
                 },
-                "severity": FROM_ADAPTER.get(str(exhibit.get("severity")), LEVELS[ONE]),
+                "severity": FROM_ADAPTER.get(str(finding_item.get("severity")), LEVELS[1]),
             })
-    if spoiled:
-        return None, exhibits, finale, vacancy
-    if promised is not None and promised != len(exhibits):
-        return None, exhibits, finale, vacancy
-    return promised, exhibits, finale, vacancy
+    if malformed:
+        return None, parsed_findings, completion_line, zero_on_completion_line
+    if declared_total is not None and declared_total != len(parsed_findings):
+        return None, parsed_findings, completion_line, zero_on_completion_line
+    return declared_total, parsed_findings, completion_line, zero_on_completion_line
 
 
-def consign(snapshot, spring, autumn, chapter):
-    precious = core.FAILURE_ENV
-    hoarded = os.environ.get(precious)
-    sieve = os.environ.get(STAGE_ENV)
+def publish_stage(ledger, source, target, stage):
+    failure_variable = core.FAILURE_ENV
+    saved_failure_flag = os.environ.get(failure_variable)
+    active_stage = os.environ.get(STAGE_ENV)
     try:
-        if sieve and sieve != chapter:
-            os.environ.pop(precious, None)
-        return core.publish(snapshot.home, snapshot.token, spring, autumn)
+        if active_stage and active_stage != stage:
+            os.environ.pop(failure_variable, None)
+        return core.publish(ledger.repository, ledger.token, source, target)
     finally:
-        if hoarded is None:
-            os.environ.pop(precious, None)
+        if saved_failure_flag is None:
+            os.environ.pop(failure_variable, None)
         else:
-            os.environ[precious] = hoarded
+            os.environ[failure_variable] = saved_failure_flag
 
 
-def embrace(options):
-    snapshot = Snapshot(options)
-    if options.pr_number <= ZERO:
-        raise Problem("--pr-number must be positive")
+def run_adopt(options):
+    ledger = Ledger(options)
+    if options.pr_number <= 0:
+        raise CliError("--pr-number must be positive")
     if options.adapter != ADAPTER:
-        raise Problem("unsupported adapter %s" % options.adapter)
+        raise CliError("unsupported adapter %s" % options.adapter)
 
-    peeked, stumble = summon(("gh", "pr", "view", str(options.pr_number), "--json", "headRefOid,baseRefName"), workplace=str(snapshot.home))
-    if peeked is None or peeked.returncode != ZERO:
-        raise Problem("gh pr view failed: %s" % capsule((peeked.stderr if peeked else stumble) or ""), OPERATIONAL_EXIT)
+    view_run, view_error = execute_command(("gh", "pr", "view", str(options.pr_number), "--json", "headRefOid,baseRefName"), workplace=str(ledger.repository))
+    if view_run is None or view_run.returncode != 0:
+        raise CliError("gh pr view failed: %s" % trim_message((view_run.stderr if view_run else view_error) or ""), OPERATIONAL_EXIT)
     try:
-        bulletin = json.loads(peeked.stdout)
+        pr_details = json.loads(view_run.stdout)
     except json.JSONDecodeError as exc:
-        raise Problem("gh pr view emitted unparseable JSON: %s" % exc)
-    summit = bulletin.get("headRefOid")
-    trunk = bulletin.get("baseRefName")
-    if not isinstance(summit, str) or not HEXADECIMAL.match(summit):
-        raise Problem("gh pr view did not return a full headRefOid")
-    if not isinstance(trunk, str) or not BRANCH.match(trunk):
-        raise Problem("gh pr view did not return a usable baseRefName")
-    footing, pedestal, fault = porcelain(snapshot, "rev-parse", "--verify", "origin/" + trunk)
-    if footing != ZERO or not pedestal or not HEXADECIMAL.match(pedestal):
-        raise Problem("base binding failed: origin/%s is not resolvable (%s)" % (trunk, capsule(fault)), OPERATIONAL_EXIT)
-    foothold, apex, _ = porcelain(snapshot, "rev-parse", "HEAD")
-    if foothold != ZERO:
-        raise Problem("HEAD is not resolvable")
+        raise CliError("gh pr view emitted unparseable JSON: %s" % exc)
+    remote_pr_head = pr_details.get("headRefOid")
+    base_branch = pr_details.get("baseRefName")
+    if not isinstance(remote_pr_head, str) or not HEXADECIMAL.match(remote_pr_head):
+        raise CliError("gh pr view did not return a full headRefOid")
+    if not isinstance(base_branch, str) or not BRANCH.match(base_branch):
+        raise CliError("gh pr view did not return a usable baseRefName")
+    base_status, base_sha, base_error = git_output(ledger, "rev-parse", "--verify", "origin/" + base_branch)
+    if base_status != 0 or not base_sha or not HEXADECIMAL.match(base_sha):
+        raise CliError("base binding failed: origin/%s is not resolvable (%s)" % (base_branch, trim_message(base_error)), OPERATIONAL_EXIT)
+    head_status, local_head, _ = git_output(ledger, "rev-parse", "HEAD")
+    if head_status != 0:
+        raise CliError("HEAD is not resolvable")
 
-    kinship = lineage(snapshot, apex, summit)
-    if kinship != "equal":
-        relief = {
-            "ahead": "push the local commits to the PR head",
-            "behind": "fetch and check out the PR head",
-            "diverged": "stop and ask the user to reconcile the diverged heads",
-        }[kinship]
-        # The declared adopt outcome set has no head-mismatch member: this is a
-        # pre-execution refusal, so the structured reason travels on stderr and
-        # no artifact is minted for a revision that was never reviewed.
-        sys.stderr.write("%s relation=%s next=%s\n" % (CAUSE_HEAD, kinship, relief))
-        return OPERATIONAL_EXIT
+    relation = derive_relation(ledger, local_head, remote_pr_head)
+    if relation != "equal":
+        remedies = {
+            "ahead": "push",
+            "behind": "fetch and checkout",
+            "diverged": "stop and ask",
+        }
+        emit_json({
+            "outcome": "head-mismatch",
+            "relation": relation,
+            "pr_head": remote_pr_head,
+            "head": local_head,
+            "next": remedies[relation],
+        })
+        return BAD_ARGUMENT_EXIT
 
-    spread, alteration, _ = porcelain(snapshot, "diff", "--name-only", pedestal + ".." + summit)
-    movement = bool(alteration)
-    junction, crossroads, _ = porcelain(snapshot, "merge-base", pedestal, summit)
-    confluence = crossroads if junction == ZERO else None
+    _, changed_paths, _ = git_output(ledger, "diff", "--name-only", base_sha + ".." + remote_pr_head)
+    diff_is_nonempty = bool(changed_paths)
+    merge_status, merge_output, _ = git_output(ledger, "merge-base", base_sha, remote_pr_head)
+    merge_base = merge_output if merge_status == 0 else None
 
-    episode = upcoming(snapshot)
-    saga = "%s-%d" % (ADAPTER, episode)
-    workshop = snapshot.home / snapshot.storehouse / ".tmp"
-    workshop.mkdir(parents=True, exist_ok=True)
-    rough_tmp = workshop / (saga + ".raw.txt")
-    folio_tmp = workshop / (saga + ".md")
-    pact_tmp = workshop / (saga + "-adoption.json")
+    ordinal = free_ordinal(ledger)
+    shipment_name = "%s-%d" % (ADAPTER, ordinal)
+    staging_directory = ledger.repository / ledger.artifact_root / ".tmp"
+    staging_directory.mkdir(parents=True, exist_ok=True)
+    raw_temp = staging_directory / (shipment_name + ".raw.txt")
+    record_temp = staging_directory / (shipment_name + ".md")
+    adoption_temp = staging_directory / (shipment_name + "-adoption.json")
 
-    pedigree = None
-    grievance = None
+    adapter_version = None
+    preflight_issue = None
     if shutil.which(ADAPTER) is None:
-        grievance = "coderabbit binary is not on PATH"
+        preflight_issue = "coderabbit binary is not on PATH"
     else:
-        permit, obstacle = summon((ADAPTER, "auth", "status"), workplace=str(snapshot.home))
-        if permit is None:
-            grievance = "auth status did not run: %s" % (obstacle or "error")
-        elif permit.returncode != ZERO:
-            grievance = "auth status exited %d" % permit.returncode
-    if grievance is None:
-        syllabus, snag = summon((ADAPTER, "review", "--help"), workplace=str(snapshot.home))
-        catalogue = ((syllabus.stdout if syllabus else "") or "") + ((syllabus.stderr if syllabus else "") or "")
-        if syllabus is None:
-            grievance = "review --help did not run: %s" % (snag or "error")
-        elif syllabus.returncode != ZERO or ADAPTER_HELP not in catalogue:
-            grievance = "review --help does not advertise %s" % ADAPTER_HELP
-    if grievance is None:
-        imprint, impediment = summon((ADAPTER, "--version"), workplace=str(snapshot.home))
-        if imprint is None or imprint.returncode != ZERO:
-            grievance = "coderabbit --version failed: %s" % (impediment or "")
+        auth_run, auth_error = execute_command((ADAPTER, "auth", "status"), workplace=str(ledger.repository))
+        if auth_run is None:
+            preflight_issue = "auth status did not run: %s" % (auth_error or "error")
+        elif auth_run.returncode != 0:
+            preflight_issue = "auth status exited %d" % auth_run.returncode
+    if preflight_issue is None:
+        help_run, help_error = execute_command((ADAPTER, "review", "--help"), workplace=str(ledger.repository))
+        help_text = ((help_run.stdout if help_run else "") or "") + ((help_run.stderr if help_run else "") or "")
+        if help_run is None:
+            preflight_issue = "review --help did not run: %s" % (help_error or "error")
+        elif help_run.returncode != 0 or ADAPTER_HELP not in help_text:
+            preflight_issue = "review --help does not advertise %s" % ADAPTER_HELP
+    if preflight_issue is None:
+        version_run, version_error = execute_command((ADAPTER, "--version"), workplace=str(ledger.repository))
+        if version_run is None or version_run.returncode != 0:
+            preflight_issue = "coderabbit --version failed: %s" % (version_error or "")
         else:
-            glimpsed = SEMVER.search((imprint.stdout or "") + (imprint.stderr or ""))
-            if glimpsed is None:
-                grievance = "coderabbit --version has no recognizable semver"
+            version_match = SEMVER.search((version_run.stdout or "") + (version_run.stderr or ""))
+            if version_match is None:
+                preflight_issue = "coderabbit --version has no recognizable semver"
             else:
-                triad = tuple(int(piece) for piece in glimpsed.groups())
-                if not (ADAPTER_MINIMUM <= triad < ADAPTER_CEILING):
-                    grievance = "coderabbit version %s is outside >=0.7.6,<0.8" % glimpsed.group(ZERO)
+                version_tuple = tuple(int(part) for part in version_match.groups())
+                if not (ADAPTER_MINIMUM <= version_tuple < ADAPTER_CEILING):
+                    preflight_issue = "coderabbit version %s is outside >=0.7.6,<0.8" % version_match.group(0)
                 else:
-                    pedigree = glimpsed.group(ZERO)
+                    adapter_version = version_match.group(0)
 
-    liturgy = (ADAPTER, "review", "--committed", "--base", trunk, "--agent")
-    incantation = " ".join(shlex.quote(piece) for piece in liturgy)
+    adapter_arguments = (ADAPTER, "review", "--committed", "--base", base_branch, "--agent")
+    command_text = " ".join(shlex.quote(part) for part in adapter_arguments)
 
-    fate = None
-    farewell = None
-    relics = []
-    conclusion_word = False
-    vacant_mark = False
-    broadcast = ""
-    dissent = ""
-    if grievance is not None:
-        fate = "unavailable"
+    outcome = None
+    adapter_exit = None
+    findings = []
+    completion_seen = False
+    zero_marker = False
+    standard_output = ""
+    diagnostic_output = ""
+    if preflight_issue is not None:
+        outcome = "unavailable"
     else:
-        ritual, mishap = summon(list(liturgy), workplace=str(snapshot.home), patience=ADAPTER_TIMEOUT)
-        if ritual is None and mishap == "timeout":
-            fate = "failed"
-            dissent = "adapter timed out after %d s" % ADAPTER_TIMEOUT
-        elif ritual is None:
-            fate = "unavailable"
-            grievance = mishap or "adapter could not start"
+        adapter_run, adapter_error = execute_command(list(adapter_arguments), workplace=str(ledger.repository), patience=ADAPTER_TIMEOUT)
+        if adapter_run is None and adapter_error == "timeout":
+            outcome = "failed"
+            diagnostic_output = "adapter timed out after %d s" % ADAPTER_TIMEOUT
+        elif adapter_run is None:
+            outcome = "unavailable"
+            preflight_issue = adapter_error or "adapter could not start"
         else:
-            farewell = ritual.returncode
-            broadcast = ritual.stdout or ""
-            dissent = ritual.stderr or ""
-            attested, relics, conclusion_word, vacant_mark = dissected(broadcast)
-            if farewell < ZERO:
-                fate = "failed"
-            elif attested is None or not conclusion_word:
-                fate = "incomplete"
-            elif farewell != ZERO:
-                fate = "incomplete"
-            elif relics:
-                fate = "match"
-            elif movement and vacant_mark:
-                fate = "match"
+            adapter_exit = adapter_run.returncode
+            standard_output = adapter_run.stdout or ""
+            diagnostic_output = adapter_run.stderr or ""
+            reported_total, findings, completion_seen, zero_marker = parse_adapter_output(standard_output)
+            if adapter_exit < 0:
+                outcome = "failed"
+            elif reported_total is None or not completion_seen:
+                outcome = "incomplete"
+            elif adapter_exit != 0:
+                outcome = "incomplete"
+            elif findings:
+                outcome = "match"
+            elif diff_is_nonempty and zero_marker:
+                outcome = "match"
             else:
-                fate = "incomplete"
+                outcome = "incomplete"
 
-    papyrus = broadcast
-    if dissent:
-        if papyrus and not papyrus.endswith("\n"):
-            papyrus += "\n"
-        papyrus += "--- stderr ---\n" + dissent
-    rough_tmp.write_text(papyrus, encoding="utf-8")
-    wax_print = core.sha256(rough_tmp)
+    combined_output = standard_output
+    if diagnostic_output:
+        if combined_output and not combined_output.endswith("\n"):
+            combined_output += "\n"
+        combined_output += "--- stderr ---\n" + diagnostic_output
+    raw_temp.write_text(combined_output, encoding="utf-8")
+    raw_digest = core.sha256(raw_temp)
 
-    rough_target = "%s/evidence/ship/%s.raw.txt" % (snapshot.storehouse, saga)
-    folio_target = "%s/evidence/ship/%s.md" % (snapshot.storehouse, saga)
-    pact_target = "%s/evidence/ship/%s-adoption.json" % (snapshot.storehouse, saga)
+    rough_target = "%s/evidence/ship/%s.raw.txt" % (ledger.artifact_root, shipment_name)
+    folio_target = "%s/evidence/ship/%s.md" % (ledger.artifact_root, shipment_name)
+    adoption_target = "%s/evidence/ship/%s-adoption.json" % (ledger.artifact_root, shipment_name)
 
     witnessed = [
-        "exit=%s" % ("null" if farewell is None else farewell),
-        "completion_marker=%s" % ("present" if conclusion_word else "absent"),
-        "findings=%d" % len(relics),
+        "exit=%s" % ("null" if adapter_exit is None else adapter_exit),
+        "completion_marker=%s" % ("present" if completion_seen else "absent"),
+        "findings=%d" % len(findings),
     ]
-    if grievance:
-        witnessed.append("preflight=" + capsule(grievance))
-    if dissent:
-        witnessed.append("stderr=" + capsule(dissent, SUMMARY_TRUNCATION))
+    if preflight_issue:
+        witnessed.append("preflight=" + trim_message(preflight_issue))
+    if diagnostic_output:
+        witnessed.append("stderr=" + trim_message(diagnostic_output, SUMMARY_TRUNCATION))
 
-    biography = [
+    front_matter = [
         "---",
         "schema: evidence-record/v1",
         "kind: local-review",
-        "id: %s" % saga,
+        "id: %s" % shipment_name,
         "owner: ship",
-        "subject_head: %s" % apex,
-        "pr_head: %s" % summit,
-        "base_ref: %s" % trunk,
-        "base_sha: %s" % pedestal,
-        "merge_base: %s" % (confluence or "null"),
-        "diff_nonempty: %s" % ("true" if movement else "false"),
-        "host: %s" % hallmark(),
-        "command: %s" % incantation,
+        "subject_head: %s" % local_head,
+        "pr_head: %s" % remote_pr_head,
+        "base_ref: %s" % base_branch,
+        "base_sha: %s" % base_sha,
+        "merge_base: %s" % (merge_base or "null"),
+        "diff_nonempty: %s" % ("true" if diff_is_nonempty else "false"),
+        "host: %s" % machine_tag(),
+        "command: %s" % command_text,
         "expected: exit 0; completion marker; non-empty findings or an explicit zero-findings marker on a non-empty diff",
         "observed: %s" % "; ".join(witnessed),
-        "exit_status: %s" % ("null" if farewell is None else farewell),
-        "outcome: %s" % fate,
+        "exit_status: %s" % ("null" if adapter_exit is None else adapter_exit),
+        "outcome: %s" % outcome,
         "fallback_used: false",
         "raw_output: %s" % rough_target,
-        "artifact_digest: %s" % wax_print,
-        "recorded_at: %s" % printable(datetime.now(timezone.utc)),
+        "artifact_digest: %s" % raw_digest,
+        "recorded_at: %s" % serialize_clock(datetime.now(timezone.utc)),
         "---",
         "",
-        "# Local review %s" % saga,
+        "# Local review %s" % shipment_name,
         "",
-        "Outcome: %s" % fate,
+        "Outcome: %s" % outcome,
         "",
     ]
-    if grievance:
-        biography.extend(("Preflight: %s" % capsule(grievance), ""))
-    folio_tmp.write_text("\n".join(biography), encoding="utf-8")
+    if preflight_issue:
+        front_matter.extend(("Preflight: %s" % trim_message(preflight_issue), ""))
+    record_temp.write_text("\n".join(front_matter), encoding="utf-8")
 
-    treaty = None
-    if fate == "match":
-        treaty = {
+    adoption_record = None
+    if outcome == "match":
+        adoption_record = {
             "schema": "external-review-adoption/v1",
             "adapter": ADAPTER,
-            "version": pedigree,
-            "command": list(liturgy),
-            "pr_head": summit,
-            "base_ref": trunk,
-            "base_sha": pedestal,
-            "merge_base": confluence,
+            "version": adapter_version,
+            "command": list(adapter_arguments),
+            "pr_head": remote_pr_head,
+            "base_ref": base_branch,
+            "base_sha": base_sha,
+            "merge_base": merge_base,
             "raw_output": rough_target,
-            "raw_output_sha256": wax_print,
-            "exit_status": farewell,
-            "findings": relics,
+            "raw_output_sha256": raw_digest,
+            "exit_status": adapter_exit,
+            "findings": findings,
         }
-        pact_tmp.write_text(json.dumps(treaty, indent=FORMAT_INDENT) + "\n", encoding="utf-8")
+        adoption_temp.write_text(json.dumps(adoption_record, indent=FORMAT_INDENT) + "\n", encoding="utf-8")
 
-    deposited = False
+    published = False
     try:
-        consign(snapshot, "%s/.tmp/%s" % (snapshot.storehouse, rough_tmp.name), rough_target, "raw")
-        consign(snapshot, "%s/.tmp/%s" % (snapshot.storehouse, folio_tmp.name), folio_target, "record")
-        if treaty is not None:
-            consign(snapshot, "%s/.tmp/%s" % (snapshot.storehouse, pact_tmp.name), pact_target, "adoption")
-        deposited = True
+        publish_stage(ledger, "%s/.tmp/%s" % (ledger.artifact_root, raw_temp.name), rough_target, "raw")
+        publish_stage(ledger, "%s/.tmp/%s" % (ledger.artifact_root, record_temp.name), folio_target, "record")
+        if adoption_record is not None:
+            publish_stage(ledger, "%s/.tmp/%s" % (ledger.artifact_root, adoption_temp.name), adoption_target, "adoption")
+        published = True
     finally:
         # A failed publication may owe the publisher a compensating retry, so
         # only a fully published transaction sweeps its temporary sources.
-        if deposited:
-            for remnant in (rough_tmp, folio_tmp, pact_tmp):
+        if published:
+            for remnant in (raw_temp, record_temp, adoption_temp):
                 if remnant.exists():
                     remnant.unlink()
 
-    speak({
-        "outcome": fate,
+    emit_json({
+        "outcome": outcome,
         "evidence": folio_target,
-        "adoption": pact_target if treaty is not None else None,
-        "findings_count": len(relics),
+        "adoption": adoption_target if adoption_record is not None else None,
+        "findings_count": len(findings),
     })
-    return ZERO
+    return 0
 
 
-def principal(argv=None):
-    commander = argparse.ArgumentParser(prog="external-review-state.py")
-    battalions = commander.add_subparsers(dest="command")
-    referee = battalions.add_parser("decide")
-    referee.add_argument("--repo", default=".")
-    referee.add_argument("--progress-path", required=True)
-    referee.add_argument("--input", required=True)
-    referee.add_argument("--now", default=None)
-    referee.set_defaults(func=adjudicate)
-    recruiter = battalions.add_parser("adopt")
-    recruiter.add_argument("--repo", default=".")
-    recruiter.add_argument("--progress-path", required=True)
-    recruiter.add_argument("--pr-number", required=True, type=int)
-    recruiter.add_argument("--adapter", default=ADAPTER)
-    recruiter.set_defaults(func=embrace)
-    ballot = commander.parse_args(argv)
-    if not getattr(ballot, "func", None):
-        commander.print_usage(sys.stderr)
+def entry_point(argv=None):
+    parser = argparse.ArgumentParser(prog="external-review-state.py")
+    subparsers = parser.add_subparsers(dest="command")
+    decide_parser = subparsers.add_parser("decide")
+    decide_parser.add_argument("--repo", default=".")
+    decide_parser.add_argument("--progress-path", required=True)
+    decide_parser.add_argument("--input", required=True)
+    decide_parser.add_argument("--now", default=None)
+    decide_parser.set_defaults(func=run_decide)
+    adopt_parser = subparsers.add_parser("adopt")
+    adopt_parser.add_argument("--repo", default=".")
+    adopt_parser.add_argument("--progress-path", required=True)
+    adopt_parser.add_argument("--pr-number", required=True, type=int)
+    adopt_parser.add_argument("--adapter", default=ADAPTER)
+    adopt_parser.set_defaults(func=run_adopt)
+    parsed_args = parser.parse_args(argv)
+    if not getattr(parsed_args, "func", None):
+        parser.print_usage(sys.stderr)
         return MODULE_FAIL
     try:
-        return ballot.func(ballot)
-    except Problem as affliction:
-        sys.stderr.write("%s\n" % affliction)
-        return affliction.status
-    except core.ArtifactBlocked as obstruction:
-        sys.stderr.write("%s\n" % obstruction)
-        return TWO
+        return parsed_args.func(parsed_args)
+    except CliError as failure:
+        sys.stderr.write("%s\n" % failure)
+        return failure.status
+    except core.ArtifactBlocked as blocked_error:
+        sys.stderr.write("%s\n" % blocked_error)
+        return 2
 
 
 if __name__ == "__main__":
-    sys.exit(principal())
+    sys.exit(entry_point())

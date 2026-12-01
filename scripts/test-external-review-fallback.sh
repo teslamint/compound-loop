@@ -16,65 +16,54 @@ ARTIFACT_ROOT=".release-loop/runs/fixture-plan"
 PROGRESS="$ARTIFACT_ROOT/progress.md"
 BOOK="$ARTIFACT_ROOT/progress.md"
 
-SHIMS="$FIXTURE/shims"
+mock_bin="$FIXTURE/shims"
 DATA="$FIXTURE/data"
-SOLOBIN="$FIXTURE/solo-bin"
-mkdir -p "$SHIMS" "$DATA" "$SOLOBIN"
+solo_bin="$FIXTURE/solo-bin"
+mkdir -p "$mock_bin" "$DATA" "$solo_bin"
 
 NOW="$(date -u +%Y-%m-%dT%H:00:00Z)"
 
 PYTHON="$(python3 -c 'import sys; print(sys.executable)')"
 GIT="$(command -v git)"
 LN_SOURCES="$(command -v ln)"
-CZERO=$("$PYTHON" -c 'print(abs(int(False)))')
-CONE=$("$PYTHON" -c 'print(abs(int(True)))')
-CTWO=$("$PYTHON" -c 'print(abs(int(True)) + abs(int(True)))')
-CTHREE=$("$PYTHON" -c 'print(abs(int(True)) + abs(int(True)) + abs(int(True)))')
-CFOUR=$("$PYTHON" -c 'print(abs(int(True)) + abs(int(True)) + abs(int(True)) + abs(int(True)))')
-CFIVE=$("$PYTHON" -c 'print(abs(int(True)) + abs(int(True)) + abs(int(True)) + abs(int(True)) + abs(int(True)))')
-CSIX=$("$PYTHON" -c "print($CTHREE * $CTWO)")
-CEIGHT=$("$PYTHON" -c "print($CFOUR * $CTWO)")
-CNINE=$("$PYTHON" -c "print($CTHREE * $CTHREE)")
-CTEN=$("$PYTHON" -c "print($CFIVE * $CTWO)")
-CBIG=20; CMAJOR=40; CBOUND=60; CLOFTY=120
 
-CASES=0
-BREAKAGES=0
-LABEL=""
-SOUND=1
-CAPTURED_OUT=""
-CAPTURED_ERR=""
-CAPTURED_RC=0
+case_total=0
+failure_total=0
+current_case=""
+case_ok=1
+captured_stdout=""
+captured_stderr=""
+captured_status=0
 
 
-problem() { SOUND=0; printf 'FAIL %s: %s\n' "$LABEL" "$*" >&2; BREAKAGES=$((BREAKAGES + 1)); }
-start_case() { LABEL="$1"; SOUND=1; CAPTURED_OUT=""; CAPTURED_ERR=""; }
+fail_case() { case_ok=0; printf 'FAIL %s: %s\n' "$current_case" "$*" >&2; failure_total=$((failure_total + 1)); }
+start_case() { current_case="$1"; case_ok=1; captured_stdout=""; captured_stderr=""; }
 finish_case() {
-  CASES=$((CASES + 1))
-  if [ "$SOUND" -eq 1 ]; then
-    printf 'PASS %s\n' "$LABEL"
+  case_total=$((case_total + 1))
+  if [ "$case_ok" -eq 1 ]; then
+    printf 'PASS %s\n' "$current_case"
   fi
 }
 
-demand_equal() {
-  if [ "$1" != "$2" ]; then problem "$3: expected [$1] got [$2]"; fi
+assert_equal() {
+  if [ "$1" != "$2" ]; then fail_case "$3: expected [$1] got [$2]"; fi
 }
 
-demand_contains() {
+assert_contains() {
   case "$1" in
     *"$2"*) : ;;
-    *) problem "$3: [$2] absent" ;;
+    *) fail_case "$3: [$2] absent" ;;
   esac
 }
 
-demand_absent() {
+assert_absent() {
   case "$1" in
-    *"$2"*) problem "$3: [$2] unexpectedly present" ;;
+    *"$2"*) fail_case "$3: [$2] unexpectedly present" ;;
     *) : ;;
   esac
 }
 
-pick() {
+json_field() {
   "$PYTHON" -c 'import json,sys
 try:
     cur = json.loads(sys.stdin.read())
@@ -88,20 +77,20 @@ print("" if cur is None else cur)' "$1" <<<"$2"
 
 
 
-sole_link() {
+link_tool() {
   local tool="$1" found
   found="$(command -v "$tool" 2>/dev/null || true)"
   if [ -n "$found" ]; then
-    "$LN_SOURCES" -sf "$found" "$SOLOBIN/$tool"
+    "$LN_SOURCES" -sf "$found" "$solo_bin/$tool"
   fi
 }
-sole_link python3
-sole_link git
-sole_link sh
+link_tool python3
+link_tool git
+link_tool sh
 
 # ------------------------------------------------------------ fixture content
 
-render_datasets() {
+create_datasets() {
   "$PYTHON" - "$DATA" <<'PY'
 import json
 import sys
@@ -122,26 +111,32 @@ def write(name, rows):
 two = list(primary) + [completion(len(primary))]
 write("agent-two-findings.txt", two)
 write("agent-no-marker.txt", primary)
-write("agent-empty.txt", [completion(abs(int(False)))])
-forged = ['{"type":"status","message":"ordinary chatter \\"findings\\":0 is mere prose"}'] + primary + [completion(len(primary))]
+write("agent-empty.txt", [completion(0)])
+# Untrusted prose carries the compact zero marker; the completion line spells
+# it with a separating space, so only a line-scoped check recognises a genuine
+# zero-findings result.
+forged = [
+    '{"type":"status","findings":0,"message":"aggregate counter"}',
+    '{"type":"complete","status":"review_completed","findings": 0,"reviewedFiles":["calc.py"]}',
+]
 write("agent-forged-zero.txt", forged)
 write("agent-weird-severity.txt", [
     '{"type":"finding","severity":"nitpick","fileName":"calc.py","codegenInstructions":"Minor taste remark.","suggestions":[]}',
-    completion(len(primary) - len(primary) + abs(int(True))),
+    completion(1),
 ])
 PY
 }
 
-render_shims() {
-  "$PYTHON" - "$SHIMS" "$PYTHON" <<'PY'
+create_shims() {
+  "$PYTHON" - "$mock_bin" "$PYTHON" <<'PY'
 import os
 import sys
 from pathlib import Path
 
 shims = Path(sys.argv[1])
 python_bin = sys.argv[2]
-healthy = str(abs(int(False)))
-broken = str(abs(int(True)))
+healthy = "0"
+broken = "1"
 
 cr = '''#!/usr/bin/env bash
 if [ "$1" = "auth" ]; then exit "${CODERABBIT_SHIM_AUTH_EXIT:-%(healthy)s}"; fi
@@ -156,11 +151,11 @@ exit %(broken)s
 
 gh = '''#!/usr/bin/env bash
 if [ -n "${ERF_PR_HEAD:-}" ]; then
-  head="$ERF_PR_HEAD"
+  current_sha="$ERF_PR_HEAD"
 else
-  head="$(git -C "$ERF_TARGET_REPO" rev-parse HEAD)" || exit %(broken)s
+  current_sha="$(git -C "$ERF_TARGET_REPO" rev-parse HEAD)" || exit %(broken)s
 fi
-printf '{"headRefOid":"%%s","baseRefName":"main"}\\n' "$head"
+printf '{"headRefOid":"%%s","baseRefName":"main"}\\n' "$current_sha"
 exit %(healthy)s
 ''' % {"healthy": healthy, "broken": broken}
 
@@ -173,70 +168,70 @@ PY
 
 # -------------------------------------------------------------- fixture repos
 
-PRIMORDIAL="$FIXTURE/primordial"
-BANK="$FIXTURE/origin-bank.git"
+template_repo="$FIXTURE/primordial"
+origin_bank="$FIXTURE/origin-bank.git"
 
-breed_groundwork() {
-  mkdir -p "$PRIMORDIAL/docs/plans"
-  git -C "$PRIMORDIAL" init -q -b main
-  git -C "$PRIMORDIAL" config user.name fixture
-  git -C "$PRIMORDIAL" config user.email fixture@example.invalid
-  git -C "$PRIMORDIAL" config commit.gpgsign false
-  git -C "$PRIMORDIAL" config core.autocrlf false
-  git -C "$PRIMORDIAL" config core.safecrlf false
-  printf -- '---\nschema: plan/v1\nstatus: approved\n---\n# Fixture plan\n' > "$PRIMORDIAL/$PLAN_REL"
-  printf 'def add(left, right):\n    return left + right\n' > "$PRIMORDIAL/calculator.py"
-  printf 'fixture\n' > "$PRIMORDIAL/README.md"
-  printf '.release-loop/\n' > "$PRIMORDIAL/.gitignore"
-  git -C "$PRIMORDIAL" add -A
-  git -C "$PRIMORDIAL" commit -qm 'fixture base'
-  git clone -q --bare "$PRIMORDIAL" "$BANK"
+create_template() {
+  mkdir -p "$template_repo/docs/plans"
+  git -C "$template_repo" init -q -b main
+  git -C "$template_repo" config user.name fixture
+  git -C "$template_repo" config user.email fixture@example.invalid
+  git -C "$template_repo" config commit.gpgsign false
+  git -C "$template_repo" config core.autocrlf false
+  git -C "$template_repo" config core.safecrlf false
+  printf -- '---\nschema: plan/v1\nstatus: approved\n---\n# Fixture plan\n' > "$template_repo/$PLAN_REL"
+  printf 'def add(left, right):\n    return left + right\n' > "$template_repo/calculator.py"
+  printf 'fixture\n' > "$template_repo/README.md"
+  printf '.release-loop/\n' > "$template_repo/.gitignore"
+  git -C "$template_repo" add -A
+  git -C "$template_repo" commit -qm 'fixture base'
+  git clone -q --bare "$template_repo" "$origin_bank"
 }
 
-wire_origin() {
-  local plot="$1"
-  git -C "$plot" remote add origin "$BANK"
-  git -C "$plot" fetch -q origin
+add_origin() {
+  local repo="$1"
+  git -C "$repo" remote add origin "$origin_bank"
+  git -C "$repo" fetch -q origin
 }
 
-cultivate() {
-  # cultivate NAME [moving]
-  local designation="$1" motion="${2:-steady}"
-  local estate="$FIXTURE/$designation"
-  cp -R "$PRIMORDIAL" "$estate"
-  wire_origin "$estate"
-  if [ "$motion" = "moving" ]; then
-    printf 'def add(left, right):\n    return left - right\n' > "$estate/calculator.py"
-    git -C "$estate" add -A
-    git -C "$estate" commit -qm 'introduce defect'
+clone_repository() {
+  # clone_repository NAME [moving]
+  local slug="$1" mobility="${2:-steady}"
+  local repository="$FIXTURE/$slug"
+  cp -R "$template_repo" "$repository"
+  add_origin "$repository"
+  if [ "$mobility" = "moving" ]; then
+    printf 'def add(left, right):\n    return left - right\n' > "$repository/calculator.py"
+    git -C "$repository" add -A
+    git -C "$repository" commit -qm 'introduce defect'
   fi
-  "$PYTHON" "$PUBLISHER" initialize --repo "$estate" --plan "$PLAN_REL" >/dev/null || { printf 'cultivate failed for %s\n' "$designation" >&2; return 1; }
-  if [ ! -f "$estate/$PROGRESS" ]; then printf 'cultivate left no ledger for %s\n' "$designation" >&2; fi
-  printf '%s' "$estate"
+  "$PYTHON" "$PUBLISHER" initialize --repo "$repository" --plan "$PLAN_REL" >/dev/null || { printf 'clone_repository failed for %s\n' "$slug" >&2; return 1; }
+  if [ ! -f "$repository/$PROGRESS" ]; then printf 'clone_repository left no ledger for %s\n' "$slug" >&2; fi
+  printf '%s' "$repository"
 }
 
-settle_move() {
-  local estate="$1" label="$2"
-  printf 'def add(left, right):\n    return left - right  # %s\n' "$label" > "$estate/calculator.py"
-  git -C "$estate" add -A
-  git -C "$estate" commit -qm "$label"
+advance_repository() {
+  local repository="$1" label="$2"
+  printf 'def add(left, right):\n    return left - right  # %s\n' "$label" > "$repository/calculator.py"
+  git -C "$repository" add -A
+  git -C "$repository" commit -qm "$label"
 }
 
-erase_last_commit() {
+drop_last_commit() {
   git -C "$1" reset --hard -q HEAD~
 }
 
-surface_head() { git -C "$1" rev-parse HEAD; }
-parent_head() { git -C "$1" rev-parse HEAD~; }
+current_head() { git -C "$1" rev-parse HEAD; }
+previous_head() { git -C "$1" rev-parse HEAD~; }
 
 
-prime_waits() {
-  # prime_waits ESTATE HEAD HOWMANY LATEST_AGE GAP
+seed_wait_rows() {
+  # seed_wait_rows ESTATE HEAD HOWMANY LATEST_AGE GAP
   "$PYTHON" - "$1/$PROGRESS" "$2" "$NOW" "$3" "$4" "$5" <<'PY'
 import sys
 from datetime import datetime, timedelta
 
-book, head, now, count, latest, gap = sys.argv[1:]
+book, current_sha, now, count, latest, gap = sys.argv[1:]
 moment = datetime.fromisoformat(now.replace("Z", "+00:00"))
 rows = []
 for index in range(int(count)):
@@ -245,14 +240,14 @@ for index in range(int(count)):
     rows.append(
         "- %s ship: external-review \u2014 reviewer=fixture; reviews=0; threads=0; "
         "status=QUEUED; bucket=pending; attempts=%d; pr_head=%s; decision=wait"
-        % (stamp, index + 1, head)
+        % (stamp, index + 1, current_sha)
     )
 with open(book, "a", encoding="utf-8") as stream:
     stream.write("\n".join(rows) + "\n")
 PY
 }
 
-prime_fallbacks() {
+seed_fallback_rows() {
   "$PYTHON" - "$1/$PROGRESS" "$NOW" "$2" <<'PY'
 import sys
 from datetime import datetime, timedelta
@@ -261,7 +256,7 @@ book, now, count = sys.argv[1:]
 moment = datetime.fromisoformat(now.replace("Z", "+00:00"))
 rows = []
 for index in range(int(count)):
-    distance = (index + 1) * (abs(int(False)) + len("............."))
+    distance = (index + 1) * 300
     stamp = (moment - timedelta(seconds=distance)).isoformat().replace("+00:00", "Z")
     rows.append(
         "- %s ship: external-review \u2014 reviewer=fixture; reviews=0; threads=0; "
@@ -273,88 +268,82 @@ with open(book, "a", encoding="utf-8") as stream:
 PY
 }
 
-compose_input() {
-  # compose_input DESTINATION HEAD [OVERLAY_JSON_FILE]
-  local destination="$1" head="$2" overlay="${3:-}"
-  "$PYTHON" - "$destination" "$head" "$overlay" <<'PY'
+write_decide_input() {
+  # write_decide_input DESTINATION HEAD [OVERLAY_JSON_FILE]
+  local destination="$1" current_sha="$2" overlay="${3:-}"
+  "$PYTHON" - "$destination" "$current_sha" "$overlay" <<'PY'
 import json
 import sys
 
-destination, head, overlay = sys.argv[1:]
+destination, current_sha, overlay = sys.argv[1:]
 payload = {
-    "fetch_exit_status": abs(int(False)),
-    "reviews": abs(int(False)),
-    "threads": abs(int(False)),
+    "fetch_exit_status": 0,
+    "reviews": 0,
+    "threads": 0,
     "bot_state": "QUEUED",
     "bot_bucket": "pending",
-    "pr_head": head,
+    "pr_head": current_sha,
     "local": None,
     "mode": "release-loop",
 }
 if overlay:
-    with open(overlay, encoding="utf-8") as fountain:
-        payload.update(json.load(fountain))
+    with open(overlay, encoding="utf-8") as overlay_file:
+        payload.update(json.load(overlay_file))
 with open(destination, "w", encoding="utf-8") as stream:
     json.dump(payload, stream)
 PY
 }
 
-answer_with_overlay() {
-  # answer_with_overlay ESTATE DESTINATION HEAD PAYLOAD_STRING
-  printf '%s' "$5" > "$FIXTURE/overlay-current.json"
-  compose_input "$2" "$4" "$FIXTURE/overlay-current.json"
+run_decide() {
+  # run_decide ESTATE INPUT
+  local error_file="$FIXTURE/run_decide.err"
+  captured_stdout="$(EXTERNAL_REVIEW_STATE_TEST_NOW=allow-deterministic-clock "$PYTHON" "$STATE" decide --repo "$1" --progress-path "$PROGRESS" --input "$2" --now "$NOW" 2>"$error_file")"
+  captured_status=$?
+  captured_stderr="$(cat "$error_file")"
 }
 
-question() {
-  # question ESTATE INPUT
-  local blotter="$FIXTURE/question.err"
-  CAPTURED_OUT="$(EXTERNAL_REVIEW_STATE_TEST_NOW=allow-deterministic-clock "$PYTHON" "$STATE" decide --repo "$1" --progress-path "$PROGRESS" --input "$2" --now "$NOW" 2>"$blotter")"
-  CAPTURED_RC=$?
-  CAPTURED_ERR="$(cat "$blotter")"
-}
+decision_field() { json_field "$1" "$captured_stdout"; }
 
-response_field() { pick "$1" "$CAPTURED_OUT"; }
-
-responds() {
-  # responds ESTATE INPUT CLASS DECISION REASON_OR_DASH
-  question "$1" "$2"
-  if [ -z "$CAPTURED_OUT" ]; then problem "decide produced no output; stderr=$CAPTURED_ERR"; fi
-  demand_equal "$3" "$(response_field class)" "$LABEL class"
-  demand_equal "$4" "$(response_field decision)" "$LABEL decision"
+assert_decision() {
+  # assert_decision ESTATE INPUT CLASS DECISION REASON_OR_DASH
+  run_decide "$1" "$2"
+  if [ -z "$captured_stdout" ]; then fail_case "decide produced no output; stderr=$captured_stderr"; fi
+  assert_equal "$3" "$(decision_field class)" "$current_case class"
+  assert_equal "$4" "$(decision_field decision)" "$current_case decision"
   if [ "$5" = "-" ]; then
-    demand_equal "" "$(response_field reason)" "$LABEL reason"
+    assert_equal "" "$(decision_field reason)" "$current_case reason"
   else
-    demand_equal "$5" "$(response_field reason)" "$LABEL reason"
+    assert_equal "$5" "$(decision_field reason)" "$current_case reason"
   fi
 }
 
-engage_adapter() {
-  # engage_adapter ESTATE DATASET [extra env assignments are not modelled]
-  local manor="$1" fare="$2" imposed="${3:-$CZERO}" slip="$FIXTURE/adopt.err"
-  CAPTURED_OUT="$(PATH="$SHIMS:$PATH" ERF_TARGET_REPO="$manor" CODERABBIT_SHIM_FIXTURE="$DATA/$fare" CODERABBIT_SHIM_EXIT="$imposed" "$PYTHON" "$STATE" adopt --repo "$manor" --progress-path "$PROGRESS" --pr-number 021 --adapter coderabbit 2>"$slip")"
-  CAPTURED_RC=$?
-  CAPTURED_ERR="$(cat "$slip")"
+run_adoption() {
+  # run_adoption ESTATE DATASET [extra env assignments are not modelled]
+  local repo="$1" dataset="$2" adapter_status="${3:-0}" error_file="$FIXTURE/adopt.err"
+  captured_stdout="$(PATH="$mock_bin:$PATH" ERF_TARGET_REPO="$repo" CODERABBIT_SHIM_FIXTURE="$DATA/$dataset" CODERABBIT_SHIM_EXIT="$adapter_status" "$PYTHON" "$STATE" adopt --repo "$repo" --progress-path "$PROGRESS" --pr-number 021 --adapter coderabbit 2>"$error_file")"
+  captured_status=$?
+  captured_stderr="$(cat "$error_file")"
 }
 
-engagement_adoption() { pick adoption "$CAPTURED_OUT"; }
-engagement_outcome() { pick outcome "$CAPTURED_OUT"; }
-engagement_evidence() { pick evidence "$CAPTURED_OUT"; }
-engagement_count() { pick findings_count "$CAPTURED_OUT"; }
+adopted_artifact() { json_field adoption "$captured_stdout"; }
+adopted_outcome() { json_field outcome "$captured_stdout"; }
+adopted_evidence() { json_field evidence "$captured_stdout"; }
+adopted_finding_count() { json_field findings_count "$captured_stdout"; }
 
-scribe_result() {
-  # scribe_result ESTATE TAG BODY
-  local manor="$1" badge="$2" substance="$3"
-  mkdir -p "$manor/$ARTIFACT_ROOT/.tmp"
-  printf '%s\n' "$substance" > "$manor/$ARTIFACT_ROOT/.tmp/$badge.source"
-  "$PYTHON" "$PUBLISHER" publish --repo "$manor" --progress-path "$PROGRESS" \
-    --source "$ARTIFACT_ROOT/.tmp/$badge.source" \
-    --target "$ARTIFACT_ROOT/reviews/events/$badge.md" >/dev/null
+publish_event_body() {
+  # publish_event_body ESTATE TAG BODY
+  local repo="$1" tag="$2" body="$3"
+  mkdir -p "$repo/$ARTIFACT_ROOT/.tmp"
+  printf '%s\n' "$body" > "$repo/$ARTIFACT_ROOT/.tmp/$tag.source"
+  "$PYTHON" "$PUBLISHER" publish --repo "$repo" --progress-path "$PROGRESS" \
+    --source "$ARTIFACT_ROOT/.tmp/$tag.source" \
+    --target "$ARTIFACT_ROOT/reviews/events/$tag.md" >/dev/null
   "$PYTHON" -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' \
-    "$manor/$ARTIFACT_ROOT/reviews/events/$badge.md"
+    "$repo/$ARTIFACT_ROOT/reviews/events/$tag.md"
 }
 
-register_event() {
-  # register_event ESTATE EVENT_ID TAG STATE DIGEST MODE ADOPTION_REL
+append_review_event() {
+  # append_review_event ESTATE EVENT_ID TAG STATE DIGEST MODE ADOPTION_REL
   "$PYTHON" - "$1/$PROGRESS" "$ARTIFACT_ROOT" "$2" "$3" "$4" "$5" "$6" "$7" "$1/$7" <<'PY'
 import json
 import sys
@@ -363,10 +352,10 @@ book, root, event_id, tag, state, digest, mode, adoption_rel, adoption_abs = sys
 adoption = json.load(open(adoption_abs, encoding="utf-8"))
 inventory = []
 for position, item in enumerate(adoption["findings"]):
-    if mode == "drop" and position == abs(int(False)):
+    if mode == "drop" and position == 0:
         continue
     severity = item["severity"]
-    if mode == "downgrade" and position == abs(int(False)):
+    if mode == "downgrade" and position == 0:
         severity = "P2" if severity == "P0" else "P3"
     inventory.append({
         "fingerprint": item["fingerprint"],
@@ -410,224 +399,222 @@ open(book, "w", encoding="utf-8").write("\n".join(rows) + "\n")
 PY
 }
 
-pen_locals() {
-  # pen_locals DESTINATION ESTATE EVENT_ID ADOPTION_REL OPTIONS
+write_local_block() {
+  # write_local_block DESTINATION ESTATE EVENT_ID ADOPTION_REL OPTIONS
   "$PYTHON" - "$1" "$2" "$3" "$4" "$5" "$DATA/agent-two-findings.txt" <<'PY'
 import json
 import sys
 
-destination, estate, event_id, adoption_rel, options, dataset = sys.argv[1:]
-choice = set(options.split(",")) if options else set()
-adoption = json.load(open(estate + "/" + adoption_rel, encoding="utf-8"))
+destination, repository, event_id, adoption_rel, options, dataset = sys.argv[1:]
+options = set(options.split(",")) if options else set()
+adoption = json.load(open(repository + "/" + adoption_rel, encoding="utf-8"))
 locals_map = {
     "available": True,
-    "exit_status": abs(int(False)),
+    "exit_status": 0,
     "completion_marker": True,
     "findings_count": len(adoption["findings"]),
-    "zero_findings_marker": bool(adoption["findings"]) and False,
+    "zero_findings_marker": False,
     "diff_nonempty": True,
     "pr_head": adoption["pr_head"],
     "adoption_path": adoption_rel,
     "event_id": event_id,
 }
-if "unavailable" in choice:
+if "unavailable" in options:
     locals_map["available"] = False
-if "nocount" in choice:
-    locals_map["findings_count"] = abs(int(False))
-if "nomarker" in choice:
+if "nocount" in options:
+    locals_map["findings_count"] = 0
+if "nomarker" in options:
     locals_map["completion_marker"] = False
-if "flatdiff" in choice:
+if "flatdiff" in options:
     locals_map["diff_nonempty"] = False
-if "zeros" in choice:
+if "zeros" in options:
     locals_map["zero_findings_marker"] = True
-    locals_map["findings_count"] = abs(int(False))
-if "olderhead" in choice:
-    locals_map["pr_head"] = "abadaba" * abs(int(True))
-if "aheadequick":
-    pass
+    locals_map["findings_count"] = 0
+if "olderhead" in options:
+    locals_map["pr_head"] = "abadaba"
 json.dump({"local": locals_map}, open(destination, "w", encoding="utf-8"))
 PY
 }
 
-book_length() { wc -l < "$1" | tr -d ' '; }
+ledger_line_count() { wc -l < "$1" | tr -d ' '; }
 
-fundamental_house() {
-  printf '%s' "$HOUSE_OF_RECORD"
+base_repository() {
+  printf '%s' "$base_repository_instance"
 }
 
-course_row() {
-  # course_row NAME BUCKET REVIEWS THREADS CLASS DECISION REASON
-  local nickname="$1" shade="$2" chats="$3" voices="$4" klass="$5" verdict="$6" excuse="$7"
-  start_case "$nickname"
-  local manor paper
-  manor="$(fundamental_house)"
-  paper="$FIXTURE/$nickname.input.json"
+simple_classification() {
+  # simple_classification NAME BUCKET REVIEWS THREADS CLASS DECISION REASON
+  local test_name="$1" bucket="$2" reviews="$3" threads="$4" expected_class="$5" decision="$6" expected_reason_alt="$7"
+  start_case "$test_name"
+  local repo input_path
+  repo="$(base_repository)"
+  input_path="$FIXTURE/$test_name.input.json"
   printf '{"bot_bucket":%s,"bot_state":"FINISHED","reviews":%s,"threads":%s}' \
-    "$( [ "$shade" = "null" ] && printf 'null' || printf '"%s"' "$shade" )" "$chats" "$voices" > "$FIXTURE/$nickname.overlay.json"
-  compose_input "$paper" "$(surface_head "$manor")" "$FIXTURE/$nickname.overlay.json"
-  responds "$manor" "$paper" "$klass" "$verdict" "$excuse"
+    "$( [ "$bucket" = "null" ] && printf 'null' || printf '"%s"' "$bucket" )" "$reviews" "$threads" > "$FIXTURE/$test_name.overlay.json"
+  write_decide_input "$input_path" "$(current_head "$repo")" "$FIXTURE/$test_name.overlay.json"
+  assert_decision "$repo" "$input_path" "$expected_class" "$decision" "$expected_reason_alt"
   finish_case
 }
 
-pendulum_case() {
-  # pendulum_case NAME PRIORS LATEST EXPECT_DECISION EXPECT_CLASS [REASON]
-  local nickname="$1" priors="$2" freshest="$3" anticipated="$4" klass="$5" excuse="${6:--}"
-  start_case "$nickname"
-  local manor paper head before after
-  manor="$(cultivate "pendulum-$nickname" steady)"
-  head="$(surface_head "$manor")"
-  if [ "$priors" -gt 0 ]; then
-    prime_waits "$manor" "$head" "$priors" "$freshest" 091
+throttle_case() {
+  # throttle_case NAME PRIORS LATEST EXPECT_DECISION EXPECT_CLASS [REASON]
+  local test_name="$1" prior_rows="$2" latest_age="$3" expected_decision="$4" expected_class="$5" expected_reason_alt="${6:--}"
+  start_case "$test_name"
+  local repo input_path current_sha before after
+  repo="$(clone_repository "pendulum-$test_name" steady)"
+  current_sha="$(current_head "$repo")"
+  if [ "$prior_rows" -gt 0 ]; then
+    seed_wait_rows "$repo" "$current_sha" "$prior_rows" "$latest_age" 91
   fi
-  paper="$FIXTURE/$nickname.input.json"
-  compose_input "$paper" "$head"
-  before="$(book_length "$manor/$PROGRESS")"
-  responds "$manor" "$paper" "$klass" "$anticipated" "$excuse"
-  after="$(book_length "$manor/$PROGRESS")"
-  if [ "$anticipated" = wait ]; then
-    if [ "$freshest" -lt 60 ]; then
-      demand_equal "$before" "$after" "suppressed wait count"
+  input_path="$FIXTURE/$test_name.input.json"
+  write_decide_input "$input_path" "$current_sha"
+  before="$(ledger_line_count "$repo/$PROGRESS")"
+  assert_decision "$repo" "$input_path" "$expected_class" "$expected_decision" "$expected_reason_alt"
+  after="$(ledger_line_count "$repo/$PROGRESS")"
+  if [ "$expected_decision" = wait ]; then
+    if [ "$latest_age" -lt 60 ]; then
+      assert_equal "$before" "$after" "suppressed wait count"
     else
-      demand_equal "$((before + 1))" "$after" "wait append count"
+      assert_equal "$((before + 1))" "$after" "wait append count"
     fi
   else
-    demand_equal "$before" "$after" "no line for non-wait"
+    assert_equal "$before" "$after" "no line for non-wait"
   fi
   finish_case
 }
 
 
-edge_changed_revision() {
+scenario_changed_revision() {
   start_case changed-revision
-  local manor paper head ancient
-  manor="$(cultivate wedge-changed steady)"
-  head="$(surface_head "$manor")"
-  prime_waits "$manor" "$head" 023 064 078
-  ancient="$(printf 'deadbeef%.0s' 095)"
-  printf '{"local":{"pr_head":"%s","available":true}}' "$ancient" > "$FIXTURE/changed.overlay.json"
-  paper="$FIXTURE/changed.input.json"
-  compose_input "$paper" "$head" "$FIXTURE/changed.overlay.json"
-  responds "$manor" "$paper" stuck stale -
+  local repo input_path current_sha stale_pr_head
+  repo="$(clone_repository wedge-changed steady)"
+  current_sha="$(current_head "$repo")"
+  seed_wait_rows "$repo" "$current_sha" 23 64 78
+  stale_pr_head="deadbeefdeadbeefdeadbeefdeadbeef"
+  printf '{"local":{"pr_head":"%s","available":true}}' "$stale_pr_head" > "$FIXTURE/changed.overlay.json"
+  input_path="$FIXTURE/changed.input.json"
+  write_decide_input "$input_path" "$current_sha" "$FIXTURE/changed.overlay.json"
+  assert_decision "$repo" "$input_path" stuck stale -
   finish_case
 }
 
-edge_round_cap() {
+scenario_round_cap() {
   start_case round-cap
-  local manor paper head
-  manor="$(cultivate wedge-rounds steady)"
-  head="$(surface_head "$manor")"
-  prime_waits "$manor" "$head" 032 069 076
-  prime_fallbacks "$manor" 039
-  printf '{"local":{"pr_head":"%s","available":false}}' "$head" > "$FIXTURE/rounds.overlay.json"
-  paper="$FIXTURE/rounds.input.json"
-  compose_input "$paper" "$head" "$FIXTURE/rounds.overlay.json"
-  responds "$manor" "$paper" stuck blocked local-review-round-cap
+  local repo input_path current_sha
+  repo="$(clone_repository wedge-rounds steady)"
+  current_sha="$(current_head "$repo")"
+  seed_wait_rows "$repo" "$current_sha" 32 69 76
+  seed_fallback_rows "$repo" 39
+  printf '{"local":{"pr_head":"%s","available":false}}' "$current_sha" > "$FIXTURE/rounds.overlay.json"
+  input_path="$FIXTURE/rounds.input.json"
+  write_decide_input "$input_path" "$current_sha" "$FIXTURE/rounds.overlay.json"
+  assert_decision "$repo" "$input_path" stuck blocked local-review-round-cap
   finish_case
 }
 
-edge_standalone() {
+scenario_standalone() {
   start_case standalone-stuck
-  local manor paper head
-  manor="$(cultivate wedge-standalone steady)"
-  head="$(surface_head "$manor")"
+  local repo input_path current_sha
+  repo="$(clone_repository wedge-standalone steady)"
+  current_sha="$(current_head "$repo")"
   printf '{"mode":"standalone"}' > "$FIXTURE/standing.overlay.json"
-  paper="$FIXTURE/standing.input.json"
-  compose_input "$paper" "$head" "$FIXTURE/standing.overlay.json"
-  question "$manor" "$paper"
-  demand_equal stuck "$(response_field class)" "class"
-  demand_equal blocked "$(response_field decision)" "decision"
-  demand_equal external-review-stuck-standalone "$(response_field reason)" "reason"
-  demand_contains "$(response_field next)" "coderabbit review" "adapter recipe"
+  input_path="$FIXTURE/standing.input.json"
+  write_decide_input "$input_path" "$current_sha" "$FIXTURE/standing.overlay.json"
+  run_decide "$repo" "$input_path"
+  assert_equal stuck "$(decision_field class)" "class"
+  assert_equal blocked "$(decision_field decision)" "decision"
+  assert_equal external-review-stuck-standalone "$(decision_field reason)" "reason"
+  assert_contains "$(decision_field next)" "coderabbit review" "adapter recipe"
   finish_case
 }
 
-edge_unknown_bucket() {
+scenario_unknown_bucket() {
   start_case unknown-bucket
-  local manor paper
-  manor="$(fundamental_house)"
-  paper="$FIXTURE/mystery.input.json"
+  local repo input_path
+  repo="$(base_repository)"
+  input_path="$FIXTURE/mystery.input.json"
   printf '{"bot_bucket":"mystery","bot_state":"WHAT"}' > "$FIXTURE/mystery.overlay.json"
-  compose_input "$paper" "$(surface_head "$manor")" "$FIXTURE/mystery.overlay.json"
-  responds "$manor" "$paper" failed fired unknown-bucket
+  write_decide_input "$input_path" "$(current_head "$repo")" "$FIXTURE/mystery.overlay.json"
+  assert_decision "$repo" "$input_path" failed fired unknown-bucket
   finish_case
 }
 
-edge_fetch_failed() {
+scenario_fetch_failed() {
   start_case fetch-failed
-  local manor paper
-  manor="$(fundamental_house)"
-  printf '{"fetch_exit_status":%s,"reviews":%s}' "$CONE" "$CTWO" > "$FIXTURE/fetch.overlay.json"
-  paper="$FIXTURE/fetch.input.json"
-  compose_input "$paper" "$(surface_head "$manor")" "$FIXTURE/fetch.overlay.json"
-  responds "$manor" "$paper" fetch-failed fired fetch-failed
+  local repo input_path
+  repo="$(base_repository)"
+  printf '{"fetch_exit_status":%s,"reviews":%s}' "1" "2" > "$FIXTURE/fetch.overlay.json"
+  input_path="$FIXTURE/fetch.input.json"
+  write_decide_input "$input_path" "$(current_head "$repo")" "$FIXTURE/fetch.overlay.json"
+  assert_decision "$repo" "$input_path" fetch-failed fired fetch-failed
   finish_case
 }
 
-negotiate_review() {
-  # negotiate_review ESTATE DATASET -> adoption relative path or empty
-  engage_adapter "$1" "$2"
-  ARR_ENGAGE_RC="$CAPTURED_RC"
-  ARR_ENGAGE_OUT="$CAPTURED_OUT"
-  ARR_ENGAGE_ERR="$CAPTURED_ERR"
-  ARR_OUTCOME="$(engagement_outcome)"
-  ARR_COUNT="$(engagement_count)"
-  ARR_EVIDENCE="$(engagement_evidence)"
-  ARR_ADOPTION="$(engagement_adoption)"
-  if [ "$ARR_OUTCOME" != "match" ]; then
-    ARR_ADOPTION=""
+capture_adoption() {
+  # capture_adoption ESTATE DATASET -> adoption relative path or empty
+  run_adoption "$1" "$2"
+  SETUP_ADOPT_STATUS="$captured_status"
+  SETUP_ADOPT_STDOUT="$captured_stdout"
+  SETUP_ADOPT_STDERR="$captured_stderr"
+  SETUP_OUTCOME="$(adopted_outcome)"
+  SETUP_COUNT="$(adopted_finding_count)"
+  SETUP_EVIDENCE="$(adopted_evidence)"
+  SETUP_ADOPTION="$(adopted_artifact)"
+  if [ "$SETUP_OUTCOME" != "match" ]; then
+    SETUP_ADOPTION=""
   fi
 }
 
-instalment() {
-  # instalment TAG INDEX
+make_tag() {
+  # make_tag TAG INDEX
   printf '%s-%s' "$1" "$2"
 }
 
-promote_event() {
-  # promote_event ESTATE TAG EVENT_ID MODE ADOPTION_REL
-  local manor="$1" plaque="$2" identifier="$3" temper="$4" deed="$5" imprint
-  imprint="$(scribe_result "$manor" "$plaque" 'deterministic fixture result body')"
-  if [ "$temper" = foreign ]; then
-    imprint="$(printf '0%.0s' 064)"
+publish_review_event() {
+  # publish_review_event ESTATE TAG EVENT_ID MODE ADOPTION_REL
+  local repo="$1" event_tag="$2" event_id_arg="$3" storage_mode="$4" adoption_rel="$5" digest
+  digest="$(publish_event_body "$repo" "$event_tag" 'deterministic fixture result body')"
+  if [ "$storage_mode" = foreign ]; then
+    digest="0000000000000000000000000000000000000000000000000000000000000000"
   fi
-  if [ "$temper" = started ]; then
-    register_event "$manor" "$identifier" "$plaque" started - started "$deed"
+  if [ "$storage_mode" = started ]; then
+    append_review_event "$repo" "$event_id_arg" "$event_tag" started - started "$adoption_rel"
   else
-    register_event "$manor" "$identifier" "$plaque" complete "$imprint" "$temper" "$deed"
+    append_review_event "$repo" "$event_id_arg" "$event_tag" complete "$digest" "$storage_mode" "$adoption_rel"
   fi
-  printf '%s' "$identifier"
+  printf '%s' "$event_id_arg"
 }
 
-arrange_review() {
-  # arrange_review NICKNAME MOTION DATASET EVENT_SUFFIX MODE OPTIONS
-  local nickname="$1" motion="$2" ration="$3" suffix="$4" temper="$5" choice="$6"
-  ARR_ESTATE="$(cultivate "arranged-$nickname" "$motion")"
-  ARR_HEAD="$(surface_head "$ARR_ESTATE")"
-  negotiate_review "$ARR_ESTATE" "$ration"
-  if [ -z "$ARR_ADOPTION" ]; then problem "adoption failed for $nickname"; fi
-  ARR_TAG="$(instalment "$nickname" event)"
-  ARR_EVENT="standalone:external-cli:$suffix"
-  promote_event "$ARR_ESTATE" "$ARR_TAG" "$ARR_EVENT" "$temper" "$ARR_ADOPTION" >/dev/null
-  ARR_PAPER="$FIXTURE/$nickname.decision.json"
-  pen_locals "$FIXTURE/$nickname.locals.json" "$ARR_ESTATE" "$ARR_EVENT" "$ARR_ADOPTION" "$choice"
-  compose_input "$ARR_PAPER" "$ARR_HEAD" "$FIXTURE/$nickname.locals.json"
+setup_adoption() {
+  # setup_adoption NICKNAME MOTION DATASET EVENT_SUFFIX MODE OPTIONS
+  local test_name="$1" mobility="$2" dataset_arg="$3" id_suffix="$4" storage_mode="$5" options="$6"
+  SETUP_REPO="$(clone_repository "arranged-$test_name" "$mobility")"
+  SETUP_HEAD="$(current_head "$SETUP_REPO")"
+  capture_adoption "$SETUP_REPO" "$dataset_arg"
+  if [ -z "$SETUP_ADOPTION" ]; then fail_case "adoption failed for $test_name"; fi
+  SETUP_TAG="$(make_tag "$test_name" event)"
+  SETUP_EVENT="standalone:external-cli:$id_suffix"
+  publish_review_event "$SETUP_REPO" "$SETUP_TAG" "$SETUP_EVENT" "$storage_mode" "$SETUP_ADOPTION" >/dev/null
+  SETUP_INPUT="$FIXTURE/$test_name.decision.json"
+  write_local_block "$FIXTURE/$test_name.locals.json" "$SETUP_REPO" "$SETUP_EVENT" "$SETUP_ADOPTION" "$options"
+  write_decide_input "$SETUP_INPUT" "$SETUP_HEAD" "$FIXTURE/$test_name.locals.json"
 }
 
-mutate_event_digest() {
+corrupt_event_digest() {
   "$PYTHON" - "$1/$PROGRESS" <<'PY'
 import sys
 book = sys.argv[1]
 text = open(book, encoding="utf-8").read().splitlines()
 for index, row in enumerate(text):
     if row.startswith("    result_sha256:"):
-        text[index] = "    result_sha256: " + "0" * (abs(int(False)) + len("................................................................"))
+        text[index] = "    result_sha256: " + "0" * 64
         break
 open(book, "w", encoding="utf-8").write("\n".join(text) + "\n")
 PY
 }
 
-survey_adoption() {
-  # survey_adoption ESTATE ADOPTION_REL RAW_DATASET
+audit_adoption() {
+  # audit_adoption ESTATE ADOPTION_REL RAW_REL DATASET
   "$PYTHON" - "$1/$2" "$1/$3" "$4" <<'PY'
 import hashlib
 import json
@@ -667,271 +654,365 @@ print("; ".join(problems))
 PY
 }
 
+verify_adoption_inventory() {
+  # verify_adoption_inventory ESTATE ADOPTION_REL DATASET
+  local faults
+  if ! faults="$(audit_adoption "$1" "$2" "${2%-adoption.json}.raw.txt" "$3")"; then
+    fail_case "adoption survey failed"
+    return 1
+  fi
+  assert_equal "" "$faults" "adoption inventory"
+}
+
 case_fallback_success() {
   start_case fallback-success
-  arrange_review victory moving agent-two-findings.txt 011 full ""
-  demand_equal 0 "$ARR_ENGAGE_RC" "adopt exit"
-  demand_equal match "$ARR_OUTCOME" "adopt outcome"
-  demand_equal 2 "$ARR_COUNT" "findings count"
-  local faults
-  faults="$(survey_adoption "$ARR_ESTATE" "$ARR_ADOPTION" "$DATA/agent-two-findings.txt")"
-  demand_equal "" "$faults" "adoption inventory"
-  if [ ! -f "$ARR_ESTATE/$ARR_EVIDENCE" ]; then problem "evidence record missing"; fi
-  prime_waits "$ARR_ESTATE" "$ARR_HEAD" "$CTWO" "$CTWO" "$CTWO"
-  responds "$ARR_ESTATE" "$ARR_PAPER" stuck local-fallback -
-  demand_absent "waived" "$(response_field decision)" "never waived"
+  setup_adoption victory moving agent-two-findings.txt 011 full ""
+  assert_equal 0 "$SETUP_ADOPT_STATUS" "adopt exit"
+  assert_equal match "$SETUP_OUTCOME" "adopt outcome"
+  assert_equal 2 "$SETUP_COUNT" "findings count"
+  verify_adoption_inventory "$SETUP_REPO" "$SETUP_ADOPTION" "$DATA/agent-two-findings.txt"
+  if [ ! -f "$SETUP_REPO/$SETUP_EVIDENCE" ]; then fail_case "evidence record missing"; fi
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  assert_decision "$SETUP_REPO" "$SETUP_INPUT" stuck local-fallback -
+  assert_absent "waived" "$(decision_field decision)" "never waived"
   finish_case
 }
 
-manifest_case() {
-  # manifest_case NICKNAME EVENT_SUFFIX MODE EXPECTED_REASON
-  local nickname="$1" suffix="$2" temper="$3" blame="$4"
-  start_case "$nickname"
-  arrange_review "$nickname" moving agent-two-findings.txt "$suffix" "$temper" ""
-  prime_waits "$ARR_ESTATE" "$ARR_HEAD" "$CTWO" "$CTWO" "$CTWO"
-  responds "$ARR_ESTATE" "$ARR_PAPER" stuck blocked "$blame"
+case_fallback_success_zero() {
+  start_case fallback-success-zero
+  setup_adoption serene moving agent-empty.txt 016 full zeros
+  assert_equal 0 "$SETUP_ADOPT_STATUS" "adopt exit"
+  assert_equal match "$SETUP_OUTCOME" "adopt outcome"
+  assert_equal 0 "$SETUP_COUNT" "findings count"
+  verify_adoption_inventory "$SETUP_REPO" "$SETUP_ADOPTION" "$DATA/agent-empty.txt"
+  if [ ! -f "$SETUP_REPO/$SETUP_EVIDENCE" ]; then fail_case "evidence record missing"; fi
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  assert_decision "$SETUP_REPO" "$SETUP_INPUT" stuck local-fallback -
+  assert_absent "waived" "$(decision_field decision)" "never waived"
+  finish_case
+}
+
+shrinkage_case() {
+  # shrinkage_case NICKNAME EVENT_SUFFIX MODE EXPECTED_REASON
+  local test_name="$1" id_suffix="$2" storage_mode="$3" expected_reason="$4"
+  start_case "$test_name"
+  setup_adoption "$test_name" moving agent-two-findings.txt "$id_suffix" "$storage_mode" ""
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  assert_decision "$SETUP_REPO" "$SETUP_INPUT" stuck blocked "$expected_reason"
   finish_case
 }
 
 case_manifest_shrink() {
-  manifest_case manifest-shrink-rejected 012 drop manifest-shrink
+  shrinkage_case manifest-shrink-rejected 012 drop manifest-shrink
 }
 
 case_manifest_downgrade() {
-  manifest_case manifest-downgrade-rejected 013 downgrade manifest-shrink
+  shrinkage_case manifest-downgrade-rejected 013 downgrade manifest-shrink
 }
 
 case_manifest_started() {
-  manifest_case manifest-digest-unowned-rejected 014 started manifest-digest-unowned
+  shrinkage_case manifest-digest-unowned-rejected 014 started manifest-digest-unowned
 }
 
 case_manifest_digest() {
   start_case manifest-digest-unowned-alt
-  arrange_review digest moving agent-two-findings.txt 015 full ""
-  prime_waits "$ARR_ESTATE" "$ARR_HEAD" "$CTWO" "$CTWO" "$CTWO"
-  mutate_event_digest "$ARR_ESTATE"
-  responds "$ARR_ESTATE" "$ARR_PAPER" stuck blocked manifest-digest-unowned
+  setup_adoption digest moving agent-two-findings.txt 015 full ""
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  corrupt_event_digest "$SETUP_REPO"
+  assert_decision "$SETUP_REPO" "$SETUP_INPUT" stuck blocked manifest-digest-unowned
   finish_case
 }
 
 case_manifest_path() {
   start_case manifest-path-unbound-rejected
-  local manor paper
-  manor="$(fundamental_house)"
+  local repo input_path
+  repo="$(base_repository)"
   printf '{"manifest_path":"somewhere"}' > "$FIXTURE/manifest-path.overlay.json"
-  paper="$FIXTURE/manifest-path.input.json"
-  compose_input "$paper" "$(surface_head "$manor")" "$FIXTURE/manifest-path.overlay.json"
-  question "$manor" "$paper"
-  demand_equal "$CTWO" "$CAPTURED_RC" "manifest_path exit status"
-  demand_equal manifest-path-refused "$(response_field reason)" "reason"
+  input_path="$FIXTURE/manifest-path.input.json"
+  write_decide_input "$input_path" "$(current_head "$repo")" "$FIXTURE/manifest-path.overlay.json"
+  run_decide "$repo" "$input_path"
+  assert_equal "2" "$captured_status" "manifest_path exit status"
+  assert_equal manifest-path-refused "$(decision_field reason)" "reason"
   finish_case
 }
 
 case_attempts_supplied() {
   start_case attempts-oversupplied-rejected
-  local manor paper
-  manor="$(fundamental_house)"
-  printf '{"attempts":%s}' "$CONE" > "$FIXTURE/attempts.overlay.json"
-  paper="$FIXTURE/attempts.input.json"
-  compose_input "$paper" "$(surface_head "$manor")" "$FIXTURE/attempts.overlay.json"
-  question "$manor" "$paper"
-  demand_equal "$CTWO" "$CAPTURED_RC" "attempts exit status"
-  demand_equal attempts-supplied "$(response_field reason)" "reason"
+  local repo input_path
+  repo="$(base_repository)"
+  printf '{"attempts":%s}' "1" > "$FIXTURE/attempts.overlay.json"
+  input_path="$FIXTURE/attempts.input.json"
+  write_decide_input "$input_path" "$(current_head "$repo")" "$FIXTURE/attempts.overlay.json"
+  run_decide "$repo" "$input_path"
+  assert_equal "2" "$captured_status" "attempts exit status"
+  assert_equal attempts-supplied "$(decision_field reason)" "reason"
   finish_case
 }
 
 case_rounds_supplied() {
   start_case rounds-oversupplied-rejected
-  local manor paper
-  manor="$(fundamental_house)"
-  printf '{"rounds":%s}' "$CZERO" > "$FIXTURE/rounds-over.overlay.json"
-  paper="$FIXTURE/rounds-over.input.json"
-  compose_input "$paper" "$(surface_head "$manor")" "$FIXTURE/rounds-over.overlay.json"
-  question "$manor" "$paper"
-  demand_equal "$CTWO" "$CAPTURED_RC" "rounds exit status"
-  demand_equal rounds-supplied "$(response_field reason)" "reason"
+  local repo input_path
+  repo="$(base_repository)"
+  printf '{"rounds":%s}' "0" > "$FIXTURE/rounds-over.overlay.json"
+  input_path="$FIXTURE/rounds-over.input.json"
+  write_decide_input "$input_path" "$(current_head "$repo")" "$FIXTURE/rounds-over.overlay.json"
+  run_decide "$repo" "$input_path"
+  assert_equal "2" "$captured_status" "rounds exit status"
+  assert_equal rounds-supplied "$(decision_field reason)" "reason"
   finish_case
 }
 
-local_blob() {
-  # local_blob FILE HEAD AVAILABLE EXIT MARKER COUNT ZERO DIFF
+case_missing_subcommand() {
+  start_case missing-subcommand
+  local error_file="$FIXTURE/no-command.err"
+  captured_stdout="$("$PYTHON" "$STATE" 2>"$error_file")"
+  captured_status=$?
+  captured_stderr="$(cat "$error_file")"
+  assert_equal 2 "$captured_status" "usage exit status"
+  assert_equal "" "$captured_stdout" "no decision on usage error"
+  assert_contains "$captured_stderr" usage "usage banner"
+  finish_case
+}
+
+case_readonly_ledger() {
+  start_case readonly-ledger
+  local repo current_sha input_path before after
+  repo="$(clone_repository sealed-book steady)"
+  current_sha="$(current_head "$repo")"
+  input_path="$FIXTURE/sealed.input.json"
+  write_decide_input "$input_path" "$current_sha"
+  before="$(file_hash "$repo/$PROGRESS")"
+  chmod 0444 "$repo/$PROGRESS"
+  run_decide "$repo" "$input_path"
+  chmod 0644 "$repo/$PROGRESS"
+  assert_equal 2 "$captured_status" "locked ledger exit status"
+  assert_contains "$captured_stderr" "not writable" "locked ledger reason"
+  assert_equal "" "$captured_stdout" "no decision on locked ledger"
+  after="$(file_hash "$repo/$PROGRESS")"
+  assert_equal "$before" "$after" "ledger untouched"
+  finish_case
+}
+
+file_hash() {
+  shasum -a 256 "$1" | cut -d' ' -f1
+}
+
+write_minimal_local() {
+  # write_minimal_local FILE HEAD AVAILABLE EXIT MARKER COUNT ZERO DIFF
   printf '{"local":{"pr_head":"%s","available":%s,"exit_status":%s,"completion_marker":%s,"findings_count":%s,"zero_findings_marker":%s,"diff_nonempty":%s}}' \
     "$2" "$3" "$4" "$5" "$6" "$7" "$8" > "$1"
 }
 
 case_unavailable_cli() {
   start_case unavailable-cli
-  local manor slip
-  manor="$(cultivate stranded-moving moving)"
-  slip="$FIXTURE/unavailable.err"
-  "$LN_SOURCES" -sf "$SHIMS/gh" "$SOLOBIN/gh"
-  CAPTURED_OUT="$(PATH="$SOLOBIN" ERF_TARGET_REPO="$manor" "$PYTHON" "$STATE" adopt --repo "$manor" --progress-path "$PROGRESS" --pr-number 021 --adapter coderabbit 2>"$slip")"
-  CAPTURED_RC=$?
-  CAPTURED_ERR="$(cat "$slip")"
-  demand_equal unavailable "$(engagement_outcome)" "adopt outcome (stderr=$CAPTURED_ERR rc=$CAPTURED_RC)"
-  local head paper
-  head="$(surface_head "$manor")"
-  prime_waits "$manor" "$head" "$CTWO" "$CTWO" "$CTWO"
-  paper="$FIXTURE/unavailable.input.json"
-  local_blob "$FIXTURE/unavailable.locals.json" "$head" false null false "$CZERO" false true
-  compose_input "$paper" "$head" "$FIXTURE/unavailable.locals.json"
-  responds "$manor" "$paper" stuck blocked external-review-stuck-no-local-reviewer
+  local repo error_file
+  repo="$(clone_repository stranded-moving moving)"
+  error_file="$FIXTURE/unavailable.err"
+  "$LN_SOURCES" -sf "$mock_bin/gh" "$solo_bin/gh"
+  captured_stdout="$(PATH="$solo_bin" ERF_TARGET_REPO="$repo" "$PYTHON" "$STATE" adopt --repo "$repo" --progress-path "$PROGRESS" --pr-number 021 --adapter coderabbit 2>"$error_file")"
+  captured_status=$?
+  captured_stderr="$(cat "$error_file")"
+  assert_equal unavailable "$(adopted_outcome)" "adopt outcome (stderr=$captured_stderr rc=$captured_status)"
+  local current_sha input_path
+  current_sha="$(current_head "$repo")"
+  seed_wait_rows "$repo" "$current_sha" "2" "2" "2"
+  input_path="$FIXTURE/unavailable.input.json"
+  write_minimal_local "$FIXTURE/unavailable.locals.json" "$current_sha" false null false "0" false true
+  write_decide_input "$input_path" "$current_sha" "$FIXTURE/unavailable.locals.json"
+  assert_decision "$repo" "$input_path" stuck blocked external-review-stuck-no-local-reviewer
   finish_case
 }
 
 case_incomplete_review() {
   start_case incomplete-review
-  local manor head paper
-  manor="$(cultivate halting-moving moving)"
-  engage_adapter "$manor" agent-no-marker.txt
-  demand_equal incomplete "$(engagement_outcome)" "adopt outcome"
-  head="$(surface_head "$manor")"
-  prime_waits "$manor" "$head" "$CTWO" "$CTWO" "$CTWO"
-  paper="$FIXTURE/incomplete.input.json"
-  local_blob "$FIXTURE/incomplete.locals.json" "$head" true "$CZERO" false "$CZERO" false true
-  compose_input "$paper" "$head" "$FIXTURE/incomplete.locals.json"
-  responds "$manor" "$paper" stuck blocked local-review-incomplete
+  local repo current_sha input_path
+  repo="$(clone_repository halting-moving moving)"
+  run_adoption "$repo" agent-no-marker.txt
+  assert_equal incomplete "$(adopted_outcome)" "adopt outcome"
+  current_sha="$(current_head "$repo")"
+  seed_wait_rows "$repo" "$current_sha" "2" "2" "2"
+  input_path="$FIXTURE/incomplete.input.json"
+  write_minimal_local "$FIXTURE/incomplete.locals.json" "$current_sha" true "0" false "0" false true
+  write_decide_input "$input_path" "$current_sha" "$FIXTURE/incomplete.locals.json"
+  assert_decision "$repo" "$input_path" stuck blocked local-review-incomplete
   finish_case
 }
 
 case_wrong_base_empty() {
   start_case wrong-base-empty-diff
-  local manor head paper
-  manor="$(cultivate placid-standing steady)"
-  engage_adapter "$manor" agent-empty.txt
-  demand_equal incomplete "$(engagement_outcome)" "adopt outcome"
-  head="$(surface_head "$manor")"
-  prime_waits "$manor" "$head" "$CTWO" "$CTWO" "$CTWO"
-  paper="$FIXTURE/wrongbase.input.json"
-  local_blob "$FIXTURE/wrongbase.locals.json" "$head" true "$CZERO" true "$CZERO" true false
-  compose_input "$paper" "$head" "$FIXTURE/wrongbase.locals.json"
-  responds "$manor" "$paper" stuck blocked local-review-incomplete
+  local repo current_sha input_path
+  repo="$(clone_repository placid-standing steady)"
+  run_adoption "$repo" agent-empty.txt
+  assert_equal incomplete "$(adopted_outcome)" "adopt outcome"
+  current_sha="$(current_head "$repo")"
+  seed_wait_rows "$repo" "$current_sha" "2" "2" "2"
+  input_path="$FIXTURE/wrongbase.input.json"
+  write_minimal_local "$FIXTURE/wrongbase.locals.json" "$current_sha" true "0" true "0" true false
+  write_decide_input "$input_path" "$current_sha" "$FIXTURE/wrongbase.locals.json"
+  assert_decision "$repo" "$input_path" stuck blocked local-review-incomplete
   finish_case
 }
 
 case_failed_adapter_matrix() {
   start_case failed-adapter-incomplete
-  local manor head paper
-  manor="$(cultivate faltering-moving moving)"
-  engage_adapter "$manor" agent-no-marker.txt "$CTWO"
-  demand_equal incomplete "$(engagement_outcome)" "adopt outcome"
-  head="$(surface_head "$manor")"
-  prime_waits "$manor" "$head" "$CTWO" "$CTWO" "$CTWO"
-  paper="$FIXTURE/faltering.input.json"
-  local_blob "$FIXTURE/faltering.locals.json" "$head" true "$CTWO" false "$CZERO" false true
-  compose_input "$paper" "$head" "$FIXTURE/faltering.locals.json"
-  responds "$manor" "$paper" stuck blocked local-review-incomplete
+  local repo current_sha input_path
+  repo="$(clone_repository faltering-moving moving)"
+  run_adoption "$repo" agent-no-marker.txt "2"
+  assert_equal incomplete "$(adopted_outcome)" "adopt outcome"
+  current_sha="$(current_head "$repo")"
+  seed_wait_rows "$repo" "$current_sha" "2" "2" "2"
+  input_path="$FIXTURE/faltering.input.json"
+  write_minimal_local "$FIXTURE/faltering.locals.json" "$current_sha" true "2" false "0" false true
+  write_decide_input "$input_path" "$current_sha" "$FIXTURE/faltering.locals.json"
+  assert_decision "$repo" "$input_path" stuck blocked local-review-incomplete
   finish_case
 }
 
-relationship_case() {
-  # relationship_case NAME PREPARE RELATION REMEDY_TOKEN
-  local nickname="$1" manoeuvre="$2" bond="$3" clue="$4"
-  start_case "$nickname"
-  local manor frozen head slip paper
-  manor="$(cultivate "kin-$nickname" moving)"
-  case "$bond" in
+case_forged_zero_marker() {
+  start_case forged-zero-marker
+  local repo
+  repo="$(clone_repository counterfeit-mark moving)"
+  run_adoption "$repo" agent-forged-zero.txt
+  assert_equal 0 "$captured_status" "adopt exit"
+  assert_equal incomplete "$(adopted_outcome)" "adopt outcome"
+  if [ -f "$repo/$ARTIFACT_ROOT/evidence/ship/coderabbit-1-adoption.json" ]; then
+    fail_case "forged marker minted an adoption artifact"
+  fi
+  finish_case
+}
+
+case_unknown_category() {
+  start_case unknown-category-p1
+  local repo adoption
+  repo="$(clone_repository novel-grade moving)"
+  run_adoption "$repo" agent-weird-severity.txt
+  assert_equal 0 "$captured_status" "adopt exit"
+  assert_equal match "$(adopted_outcome)" "adopt outcome"
+  assert_equal 1 "$(adopted_finding_count)" "findings count"
+  adoption="$(adopted_artifact)"
+  assert_equal "P1" "$(json_field findings.0.severity "$(cat "$repo/$adoption")")" "unknown category rank"
+  finish_case
+}
+
+head_mismatch_case() {
+  # head_mismatch_case NAME RELATION NEXT_PHRASE
+  local test_name="$1" relation="$2" reminder="$3"
+  start_case "$test_name"
+  local repo presented_pr_head current_sha error_file input_path published
+  repo="$(clone_repository "kin-$test_name" moving)"
+  case "$relation" in
     ahead)
-      frozen="$(parent_head "$manor")"
-      settle_move "$manor" advancement
+      presented_pr_head="$(previous_head "$repo")"
+      advance_repository "$repo" advancement
       ;;
     behind)
-      frozen="$(surface_head "$manor")"
-      erase_last_commit "$manor"
+      presented_pr_head="$(current_head "$repo")"
+      drop_last_commit "$repo"
       ;;
     diverged)
-      frozen="$(sideways_commit "$manor")"
-      settle_move "$manor" opposite-direction
+      presented_pr_head="$(divergent_commit "$repo")"
+      advance_repository "$repo" opposite-direction
       ;;
   esac
-  head="$(surface_head "$manor")"
-  slip="$FIXTURE/kin-$nickname.err"
-  CAPTURED_OUT="$(PATH="$SHIMS:$PATH" ERF_TARGET_REPO="$manor" ERF_PR_HEAD="$frozen" CODERABBIT_SHIM_FIXTURE="$DATA/agent-two-findings.txt" "$PYTHON" "$STATE" adopt --repo "$manor" --progress-path "$PROGRESS" --pr-number 021 --adapter coderabbit 2>"$slip")"
-  CAPTURED_RC=$?
-  CAPTURED_ERR="$(cat "$slip")"
-  if [ "$CAPTURED_RC" -eq "$CZERO" ]; then problem "adopt accepted a $bond head"; fi
-  demand_contains "$CAPTURED_ERR" local-review-head-mismatch "head reason"
-  demand_contains "$CAPTURED_ERR" "$clue" "relation remedy"
-  prime_waits "$manor" "$head" "$CTWO" "$CTWO" "$CTWO"
-  paper="$FIXTURE/kin-$nickname.input.json"
-  printf '{"local":{"pr_head":"%s","available":true,"head_match":false,"head_relation":"%s"}}' "$head" "$bond" > "$FIXTURE/kin-$nickname.locals.json"
-  compose_input "$paper" "$head" "$FIXTURE/kin-$nickname.locals.json"
-  question "$manor" "$paper"
-  demand_equal blocked "$(response_field decision)" "decide blockade"
-  demand_equal local-review-head-mismatch "$(response_field reason)" "decide reason"
-  demand_contains "$(response_field next)" "$clue" "decide remedy"
+  current_sha="$(current_head "$repo")"
+  error_file="$FIXTURE/kin-$test_name.err"
+  captured_stdout="$(PATH="$mock_bin:$PATH" ERF_TARGET_REPO="$repo" ERF_PR_HEAD="$presented_pr_head" CODERABBIT_SHIM_FIXTURE="$DATA/agent-two-findings.txt" "$PYTHON" "$STATE" adopt --repo "$repo" --progress-path "$PROGRESS" --pr-number 021 --adapter coderabbit 2>"$error_file")"
+  captured_status=$?
+  captured_stderr="$(cat "$error_file")"
+  assert_equal 2 "$captured_status" "head mismatch exit"
+  assert_equal head-mismatch "$(adopted_outcome)" "adopt outcome"
+  assert_equal "$relation" "$(json_field relation "$captured_stdout")" "head relation"
+  assert_equal "$presented_pr_head" "$(json_field pr_head "$captured_stdout")" "PR head echoed"
+  assert_equal "$current_sha" "$(json_field head "$captured_stdout")" "local head echoed"
+  assert_equal "$reminder" "$(json_field next "$captured_stdout")" "adopt remedy"
+  assert_equal "" "$captured_stderr" "no unstructured stderr"
+  published="$(find "$repo/$ARTIFACT_ROOT/evidence/ship" -type f 2>/dev/null | wc -l | tr -d ' ')"
+  assert_equal 0 "$published" "no artifact for unreviewed revision"
+  seed_wait_rows "$repo" "$current_sha" "2" "2" "2"
+  input_path="$FIXTURE/kin-$test_name.input.json"
+  printf '{"local":{"outcome":"head-mismatch","head_relation":"%s","pr_head":"%s","available":true}}' "$relation" "$current_sha" > "$FIXTURE/kin-$test_name.locals.json"
+  write_decide_input "$input_path" "$current_sha" "$FIXTURE/kin-$test_name.locals.json"
+  run_decide "$repo" "$input_path"
+  assert_equal blocked "$(decision_field decision)" "decide blockade"
+  assert_equal local-review-head-mismatch "$(decision_field reason)" "decide reason"
+  assert_contains "$(decision_field next)" "$reminder" "decide remedy"
   finish_case
 }
 
-sideways_commit() {
-  local manor="$1" cradle side
-  cradle="$(surface_head "$manor")"
-  printf 'alternate timeline\n' > "$manor/alternate.txt"
-  git -C "$manor" add -A
-  git -C "$manor" commit -qm 'alternate world'
-  side="$(surface_head "$manor")"
-  git -C "$manor" reset --hard -q "$cradle"
+divergent_commit() {
+  local repo="$1" cradle side
+  cradle="$(current_head "$repo")"
+  printf 'alternate timeline\n' > "$repo/alternate.txt"
+  git -C "$repo" add -A
+  git -C "$repo" commit -qm 'alternate world'
+  side="$(current_head "$repo")"
+  git -C "$repo" reset --hard -q "$cradle"
   printf '%s' "$side"
 }
 
-case_ahead() { relationship_case head-mismatch-ahead prepare ahead push; }
-case_behind() { relationship_case head-mismatch-behind prepare behind fetch; }
-case_diverged() { relationship_case head-mismatch-diverged prepare diverged stop; }
+case_ahead() { head_mismatch_case head-mismatch-ahead ahead "push"; }
+case_behind() { head_mismatch_case head-mismatch-behind behind "fetch and checkout"; }
+case_diverged() { head_mismatch_case head-mismatch-diverged diverged "stop and ask"; }
 
 case_never_waived() {
   start_case never-waived
-  local manor head paper verdict
-  manor="$(cultivate abstain-holding steady)"
-  head="$(surface_head "$manor")"
-  prime_waits "$manor" "$head" "$CTWO" "$CTWO" "$CTWO"
-  paper="$FIXTURE/never.input.json"
-  compose_input "$paper" "$head"
-  question "$manor" "$paper"
-  verdict="$(response_field decision)"
-  if [ "$verdict" = waived ] || [ "$verdict" = satisfied ]; then problem "stuck classified as $verdict"; fi
+  local repo current_sha input_path decision
+  repo="$(clone_repository abstain-holding steady)"
+  current_sha="$(current_head "$repo")"
+  seed_wait_rows "$repo" "$current_sha" "2" "2" "2"
+  input_path="$FIXTURE/never.input.json"
+  write_decide_input "$input_path" "$current_sha"
+  run_decide "$repo" "$input_path"
+  decision="$(decision_field decision)"
+  if [ "$decision" = waived ] || [ "$decision" = satisfied ]; then fail_case "stuck classified as $decision"; fi
   printf '{"mode":"standalone"}' > "$FIXTURE/never-stand.overlay.json"
-  paper="$FIXTURE/never-stand.input.json"
-  compose_input "$paper" "$head" "$FIXTURE/never-stand.overlay.json"
-  question "$manor" "$paper"
-  verdict="$(response_field decision)"
-  if [ "$verdict" = waived ] || [ "$verdict" = satisfied ]; then problem "standalone classified as $verdict"; fi
+  input_path="$FIXTURE/never-stand.input.json"
+  write_decide_input "$input_path" "$current_sha" "$FIXTURE/never-stand.overlay.json"
+  run_decide "$repo" "$input_path"
+  decision="$(decision_field decision)"
+  if [ "$decision" = waived ] || [ "$decision" = satisfied ]; then fail_case "standalone classified as $decision"; fi
   finish_case
 }
 
 exercise_everything() {
-  course_row completed-reviews pending "$CTWO" "$CZERO" completed satisfied -
-  course_row completed-threads pending "$CZERO" "$CTWO" completed satisfied -
-  course_row artifact-free-success pass "$CZERO" "$CZERO" artifact-free-success fired external-review-artifact-free
-  course_row skipped skipping "$CZERO" "$CZERO" skipped fired external-review-skipped
-  course_row failed-fail fail "$CZERO" "$CZERO" failed fired external-review-fail
-  course_row failed-cancel cancel "$CZERO" "$CZERO" failed fired external-review-cancel
-  course_row not-applicable null "$CZERO" "$CZERO" not-applicable satisfied -
+  simple_classification completed-reviews pending "2" "0" completed satisfied -
+  simple_classification completed-threads pending "0" "2" completed satisfied -
+  simple_classification artifact-free-success pass "0" "0" artifact-free-success fired external-review-artifact-free
+  simple_classification skipped skipping "0" "0" skipped fired external-review-skipped
+  simple_classification failed-fail fail "0" "0" failed fired external-review-fail
+  simple_classification failed-cancel cancel "0" "0" failed fired external-review-cancel
+  simple_classification not-applicable null "0" "0" not-applicable satisfied -
 
-  pendulum_case in-progress-first "$CZERO" "$CLOFTY" wait in-progress -
-  pendulum_case in-progress-second "$CONE" "$CLOFTY" wait in-progress -
-  pendulum_case stuck-after-cap "$CTWO" "$CLOFTY" blocked stuck external-review-stuck-no-local-reviewer
-  pendulum_case resume-continues-count "$CTWO" "$CLOFTY" blocked stuck external-review-stuck-no-local-reviewer
-  pendulum_case repeat-inside-60s "$CONE" "$CTEN" wait in-progress -
+  throttle_case in-progress-first "0" "60" wait in-progress -
+  throttle_case in-progress-second "1" "60" wait in-progress -
+  throttle_case stuck-after-cap "2" "60" blocked stuck external-review-stuck-no-local-reviewer
+  throttle_case resume-continues-count "2" "60" blocked stuck external-review-stuck-no-local-reviewer
+  throttle_case repeat-inside-60s "1" "10" wait in-progress -
 
-  edge_changed_revision
-  edge_round_cap
-  edge_standalone
-  edge_unknown_bucket
-  edge_fetch_failed
+  scenario_changed_revision
+  scenario_round_cap
+  scenario_standalone
+  scenario_unknown_bucket
+  scenario_fetch_failed
 
   case_attempts_supplied
   case_rounds_supplied
+  case_missing_subcommand
+  case_readonly_ledger
   case_manifest_path
   case_unavailable_cli
   case_incomplete_review
   case_wrong_base_empty
   case_failed_adapter_matrix
+  case_forged_zero_marker
+  case_unknown_category
 
   case_ahead
   case_behind
   case_diverged
 
   case_fallback_success
+  case_fallback_success_zero
   case_manifest_shrink
   case_manifest_downgrade
   case_manifest_started
@@ -939,17 +1020,17 @@ exercise_everything() {
   case_never_waived
 }
 
-breed_groundwork
-render_datasets
-render_shims
-sole_link bash
-HOUSE_OF_RECORD="$(cultivate fundamental-house steady)"
+create_template
+create_datasets
+create_shims
+link_tool bash
+base_repository_instance="$(clone_repository fundamental-house steady)"
 
 exercise_everything
 
-if [ "$BREAKAGES" -ne 0 ]; then
-  printf '%d failure(s) across %d case(s)\n' "$BREAKAGES" "$CASES"
+if [ "$failure_total" -ne 0 ]; then
+  printf '%d failure(s) across %d case(s)\n' "$failure_total" "$case_total"
   exit 1
 fi
-printf 'all %d external-review fallback cases passed\n' "$CASES"
+printf 'all %d external-review fallback cases passed\n' "$case_total"
 exit 0
