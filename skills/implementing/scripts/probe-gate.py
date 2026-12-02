@@ -52,16 +52,29 @@ POSIX_CLASSES = {
     "[:graph:]": "\\x21-\\x7e",
 }
 
-UNIT_RE = re.compile(r"^##\s+U(\d+)\s*:")
+UNIT_RE = re.compile(r"^##\s+U(\d+[a-z]?)\s*:")
 PROBE_RE = re.compile(r"^  P(\d+):\s*$")
 FIELD_RE = re.compile(r"^    ([a-z_]+):\s?(.*)$")
 STEP_RE = re.compile(r"^      \d+\.\s+\S")
 PREREQ_RE = re.compile(r"^Prerequisites:\s*(.*)$")
 FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
-UNIT_COMPLETE = re.compile(r"Unit\s+(?:U)?(\d+):\s*complete\b(.*)", re.IGNORECASE)
+UNIT_COMPLETE = re.compile(r"Unit\s+(?:U)?(\d+[a-z]?):\s*complete\b(.*)", re.IGNORECASE)
 COMMITS_CLAUSE = re.compile(r"\bcommits?\s+([^)\n]+)", re.IGNORECASE)
 COMMIT_TOKEN = re.compile(r"[0-9a-fA-F]{4,40}\Z")
 COMMIT_WORD = re.compile(r"(?<![0-9A-Za-z])[0-9a-fA-F]{4,40}(?![0-9A-Za-z])")
+UNIT_NUMBER = re.compile(r"(\d+)([a-z]?)\Z")
+
+
+def unit_order(text):
+    """Order and compare unit numbers: ``7`` < ``7a`` < ``7b`` < ``8``.
+
+    Accepts ``U7a`` or ``7a``; leading zeros do not distinguish units.
+    """
+    text = text.lower()
+    number = UNIT_NUMBER.match(text[1:] if text[:1] == "u" else text)
+    return (int(number.group(1)), number.group(2))
+
+
 RANGE_ITEM = re.compile(r"(\S+?)\s*(\.{2,})\s*(\S+)\Z")
 SINGLE_ITEM = re.compile(r"\S+\Z")
 
@@ -245,7 +258,12 @@ def parse_plan(path):
         marker = FENCE_RE.match(line)
         run = marker.group(1) if marker else ""
         if fence is not None:
-            if run and run[0] == fence[0] and len(run) >= fence[1]:
+            if (
+                run
+                and run[0] == fence[0]
+                and len(run) >= fence[1]
+                and not line[marker.end():].strip(" \t")
+            ):
                 fence = None
             continue
         if run:
@@ -393,7 +411,7 @@ class Context(object):
 
     def records(self, probe_id):
         found = []
-        pattern = re.compile(r"^evidence/(U\d+)/probe-%s-(\d+)\.md$" % probe_id)
+        pattern = re.compile(r"^evidence/(U\d+[a-z]?)/probe-%s-(\d+)\.md$" % probe_id)
         for key in self.owned:
             match = pattern.match(key)
             if match:
@@ -404,7 +422,7 @@ class Context(object):
     def next_attempt(self, probe_id):
         used = set()
         pattern = re.compile(
-            r"^evidence/U\d+/probe-%s-(\d+)(?:\.md|\.raw\.txt)$" % probe_id
+            r"^evidence/U\d+[a-z]?/probe-%s-(\d+)(?:\.md|\.raw\.txt)$" % probe_id
         )
         for key in self.owned:
             match = pattern.match(key)
@@ -423,13 +441,13 @@ class Context(object):
         path = self.repo / self.root / key
         evidence = "%s/%s" % (self.root, key)
 
-        def damaged(reason):
+        def damaged(reason, remedy=None):
             return {
                 "_invalid": True,
                 "_attempt": attempt,
                 "_path": evidence,
                 "_reason": reason,
-                "_digest": self.owned.get(key),
+                "_remedy": remedy or restore_remedy(evidence, self.owned.get(key)),
             }
 
         if path.is_symlink() or not path.is_file():
@@ -440,9 +458,45 @@ class Context(object):
             values = read_frontmatter(path)
         except (OSError, UnicodeError):
             return damaged("published record is unreadable")
+
+        # The record cites its raw output; that file must be the journal-owned
+        # bytes the record's artifact_digest names.
+        raw_output = values.get("raw_output", "")
+        raw_key = raw_output[len(self.root) + 1:] if raw_output.startswith(self.root + "/") else None
+        raw_owned = self.owned.get(raw_key) if raw_key else None
+        if raw_owned is None:
+            return damaged(
+                "raw output %s is not a journal-owned artifact" % (raw_output or "(none)"),
+                "republish the probe with record after restoring the journal-owned raw output, then rerun the gate",
+            )
+        raw_path = self.repo / self.root / raw_key
+        raw_remedy = restore_remedy(raw_output, raw_owned)
+        if raw_path.is_symlink() or not raw_path.is_file():
+            return damaged("raw output is not a regular file", raw_remedy)
+        try:
+            raw_digest = core.sha256(raw_path)
+        except OSError:
+            return damaged("raw output is unreadable", raw_remedy)
+        if raw_digest != raw_owned:
+            return damaged("raw output does not match its journal digest", raw_remedy)
+        if values.get("artifact_digest") != raw_owned:
+            return damaged("record artifact_digest does not match its raw output")
+
+        # An attempt counts only once the ledger carries its completion line.
+        if not self.ledger_records(probe_id, attempt, values.get("outcome", ""), evidence):
+            gap = damaged(
+                "ledger has no implement: probe %s attempt=%d outcome=%s evidence=%s line"
+                % (probe_id, attempt, values.get("outcome", ""), evidence),
+                "rerun record --probe %s to append that line, then rerun the gate" % probe_id,
+            )
+            gap["_ledger_gap"] = values
+            return gap
         values["_attempt"] = attempt
         values["_path"] = evidence
         return values
+
+    def ledger_records(self, probe_id, attempt, outcome, evidence):
+        return ledger_line_pattern(probe_id, attempt, outcome, evidence).search(self.ledger_text) is not None
 
     def unit_commits(self, unit_id):
         """Attribute one unit's landed commits from its ledger completion lines.
@@ -455,22 +509,23 @@ class Context(object):
             cached = self._unit_commit_cache = {}
         if unit_id in cached:
             return cached[unit_id]
-        number = int(unit_id[1:])
+        number = unit_order(unit_id)
+        label = "%d%s" % number
         harvested = set()
         problems = []
         for row in self.ledger_text.splitlines():
             match = UNIT_COMPLETE.search(row)
-            if match is None or int(match.group(1)) != number:
+            if match is None or unit_order(match.group(1)) != number:
                 continue
             clause = COMMITS_CLAUSE.search(match.group(2))
             if clause is None:
-                problems.append("Unit %d: complete line carries no commits clause" % number)
+                problems.append("Unit %s: complete line carries no commits clause" % label)
                 continue
             commits, faults = expand_commit_expression(self.repo, clause.group(1))
             harvested.update(commits)
             quoted = clause.group(0).split(";", 1)[0].strip()
             problems.extend(
-                'Unit %d: complete commits clause "%s": %s' % (number, quoted, fault)
+                'Unit %s: complete commits clause "%s": %s' % (label, quoted, fault)
                 for fault in faults
             )
         cached[unit_id] = (harvested, problems)
@@ -511,19 +566,27 @@ def parse_list(value):
     return [item.strip() for item in value.split(",") if item.strip()]
 
 
-def damage_reason(probe_id, record):
-    """Name a damaged record and the only remedy the publisher permits.
+def restore_remedy(path, digest):
+    """The only remedy the publisher permits for a damaged owned final.
 
     The publisher refuses every publication while an owned final fails its
-    digest, so ``record`` cannot run first; the record's bytes must return to
-    the journal digest.
+    digest, so ``record`` cannot run first; the bytes must return to the
+    journal digest.
     """
-    return "%s: %s; restore %s to sha256 %s, then rerun the gate" % (
-        probe_id,
-        record.get("_reason"),
-        record.get("_path"),
-        record.get("_digest"),
+    return "restore %s to sha256 %s, then rerun the gate" % (path, digest)
+
+
+def ledger_line_pattern(probe_id, attempt, outcome, evidence):
+    return re.compile(
+        r"implement: probe %s attempt=%d outcome=%s evidence=%s(?:\s|$)"
+        % (re.escape(probe_id), attempt, re.escape(outcome), re.escape(evidence)),
+        re.MULTILINE,
     )
+
+
+def damage_reason(probe_id, record):
+    """Name a damaged record and its remedy."""
+    return "%s: %s; %s" % (probe_id, record.get("_reason"), record.get("_remedy"))
 
 
 def worst(statuses):
@@ -646,7 +709,7 @@ def command_audit(args):
         for reason in ctx.errors:
             sys.stderr.write(reason + "\n")
         return 2
-    unit_ids = sorted(ctx.units, key=lambda value: int(value[1:]))
+    unit_ids = sorted(ctx.units, key=unit_order)
     for unit_id in unit_ids:
         row = unit_report(ctx, unit_id)
         if row["status"] == "pass" and ctx.dispatched(unit_id) and not ctx.briefed(unit_id):
@@ -727,12 +790,40 @@ def command_record(args):
         sys.stderr.write("%s: expected unparseable\n" % probe.id)
         return 2
 
+    if not os.access(str(ctx.progress), os.W_OK):
+        sys.stderr.write("ledger is not writable: %s\n" % ctx.progress_relative)
+        return 2
+
+    # A published attempt whose ledger line never landed (an interrupted
+    # record) is completed, not re-run: append the missing line only.
+    latest = ctx.latest_record(probe.id)
+    if latest is not None and latest.get("_ledger_gap") is not None:
+        values = latest["_ledger_gap"]
+        append_ledger_line(
+            ctx,
+            probe.id,
+            latest["_attempt"],
+            values.get("outcome", ""),
+            latest["_path"],
+            values.get("subject_head", ""),
+        )
+        sys.stdout.write(
+            json.dumps(
+                {
+                    "probe": probe.id,
+                    "attempt": latest["_attempt"],
+                    "outcome": values.get("outcome", ""),
+                    "evidence": latest["_path"],
+                    "recovered": True,
+                }
+            )
+            + "\n"
+        )
+        return 0
+
     procedure = probe.is_procedure
     if procedure and not (args.observer and args.observed_file):
         sys.stderr.write("procedure probe requires --observer and --observed-file\n")
-        return 2
-    if not os.access(str(ctx.progress), os.W_OK):
-        sys.stderr.write("ledger is not writable: %s\n" % ctx.progress_relative)
         return 2
 
     head = subprocess.run(
@@ -789,7 +880,7 @@ def command_record(args):
 
     late_for = [
         unit.id
-        for unit in sorted(ctx.units.values(), key=lambda item: int(item.id[1:]))
+        for unit in sorted(ctx.units.values(), key=lambda item: unit_order(item.id))
         if (probe.id in unit.prerequisites or unit.id == probe.owner)
         and ctx.dispatched(unit.id)
     ]
@@ -851,21 +942,25 @@ def command_record(args):
         if leftover.is_file():
             leftover.unlink()
 
+    append_ledger_line(ctx, probe.id, attempt, outcome, md_target, subject_head)
+    sys.stdout.write(json.dumps({"probe": probe.id, "attempt": attempt, "outcome": outcome, "evidence": md_target}) + "\n")
+    return 0
+
+
+def append_ledger_line(ctx, probe_id, attempt, outcome, evidence, subject_head):
     text = ctx.progress.read_text(encoding="utf-8")
     if not text.endswith("\n"):
         text += "\n"
     text += "- %s implement: probe %s attempt=%d outcome=%s evidence=%s head=%s host=%s\n" % (
         timestamp(),
-        probe.id,
+        probe_id,
         attempt,
         outcome,
-        md_target,
+        evidence,
         subject_head,
         socket.gethostname(),
     )
     ctx.progress.write_text(text, encoding="utf-8")
-    sys.stdout.write(json.dumps({"probe": probe.id, "attempt": attempt, "outcome": outcome, "evidence": md_target}) + "\n")
-    return 0
 
 
 def sanitize(text):

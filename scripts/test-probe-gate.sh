@@ -297,6 +297,46 @@ Probes:
     evidence: ${ARTIFACT_ROOT}/evidence/U1/probe-P2-<attempt>.md
 EOF
       ;;
+    split-units)
+      cat >>"$file" <<EOF
+## U7: Fixture unit seven
+
+## U7a: Fixture unit seven-a
+
+Probes:
+  P1:
+    command: printf 'marker-ok\n'
+    expected: stdout contains marker-ok
+    fallback: none
+    evidence: ${ARTIFACT_ROOT}/evidence/U7a/probe-P1-<attempt>.md
+
+## U7b: Fixture unit seven-b
+
+Prerequisites: P1
+EOF
+      ;;
+    fence-info-string)
+      cat >>"$file" <<EOF
+## U1: Fixture unit one
+
+Probes:
+  P1:
+    command: printf 'marker-ok\n'
+    expected: stdout contains marker-ok
+    fallback: none
+    evidence: ${ARTIFACT_ROOT}/evidence/U1/probe-P1-<attempt>.md
+
+## U3: Fixture unit three
+
+~~~markdown
+Example of a nested block:
+~~~text
+inner example
+~~~
+
+Prerequisites: P1
+EOF
+      ;;
     unparseable)
       cat >>"$file" <<EOF
 ## U1: Fixture unit one
@@ -951,6 +991,132 @@ case_audit_unreadable_plan() {
   end
 }
 
+case_brief_after_gate() {
+  # Step 1a runs before the brief is published: a fresh unit with missing
+  # evidence records it in time and passes, and the brief published after the
+  # gate passed does not make the evidence late.
+  begin brief-after-gate
+  local repo
+  repo="$(fixture_default brief-after-gate)"
+  check_eq "missing" "$(check_status "$repo" U3)" "check U3 before record"
+  record_both "$repo"
+  check_eq "pass" "$(check_status "$repo" U3)" "check U3 after record"
+  if [ -d "$repo/$ARTIFACT_ROOT/briefs" ]; then
+    fail "a brief was published before the gate passed"
+  fi
+  if grep -q 'late_for: \[U3\]' "$repo/$ARTIFACT_ROOT/evidence/U1/probe-P1-1.md"; then
+    fail "record stamped U3 late"
+  fi
+  own_artifact "$repo" "briefs/U3-brief.md" "U3 brief published after the gate"
+  check_eq "pass" "$(check_status "$repo" U3)" "check U3 after brief"
+  end
+}
+
+case_split_unit_ids() {
+  begin split-unit-ids
+  local repo out rc
+  repo="$(fixture_with_plan split-unit-ids split-units)"
+  out="$(python3 "$GATE" validate --plan "$repo/$PLAN_REL" 2>&1)"
+  rc=$?
+  check_eq "0" "$rc" "validate exit status"
+  check_eq "" "$out" "validate output"
+  check_eq "missing" "$(check_status "$repo" U7b)" "check U7b before record"
+  gate "$repo" record --probe P1 >/dev/null 2>&1
+  check_eq "0" "$?" "record P1"
+  [ -f "$repo/$ARTIFACT_ROOT/evidence/U7a/probe-P1-1.md" ] || fail "P1 evidence not under its owner U7a"
+  check_eq "pass" "$(check_status "$repo" U7b)" "check U7b after record"
+  check_eq "pass" "$(check_status "$repo" U7a)" "check U7a"
+  printf -- '- 2026-09-09T01:00:00Z implement: Unit 7b: complete (commits deadbee)\n' >>"$repo/$PROGRESS"
+  check_eq "invalid" "$(check_status "$repo" U7b)" "U7b completion line is attributed to U7b"
+  check_contains "$(check_field "$repo" U7b reason)" 'Unit 7b: complete commits clause "commits deadbee"' "U7b reason"
+  check_eq "pass" "$(check_status "$repo" U7)" "U7 does not inherit U7b's line"
+  check_eq "U7 U7a U7b" "$(gate "$repo" audit --all 2>/dev/null | python3 -c 'import json,sys; print(" ".join(json.loads(l)["unit"] for l in sys.stdin if l.strip()))')" "audit order"
+  end
+}
+
+case_fence_info_string() {
+  begin validate-fence-info-string-stays-open
+  local repo out rc
+  repo="$(fixture_with_plan validate-fence-info-string-stays-open fence-info-string)"
+  out="$(python3 "$GATE" validate --plan "$repo/$PLAN_REL" 2>&1)"
+  rc=$?
+  check_eq "0" "$rc" "validate exit status"
+  check_eq "" "$out" "validate output"
+  check_eq "missing" "$(check_status "$repo" U3)" "check U3"
+  end
+}
+
+case_raw_output_tampered() {
+  begin raw-output-tampered-invalid
+  local repo raw reason
+  repo="$(fixture_default raw-output-tampered-invalid)"
+  record_both "$repo"
+  check_eq "pass" "$(check_status "$repo" U3)" "check U3 before tamper"
+  raw="$ARTIFACT_ROOT/evidence/U1/probe-P1-1.raw.txt"
+  printf 'edited after publish\n' >>"$repo/$raw"
+  check_eq "invalid" "$(check_status "$repo" U3)" "check U3"
+  reason="$(check_field "$repo" U3 reason)"
+  check_contains "$reason" "P1: raw output does not match its journal digest; restore $raw to sha256" "check reason"
+  check_eq "invalid" "$(audit_field "$repo" U1 status)" "audit owner row"
+  end
+}
+
+forged_record() {
+  # forged_record REPO ARTIFACT_DIGEST RAW_OUTPUT: publish a P1 record whose
+  # own digest is journal-owned but whose raw binding is wrong, plus its line.
+  local repo="$1" digest="$2" raw="$3" md="$ARTIFACT_ROOT/evidence/U1/probe-P1-1.md"
+  own_artifact "$repo" "evidence/U1/probe-P1-1.raw.txt" "marker-ok"
+  own_artifact "$repo" "evidence/U1/probe-P1-1.md" "---
+schema: evidence-record/v1
+kind: planned-probe
+id: P1
+owner: U1
+subject_head: 0000000
+outcome: match
+fallback_used: false
+late_for: []
+raw_output: $raw
+artifact_digest: $digest
+recorded_at: 2026-09-09T00:00:00Z
+---"
+  printf -- '- 2026-09-09T00:00:00Z implement: probe P1 attempt=1 outcome=match evidence=%s head=0000000 host=fixture\n' "$md" >>"$repo/$PROGRESS"
+}
+
+case_record_raw_binding() {
+  begin record-raw-binding-invalid
+  local repo
+  repo="$(fixture_default record-raw-binding-invalid)"
+  forged_record "$repo" "$(printf '0%.0s' $(seq 64))" "$ARTIFACT_ROOT/evidence/U1/probe-P1-1.raw.txt"
+  check_contains "$(check_field "$repo" U3 reason)" "P1: record artifact_digest does not match its raw output" "digest disagreement"
+  repo="$(fixture_default record-raw-unowned-invalid)"
+  forged_record "$repo" "$(printf '0%.0s' $(seq 64))" "$ARTIFACT_ROOT/evidence/U1/elsewhere.raw.txt"
+  check_contains "$(check_field "$repo" U3 reason)" "P1: raw output $ARTIFACT_ROOT/evidence/U1/elsewhere.raw.txt is not a journal-owned artifact" "unowned raw"
+  check_eq "invalid" "$(check_status "$repo" U3)" "check U3"
+  end
+}
+
+case_record_ledger_line_missing() {
+  # Simulate a record interrupted after publication and before the ledger
+  # append: the attempt must not count, and rerunning record appends only the
+  # missing line.
+  begin record-ledger-line-missing
+  local repo before
+  repo="$(fixture_default record-ledger-line-missing)"
+  record_both "$repo"
+  grep -v 'implement: probe P1 attempt=1' "$repo/$PROGRESS" >"$repo/$PROGRESS.cut"
+  mv "$repo/$PROGRESS.cut" "$repo/$PROGRESS"
+  check_eq "invalid" "$(check_status "$repo" U3)" "check U3 without the ledger line"
+  check_contains "$(check_field "$repo" U3 reason)" "P1: ledger has no implement: probe P1 attempt=1 outcome=match evidence=$ARTIFACT_ROOT/evidence/U1/probe-P1-1.md line; rerun record --probe P1" "check reason"
+  before="$(cat "$repo/$ARTIFACT_ROOT/.phase-artifact-ownership.json")"
+  gate "$repo" record --probe P1 >/dev/null 2>&1
+  check_eq "0" "$?" "recovering record"
+  check_eq "$before" "$(cat "$repo/$ARTIFACT_ROOT/.phase-artifact-ownership.json")" "nothing republished"
+  if [ -e "$repo/$ARTIFACT_ROOT/evidence/U1/probe-P1-2.md" ]; then fail "a duplicate attempt was published"; fi
+  check_eq "1" "$(grep -c 'implement: probe P1 attempt=1 outcome=match' "$repo/$PROGRESS")" "ledger line appended once"
+  check_eq "pass" "$(check_status "$repo" U3)" "check U3 after recovery"
+  end
+}
+
 validate_case() {
   # validate_case CASE_NAME VARIANT REASON
   begin "$1"
@@ -974,6 +1140,12 @@ case_owner_stamped_not_late
 case_redispatch_keeps_late
 case_unbriefed
 case_brief_after_probe
+case_brief_after_gate
+case_split_unit_ids
+case_fence_info_string
+case_raw_output_tampered
+case_record_ledger_line_missing
+case_record_raw_binding
 case_code_ancestor_of_probe
 case_record_digest_enforced
 case_abbreviated_anchor
