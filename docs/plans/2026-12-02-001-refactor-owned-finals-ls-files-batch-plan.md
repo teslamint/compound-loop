@@ -2,9 +2,10 @@
 schema: plan/v1
 title: Batch the owned-final git index check
 type: refactor
-status: draft
+status: approved
 date: 2026-12-02
 execution: code
+body_seal: 8065219facc422c4c8bafe404765d452695753ba94fcbef341f4e4f09a486e75
 origin: docs/specs/2026-12-02-owned-finals-ls-files-batch-design.md
 ---
 
