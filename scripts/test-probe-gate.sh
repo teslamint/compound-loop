@@ -1329,6 +1329,49 @@ PY
   end
 }
 
+case_record_steps_legacy_without_digest() {
+  # Older procedure records carried no steps_sha256; they cannot testify to
+  # the current steps, so they are drift, not an unchecked pass.
+  begin record-steps-legacy-without-digest
+  local repo raw_rel md_rel digest record
+  repo="$(fixture_default record-steps-legacy-without-digest)"
+  raw_rel="evidence/U1/probe-P2-1.raw.txt"
+  md_rel="evidence/U1/probe-P2-1.md"
+  own_artifact "$repo" "$raw_rel" "marker-ok observed by hand"
+  digest="$(shasum -a 256 "$repo/$ARTIFACT_ROOT/$raw_rel" | awk '{print $1}')"
+  own_artifact "$repo" "$md_rel" "---
+schema: evidence-record/v1
+kind: planned-probe
+id: P2
+owner: U1
+subject_head: $(git -C "$repo" rev-parse HEAD)
+host: fixture-host:darwin:arm64
+command: procedure
+expected: stdout contains marker-ok
+observed: marker-ok observed by hand
+exit_status: null
+outcome: match
+fallback_used: false
+late_for: []
+raw_output: $ARTIFACT_ROOT/$raw_rel
+artifact_digest: $digest
+observer: alice
+recorded_at: 2026-09-06T00:00:00Z
+---
+
+# Probe P2 attempt 1
+
+Outcome: match"
+  printf -- '- 2026-09-06T00:00:00Z implement: probe P2 attempt=1 outcome=match evidence=%s head=x host=y\n' "$ARTIFACT_ROOT/$md_rel" >>"$repo/$PROGRESS"
+  record="$repo/$ARTIFACT_ROOT/$md_rel"
+  check_eq "invalid" "$(check_status "$repo" U1)" "check U1 with a legacy record"
+  check_contains "$(check_field "$repo" U1 reason)" "P2: recorded steps differs from the current plan declaration; rerun record --probe P2" "steps drift"
+  record_p2 "$repo"
+  check_eq "pass" "$(owned_status "$repo" U1 P2)" "check U1 owned P2 after a current attempt"
+  [ -f "$repo/$ARTIFACT_ROOT/evidence/U1/probe-P2-2.md" ] || fail "attempt 2 not published"
+  end
+}
+
 case_owner_missing_probe() {
   # The owner implicitly lists its own probes: a missing owned record keeps
   # the owner from pass, and audit reports a dispatched owner missing.
@@ -1411,6 +1454,7 @@ case_probes_header_comment
 case_prerequisites_outside_unit
 case_record_declaration_drift
 case_record_steps_drift
+case_record_steps_legacy_without_digest
 case_redispatch_keeps_late
 case_unbriefed
 case_current_unit_not_dispatch

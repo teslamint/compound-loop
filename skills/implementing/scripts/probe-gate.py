@@ -607,7 +607,7 @@ def declaration_drift(probe, values):
         ("expected", probe.fields.get("expected", "").strip()),
     )
     drift = [name for name, value in declared if values.get(name, "") != value]
-    if "steps_sha256" in values and values["steps_sha256"] != steps_digest(probe):
+    if probe.is_procedure and values.get("steps_sha256") != steps_digest(probe):
         drift.append("steps")
     return drift
 

@@ -87,8 +87,8 @@ against artefacts jointly believed immutable:
     carried spaces. `commits deadbee, <pre-probe code>`, `commits b .. c`,
     `commits c...c`, and `commits HEAD~0` all attributed nothing, and the
     gate returned `pass` without a diagnostic. A tampered record that no unit
-    lists as a prerequisite also vanished from its owner's `owner_stamped`
-    in `audit` with the owner row still `pass`.
+    lists as a prerequisite also escaped its owner's audit row altogether,
+    leaving the owner row still `pass`.
 11. `decide` used the event's `source_adoption_path` only when it was
     non-null and otherwise fell back to the caller-built
     `local.adoption_path`, skipping the event digest check when
@@ -310,8 +310,8 @@ Normative for this loop:
    `invalid` (highest precedence) with a `reason` naming the probe and the
    failed check, so a doctored `late_for` or `outcome` cannot buy a pass. In
    `audit`, a damaged record of a probe the unit owns is listed in the row's
-   `owner_invalid` field and sets the row `invalid` instead of dropping out
-   of `owner_stamped`. Because the publisher refuses every publication while
+   `owner_invalid` field and sets the row `invalid` rather than letting the
+   damage slip past the row. Because the publisher refuses every publication while
    an owned final is damaged, `record` cannot publish a new attempt; the
    `reason` therefore ends "restore <record path> to sha256 <journal
    digest>, then rerun the gate", and the implementing Step 1a remedy is to
@@ -445,11 +445,12 @@ Normative for this loop:
     was; bare `Probes:` is unchanged.
 20. **Records match the declaration.** A probe record counts only when its
     `owner`, `command`, and `expected` equal the current plan declaration
-    (`command` is `procedure` for a procedure probe). `record` now also
-    writes `steps_sha256` (SHA-256 of the declared steps joined by
-    newlines) for a procedure probe, and a record that carries it must
-    match the current steps; older records without the field are compared
-    on the other three fields. Otherwise the probe is `invalid` with
+    (`command` is `procedure` for a procedure probe). `record` writes
+    `steps_sha256` (SHA-256 of the declared steps joined by newlines) for
+    a procedure probe, and a procedure record without that field, or with
+    one that differs from the current steps, is drift: the record cannot
+    testify to steps it never digested. A command probe's steps are not
+    involved. Otherwise the probe is `invalid` with
     `reason` "<P>: recorded <fields> differ(s) from the current plan
     declaration; rerun record --probe <P> to publish a new attempt under
     the current declaration, then rerun the gate". Rerunning `record`
@@ -461,21 +462,62 @@ Normative for this loop:
     `missing`, and `failed`, `contradiction`, and fallback-less
     `unavailable` give the owner that status. A dispatched owner with an
     unrecorded probe is therefore `missing` in `audit` and blocks `clean`.
-    An owned probe is never `late`: the owner's `late_for` stamp stays the
-    informational `owner_stamped`, and `owner_invalid` now lists owned
-    entries whose status is `invalid` (damage or declaration drift).
+    An owned probe obeys `late_for` exactly as a listed prerequisite does:
+    a record whose `late_for` names the owner makes the owner `late`,
+    because the owner recorded its implicit prerequisite after its own
+    brief, report, completion line, or dispatch line existed. A fresh unit
+    records its owned probes before its brief, so it reaches `pass`. The
+    git anchor stays dependent-scoped, so the anchor alone never makes an
+    owner `late`. `owner_stamped` is withdrawn as redundant — the `owned`
+    entries now carry the `late` status themselves — and `owner_invalid`
+    still lists owned entries whose status is `invalid` (damage or
+    declaration drift).
 22. **Second wait lasts its interval.** `decide` checks the age of the
     latest wait line on the current head before the attempt count. Younger
     than 60 s: `wait`, no new line, even at `attempts == 2`. Only after 60
     s does it fall through to the stuck branch, still appending nothing.
 23. **Severity-free identity.** See item 4.
+24. **Owners honor `late_for` (USER ruling).** The sealed plan's
+    `late_for` consumption note in its Architecture notes chose reading B:
+    only a unit that lists the probe in `Prerequisites:` reacts to
+    `late_for`, so an owner is never `late` for its own probe. Its stated
+    reason was that the gate ran after the Brief, so every fresh owner
+    looked late. The gate-before-brief resolution moved the gate before the Brief, and
+    that premise no longer holds. CodeRabbit raised the consequence on PR
+    #49 round 2 (thread r4770483761, owner enforcement). The USER ruled `block`,
+    directing adherence to the design's "Late detection" rule: `late`
+    for every unit named in a prerequisite record's `late_for`, with the
+    owning unit implicitly listing its probes. Accordingly an owned record
+    whose `late_for` names the owner makes the owner `late`. Only the git
+    anchor stays dependent-scoped ("for each dependent unit"); it is
+    never applied to owned entries. `owner_stamped` is removed, and
+    `owner_invalid` remains. This knowingly departs from the sealed plan's
+    reading-B ruling, under the USER ruling recorded here.
+25. **A procedure record must digest its steps.** See the amended records-match-the-declaration item.
+    A missing `steps_sha256`, not only a mismatching one, is declaration
+    drift; `record-steps-legacy-without-digest` publishes a legacy-shaped
+    record without the field and proves `invalid`, then `record` publishes
+    a current attempt and the owned entry returns `pass`.
+26. **Refused `bind` row has no schema-sanctioned close (no edit).**
+    Reviewed for the `refused-bind-row-left-started` finding from
+    `final:branch:9`. The local-review-fallback `bind` refusal paragraph in `skills/shipping/SKILL.md` orders the refused row
+    "never dispatch", but `progress-schema.md` gives `review_events.state`
+    only `started | complete`, and `reviewing` re-dispatches every
+    `started` row without a final result. A `complete` row requires an
+    immutable `review-result/v1` wrapper, and no actor can produce one
+    for an undespatched event; abandoning, retiring, or voiding a row is
+    not a defined transition, and `review_events` is append-only. No
+    single sentence can close the row without a schema or script change,
+    so per the coordinating instruction the edit was withheld. Suggested
+    follow-up: define a terminal withdrawal state, or allocate the row
+    only after `bind` succeeds (both need schema and script changes).
 
 Items 2, 4, 5 and 6 are behavioural refinements absent from the sealed plan;
 item 5 narrowly narrows the spec's "report or its ledger" attribution source,
 explained in Discovered contradiction point 5. Item 6's `owner_invalid` field
 and the `reason` field on `check` rows are additions to the plan's output
 shapes, as are item 21's `owned` array on `check` and `audit` rows and item
-20's `steps_sha256` record field.
+20's `steps_sha256` record field, which a procedure record must now carry. The owner-enforcement item withdraws `owner_stamped` and lets an owned probe's `late_for` stamp make the owner `late`, a deliberate departure from the sealed plan explained in that item.
 
 ## Observable behavior
 
@@ -563,8 +605,10 @@ shapes, as are item 21's `owned` array on `check` and `audit` rows and item
 - Owner unit with an unrecorded owned probe: `check` `missing`; once its
   brief is owned, `audit` `missing`. Owned probe `failed`, `contradiction`,
   or `unavailable` without fallback: owner `check` and `audit` report that
-  status; with a fallback, `pass`. The owner's own `late_for` stamp still
-  yields `pass` with `owner_stamped` listing the probe.
+  status; with a fallback, `pass`. An owned probe recorded after the
+  owner's brief is `late` for the owner, the same as a dependent that
+  lists it; one recorded before the brief leaves the owner `pass`, and
+  the git anchor never converts an owned entry to `late`.
 - Two wait lines on the head, the latest 10 s old: `wait`, `attempts` 2, no
   line appended; 60 s after it: `blocked` /
   `external-review-stuck-no-local-reviewer`, no line appended.
@@ -635,6 +679,7 @@ Added to `scripts/test-probe-gate.sh`:
 | PR #49 round 1 (red on `7e33303`) | `brief-after-gate`, `split-unit-ids`, `validate-fence-info-string-stays-open`, `raw-output-tampered-invalid`, `record-ledger-line-missing` |
 | PR #49 round 2 (red on `185bfe9`) | `probes-header-with-comment`, `prerequisites-outside-unit`, `record-declaration-drift`, `record-steps-drift`, `owner-missing-probe`, `owner-failed-probe`, `owner-contradiction-probe`, `owner-unavailable-probe`, `owner-unavailable-with-fallback` (a control whose status is `pass` on both heads; red on `185bfe9` only through its `owned` entry assertion); `owner-stamped-not-late` now records both of U1's owned probes, because U1 implicitly lists P2 as well, and asserts the owned P1 entry is `pass` (red on `185bfe9` only through that assertion) |
 | `final:branch:6` (red on `6335789`) | `current-unit-before-gate-pass`; control `dispatch-line-with-current-unit-late`; `unbriefed` now marks dispatch with a Log line instead of `current_unit` |
+| PR #49 round 3 (red on `f109f94`) | `owner-stamped-late` (replaces `owner-stamped-not-late`), `owner-anchor-not-marked-late`, `record-steps-legacy-without-digest`; control `owner-recorded-before-brief-passes` (green on `f109f94`); `owner-missing-probe`, the `owner-*` outcome cases, and `audit-owner-row-shows-invalid-record` reorder recording before the brief and drop `owner_stamped` assertions |
 
 Cross-cutting gates: `bash scripts/test-external-review-fallback.sh`,
 `bash scripts/test-probe-gate.sh`,
@@ -696,6 +741,9 @@ its allocation step, as shipping Step 7 step 5 does.
   binding), `skills/reviewing/SKILL.md` `external-cli` input paragraph,
   `skills/implementing/scripts/probe-gate.py`, `skills/implementing/SKILL.md`
   Step 1a `invalid` and the Final branch review audit paragraph,
+  (round 3 adds `late_for` consumption for owned probes, the retired
+  `owner_stamped` field, and mandatory `steps_sha256`; traced to the PR #49
+  round 2 owner-enforcement thread and the USER's `block` ruling)
   `skills/release-loop/references/progress-schema.md` `finding_inventory`
   comment (ledger fingerprint spelling) and `source_adoption_path`/
   `source_adoption_sha256` comments
