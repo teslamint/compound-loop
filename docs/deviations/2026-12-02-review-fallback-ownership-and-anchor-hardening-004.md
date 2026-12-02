@@ -187,6 +187,32 @@ Ruling from final branch review `final:branch:7` (`b2154cf`):
     adoption"), not outside the threat model; forging an adoption through
     the publisher stays out of model.
 
+Counterexamples from PR #49 review round 2 (CodeRabbit review 6151982649
+at `185bfe9`):
+
+28. `parse_plan` compared the whole line with `Probes:`, so the header
+    exactly as the plan-schema templates print it (`Probes:` followed by
+    `# optional; this unit owns each listed probe`) was not a header. The
+    block was skipped and a dependent `Prerequisites: P1` failed
+    `validate` as dangling. A `Prerequisites:` line before the first unit
+    was dropped silently, so `audit --all` on a plan with no unit headers
+    exited 0 with no rows.
+29. `latest_record` never compared a record with the probe's current
+    declaration. After the plan's `expected:` changed, the `match` record
+    taken under the old value still made `check` return `pass`.
+30. `check` rated only `Prerequisites:` entries, and `audit` skipped an
+    owned probe with no record and never read the outcome of one it had.
+    A unit that owned a probe and listed no prerequisites passed with the
+    probe unrecorded, failed, or contradicted, although the spec states
+    that the owning unit implicitly lists its own probes.
+31. With two wait lines on the current head, `decide` fell through to the
+    stuck branch before it read their age. A second `decide` one second
+    after the second wait line returned the adapter cue instead of `wait`.
+32. `adoption_rule_id` hashed the finding line including `severity`. The
+    same finding regraded from `major` to `critical` on a same-head rerun
+    got a new `rule_id`, so `covers` found no match and the upgrade
+    blocked with `manifest-shrink`.
+
 Together these defeated every stated assurance while all headline tests were
 green: the guarantees rested on artefact properties the readers never read.
 
@@ -244,16 +270,19 @@ Normative for this loop:
    owned rows only.
 4. **Identity derives from content.** Each adopted finding receives
    `rule_id = "adoption-<h>"`, where `<h>` is the first 16 hexadecimal
-   characters of the SHA-256 of the finding line's JSON object re-serialised
-   with sorted keys and no whitespace. Byte-identical lines within one
-   adapter run take `adoption-<h>-2`, `adoption-<h>-3`, and so on in output
-   order. The same finding line keeps its fingerprint across adoptions, and
+   characters of the SHA-256 of the finding line's JSON object, without
+   its `severity` key, re-serialised with sorted keys and no whitespace.
+   Lines within one adapter run that are identical apart from `severity`
+   take `adoption-<h>-2`, `adoption-<h>-3`, and so on in output order. The same finding line keeps its fingerprint across adoptions, and
    different finding lines receive different fingerprints, so a later
    adoption never reuses an earlier finding's fingerprint. The merge
    pipeline honours that component verbatim (§§2, 7), so coincidence in path
    and line no longer erases distinct findings, while honest omission or
    downgrade still trips `manifest-shrink`. A finding whose adapter text
-   changes between runs receives a new fingerprint.
+   other than `severity` changes between runs receives a new fingerprint. A
+   regraded finding keeps its fingerprint, so `covers` compares the grades:
+   an upgrade (P1 to P0) passes and a downgrade (P0 to P1) blocks with
+   `manifest-shrink`.
 5. **Ledger attribution, base excluded, fail closed.** Anchoring harvests the
    commits clause of `Unit <N>: complete` lines from the progress ledger only.
    The clause runs to `)`, `;`, or the first comma-separated item that is
@@ -361,10 +390,12 @@ Normative for this loop:
     another adoption fails.
 15. **Conditional, fail-closed audit.** The final branch review runs `audit
     --all` only when the approved plan carries `Probes:` or
-    `Prerequisites:`. An `audit` that exits nonzero, prints a row that does
-    not parse as the documented JSON, or reports a status outside the
-    eight-value set blocks with `probe-gate-unusable` and never records
-    `clean`.
+    `Prerequisites:`. An `audit` that exits nonzero, prints no row, prints
+    a row that does not parse as the documented JSON, or reports a status
+    outside the eight-value set blocks with `probe-gate-unusable` and never
+    records `clean`. `validate` and `audit` also reject a `Prerequisites:`
+    line outside any unit ("line <n>: Prerequisites line outside a unit",
+    exit 2), as they already rejected a `Probes:` block there.
 16. **Probe ownership in plan review.** The plan-review mandate also
     requires that a probe whose evidence a later unit depends on is owned
     by an earlier unit and listed in the dependent unit's
@@ -382,9 +413,10 @@ Normative for this loop:
     any journal-owned file's first line is a `review-result/v1` header
     whose `event_id` names the event, so nulling `result_path` does not
     help. A binding already owned for the event with other bytes is
-    refused by name; before a result for the event is owned, the same bytes
-    again succeed (once a result is owned, the result check runs first and
-    exits 2). Fixtures now allocate
+    refused by name; before a result for the event is owned, and while no
+    later same-head adoption exists that the bound one fails to cover, the
+    same bytes again succeed (once a result is owned, the result check runs
+    first and exits 2; once such an adoption exists, item 18 refuses). Fixtures now allocate
     the started row, run `bind`, and only then publish the lane result and
     complete the row, as shipping Step 7 step 5 orders.
 18. **Same-head adoption dominance (point 27).** Shared by `decide` and
@@ -400,15 +432,50 @@ Normative for this loop:
     `manifest-digest-unowned`, `next` "same-head adoption candidate <path>
     no longer matches its journal digest". `bind` exits 2 with the cause
     and the same text and publishes nothing. `decide` runs it after the
-    head checks, so a stale event stays `stale`. When neither adoption
-    dominates, the fallback blocks and the existing waive/stop menu
-    applies.
+    head checks, so a stale event stays `stale`. Shipping Step 7 step 5
+    routes a `bind` refusal with either cause: it logs `decision=blocked`
+    with the cause, never dispatches the row, and either allocates a new
+    event bound to an owned same-head adoption that covers the others, or,
+    when no adoption covers the others, offers the waive/stop menu (under
+    `--auto`, blocks with the cause). `local.adoption_path` must equal the
+    adoption the bound event names. Step 6 routes the same causes from
+    `decide` the same way.
+19. **Template header.** A `Probes:` line is a header when the text before
+    any `#` is exactly `Probes:` at column 0, as `Prerequisites:` already
+    was; bare `Probes:` is unchanged.
+20. **Records match the declaration.** A probe record counts only when its
+    `owner`, `command`, and `expected` equal the current plan declaration
+    (`command` is `procedure` for a procedure probe). `record` now also
+    writes `steps_sha256` (SHA-256 of the declared steps joined by
+    newlines) for a procedure probe, and a record that carries it must
+    match the current steps; older records without the field are compared
+    on the other three fields. Otherwise the probe is `invalid` with
+    `reason` "<P>: recorded <fields> differ(s) from the current plan
+    declaration; rerun record --probe <P> to publish a new attempt under
+    the current declaration, then rerun the gate". Rerunning `record`
+    publishes the next attempt, which `check` then reads. Implementing Step
+    1a's `invalid` paragraph names this as a fifth cause.
+21. **Owners rate their own probes.** `check` and `audit` rate every probe
+    a unit owns as an implicit prerequisite and list each in a new `owned`
+    array on the row (same entry shape as `prerequisites`): no record is
+    `missing`, and `failed`, `contradiction`, and fallback-less
+    `unavailable` give the owner that status. A dispatched owner with an
+    unrecorded probe is therefore `missing` in `audit` and blocks `clean`.
+    An owned probe is never `late`: the owner's `late_for` stamp stays the
+    informational `owner_stamped`, and `owner_invalid` now lists owned
+    entries whose status is `invalid` (damage or declaration drift).
+22. **Second wait lasts its interval.** `decide` checks the age of the
+    latest wait line on the current head before the attempt count. Younger
+    than 60 s: `wait`, no new line, even at `attempts == 2`. Only after 60
+    s does it fall through to the stuck branch, still appending nothing.
+23. **Severity-free identity.** See item 4.
 
 Items 2, 4, 5 and 6 are behavioural refinements absent from the sealed plan;
 item 5 narrowly narrows the spec's "report or its ledger" attribution source,
 explained in Discovered contradiction point 5. Item 6's `owner_invalid` field
 and the `reason` field on `check` rows are additions to the plan's output
-shapes.
+shapes, as are item 21's `owned` array on `check` and `audit` rows and item
+20's `steps_sha256` record field.
 
 ## Observable behavior
 
@@ -485,6 +552,26 @@ shapes.
 - `current_unit: U3` with no brief: `missing` -> `record` -> `check` =
   `pass`, no `late_for` stamp. A Log `implement: U3 dispatched` line still
   yields `late`.
+- Plan-schema `Probes:` header with its trailing comment: parsed;
+  `validate` exits 0 and `record` then `check` reach `pass`. A
+  `Prerequisites:` line before the first unit: `validate` and `audit` exit
+  2.
+- Plan `expected:` changed after `record`: `check` `invalid` naming
+  `expected` and the rerun-record remedy; the owner's audit row `invalid`;
+  `record` publishes attempt 2 and `check` returns `pass`. A changed
+  `command` or procedure `steps` likewise.
+- Owner unit with an unrecorded owned probe: `check` `missing`; once its
+  brief is owned, `audit` `missing`. Owned probe `failed`, `contradiction`,
+  or `unavailable` without fallback: owner `check` and `audit` report that
+  status; with a fallback, `pass`. The owner's own `late_for` stamp still
+  yields `pass` with `owner_stamped` listing the probe.
+- Two wait lines on the head, the latest 10 s old: `wait`, `attempts` 2, no
+  line appended; 60 s after it: `blocked` /
+  `external-review-stuck-no-local-reviewer`, no line appended.
+- Same-head rerun regrading one finding from `major` to `critical`: one
+  `rule_id`; `bind` to the upgraded adoption succeeds and `decide` returns
+  `local-fallback`. The reverse regrade: `bind` exits 2 with
+  `manifest-shrink` naming the earlier adoption.
 - Two owned adoptions on one head, A (P1 and P0) and a rerun B (P0 only):
   `bind` to B exits 2 naming A, nothing published; an event bound to B
   before A existed: `decide` `blocked` / `manifest-shrink` naming A. Bound
@@ -535,6 +622,7 @@ that builds the binding only from `adopt`'s printed path and the journal):
 | rule identity | `same-line-findings-need-distinct-rule-ids`, `same-line-dropped-finding-{-0,-1}-still-blocks`, `adoption-rule-id-stable-across-adoptions`† |
 | PR #49 round 1 (red on `7e33303`) | `inline-json-over-name-limit` (run with `python3.9`), `adapter-timeout-keeps-raw-output`, `event-adoption-rebound-rejected`, `event-allocation-binding-missing-rejected` |
 | `final:branch:7` (red on `b2154cf`) | `allocation-subset-adoption-rejected`, `allocation-subset-adoption-rejected-at-decide`; controls `allocation-dominating-adoption-accepted`, `other-head-adoption-ignored` (pass on `b2154cf`) |
+| PR #49 round 2 (red on `185bfe9`) | `second-wait-holds-full-interval`, `severity-upgrade-same-finding-accepted`, `severity-upgrade-same-finding-local-fallback`, `auto-head-mismatch-before-visibility`, `auto-visibility-after-head-pin` (addendum 005); control `severity-downgrade-same-finding-refused` (passes on `185bfe9`); `auto-*-needs-consent` and `auto-public-repo-runs-adapter` gain adapter-invocation assertions through the shim call log. Every fixture that seeds two wait lines before reaching the stuck branch now ages the latest line 60 s instead of 2 s, because the stuck branch now waits out the second interval; `adoption-rule-id-stable-across-adoptions` is unchanged and passes |
 | `final:branch:6` (red on `6335789`) | `bind-after-completion-refused`, `bind-after-result-path-cleared-refused`, `bind-without-row-refused`, `bind-wrong-kind-refused`, `bind-row-adoption-differs-refused`, `bind-second-adoption-refused`, and the new `next` asserted in `event-allocation-binding-missing-rejected` |
 
 Added to `scripts/test-probe-gate.sh`:
@@ -545,6 +633,7 @@ Added to `scripts/test-probe-gate.sh`:
 | fail-closed clause parsing | `anchor-stale-sha-first-invalid`†, `anchor-three-dot-range-invalid`†, `anchor-symbolic-ref-invalid`†, `anchor-clause-without-commit-invalid`†, `anchor-prose-item-with-commits-invalid`‡, `anchor-inner-parenthesis-invalid`‡, `anchor-commit-after-prose-item-invalid`‡, `anchor-prose-item-without-commits-late`§ |
 | record self-attestation | `record-digest-enforced`, `record-symlink-rejected`, `audit-owner-row-shows-invalid-record`†, `record-restore-remedy`‡ (and an added `reason` assertion in `audit-owner-row-shows-invalid-record`‡) |
 | PR #49 round 1 (red on `7e33303`) | `brief-after-gate`, `split-unit-ids`, `validate-fence-info-string-stays-open`, `raw-output-tampered-invalid`, `record-ledger-line-missing` |
+| PR #49 round 2 (red on `185bfe9`) | `probes-header-with-comment`, `prerequisites-outside-unit`, `record-declaration-drift`, `record-steps-drift`, `owner-missing-probe`, `owner-failed-probe`, `owner-contradiction-probe`, `owner-unavailable-probe`, `owner-unavailable-with-fallback` (a control whose status is `pass` on both heads; red on `185bfe9` only through its `owned` entry assertion); `owner-stamped-not-late` now records both of U1's owned probes, because U1 implicitly lists P2 as well, and asserts the owned P1 entry is `pass` (red on `185bfe9` only through that assertion) |
 | `final:branch:6` (red on `6335789`) | `current-unit-before-gate-pass`; control `dispatch-line-with-current-unit-late`; `unbriefed` now marks dispatch with a Log line instead of `current_unit` |
 
 Cross-cutting gates: `bash scripts/test-external-review-fallback.sh`,
@@ -594,6 +683,12 @@ its allocation step, as shipping Step 7 step 5 does.
 - Review event `final:branch:7` (`b2154cf`), fingerprints
   `allocation-adoption-selection-drops-same-head-findings` (point 27,
   item 18) and `addendum-004-crossrefs-and-bind-rerun-claim-inexact`
+- PR #49 review round 2 (CodeRabbit review 6151982649 at `185bfe9`):
+  threads r4770483730 (template header, item 19), r4770483742 (record
+  declaration, item 20), r4770483761 (owner enforcement, item 21),
+  r4770483778 (second wait, item 22); body items "empty audit output"
+  (item 15), "severity in rule_id" (items 4 and 23), and the re-raised
+  `dominance-refusal-unrouted-in-shipping-step5` (items 17 and 18)
 - Seal precedent: plan self-review fixture 3 (`manifest-digest-unowned` before
   fingerprint comparison)
 - Implementation: `skills/shipping/scripts/external-review-state.py`,

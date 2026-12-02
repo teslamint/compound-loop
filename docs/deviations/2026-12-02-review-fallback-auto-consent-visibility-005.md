@@ -47,9 +47,12 @@ The check lives in `external-review-state.py adopt`, which already owns
 every adapter preflight:
 
 1. `adopt --auto` runs `gh repo view --json visibility --jq .visibility`
-   in the repository after the ledger is validated and the `--pr-number`
-   and `--adapter` arguments are checked, and before `gh pr view`, the
-   adapter preflight, and the adapter.
+   in the repository immediately before the adapter: after the ledger is
+   validated, the `--pr-number` and `--adapter` arguments are checked,
+   `gh pr view` pins the PR head, the local `HEAD` matches it, and the
+   adapter preflight (`auth status`, `review --help`, `--version`) runs.
+   The answer therefore covers the head the adapter sends. A head mismatch
+   returns `head-mismatch` without querying visibility.
 2. Output `PUBLIC` (after trimming whitespace) continues to the normal
    `adopt` flow.
 3. Any other output, or a nonzero exit, publishes nothing, exits 2, and
@@ -78,6 +81,8 @@ state this rule; neither claims that every PR is public any more.
   under `<artifact_root>/evidence/ship/`.
 - `adopt --auto` when the visibility query fails: the same block, with
   `visibility: null`.
+- `adopt --auto` whose local `HEAD` differs from the PR head: outcome
+  `head-mismatch`, whatever the visibility; visibility is not queried.
 - `adopt` without `--auto`: no visibility query; unchanged.
 
 ## Necessity
@@ -91,7 +96,8 @@ keeps the default where its premise holds and fails closed elsewhere.
 
 Fail-closed: an unknown, empty, or unreadable visibility is treated as not
 public. The only new outward call is a read-only `gh repo view`, made
-before the adapter and only under `--auto`. No diff leaves the machine
+immediately before the adapter and only under `--auto`, so a repository
+made private between the PR head pin and the adapter run is still caught. No diff leaves the machine
 without either a `PUBLIC` repository or the user's consent. This record is
 `status: proposed`; the plan delegates deviation approval to the USER at
 the Ship gate of the review-fallback-and-probe-gates loop.
@@ -107,6 +113,18 @@ shim (`ERF_REPO_VISIBILITY`, `ERF_REPO_VIEW_EXIT`) with no network:
 argument with exit 2 before any subcommand code runs, so the adapter never
 runs and no `outcome` is printed.
 
+PR #49 review round 2 (CodeRabbit review 6151982649 at `185bfe9`): the
+shim now writes one line per invocation to `ERF_CALL_LOG`. The three
+consent-required cases assert that `coderabbit review` was never invoked,
+and `auto-public-repo-runs-adapter` asserts it was invoked once. These
+four pass on `185bfe9`, which already refused before the adapter; removing
+the refusal alone fails the three consent-required cases.
+`auto-head-mismatch-before-visibility` (a private repository whose `HEAD`
+is ahead of the PR head returns `head-mismatch` with no `gh repo view`
+call) and `auto-visibility-after-head-pin` (the call order is `gh pr
+view`, the preflight, then one `gh repo view`) are red on `185bfe9`,
+where the visibility query ran first.
+
 ## Traceability
 
 - Review thread: PR #49 r4765230114 (CodeRabbit review 6145341886)
@@ -121,4 +139,7 @@ runs and no `outcome` is printed.
   steps 2 and 3, the paragraph after step 7, and the `--auto mode`
   `blocked_reason` list, `skills/shipping/references/local-review-adapters.md`
   Privacy note
+- PR #49 review round 2 (CodeRabbit review 6151982649 at `185bfe9`):
+  body items "consent tests must assert the adapter was not invoked" and
+  "move the `--auto` visibility check to immediately before the adapter"
 - Companion: `docs/deviations/2026-12-02-review-fallback-ownership-and-anchor-hardening-004.md`
