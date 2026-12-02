@@ -110,4 +110,4 @@ Any bucket value outside those five classifies as `failed` and fires the gate.
 
 ## Privacy note
 
-The diff under review is already on a public PR, so the adapter adds no new outward exposure. `--auto` therefore runs the adapter without a new consent gate, per Open Decision 1.
+The adapter sends the diff to CodeRabbit's service. For a public repository that diff is already public, so `adopt --auto` runs the adapter without asking only when `gh repo view --json visibility --jq .visibility` prints `PUBLIC`. A private or internal repository, any other value, or a failed query blocks with `external-review-adapter-consent-required` until the user consents and `adopt` runs without `--auto`. This resolves Open Decision 1 (`docs/deviations/2026-12-02-review-fallback-auto-consent-visibility-005.md`).

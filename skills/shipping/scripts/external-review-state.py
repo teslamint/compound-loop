@@ -50,6 +50,7 @@ HYPHEN_LEAF = "- "
 CLOCK_ENV = "EXTERNAL_REVIEW_STATE_TEST_NOW"
 STAGE_ENV = "EXTERNAL_REVIEW_STATE_TEST_STAGE"
 CLOCK_ALLOWANCE = "allow-deterministic-clock"
+ADAPTER_TIMEOUT_ENV = "EXTERNAL_REVIEW_STATE_TEST_ADAPTER_TIMEOUT"
 
 BAD_ARGUMENT_EXIT = 2
 MODULE_FAIL = 2
@@ -90,6 +91,9 @@ CAUSE_UNKNOWN = "unknown-bucket"
 CAUSE_ATTEMPTS = "attempts-supplied"
 CAUSE_ROUNDS_SUPPLIED = "rounds-supplied"
 CAUSE_MANIFEST_PATH = "manifest-path-refused"
+CAUSE_CONSENT = "external-review-adapter-consent-required"
+PUBLIC_VISIBILITY = "PUBLIC"
+BINDING_EVENT = re.compile(r"standalone:external-cli:(\d+)\Z")
 
 ADAPTER = "coderabbit"
 ADAPTER_MINIMUM = (0, 7, 6)
@@ -152,16 +156,18 @@ def effective_now(options):
 
 
 def load_payload(token):
-    location = Path(token)
-    if location.is_file():
-        try:
-            body = location.read_text(encoding="utf-8")
-        except OSError as exc:
-            raise CliError("input unreadable: %s" % exc)
-    elif token.lstrip().startswith("{"):
+    # Inline JSON is recognised before any filesystem probe: on CPython 3.9 and
+    # 3.10, Path.is_file() raises ENAMETOOLONG for a token over the name limit.
+    if token.lstrip().startswith("{"):
         body = token
     else:
-        raise CliError("input must name a JSON file or contain a JSON object")
+        location = Path(token)
+        try:
+            body = location.read_text(encoding="utf-8") if location.is_file() else None
+        except OSError as exc:
+            raise CliError("input unreadable: %s" % exc)
+        if body is None:
+            raise CliError("input must name a JSON file or contain a JSON object")
     try:
         payload = json.loads(body)
     except json.JSONDecodeError as exc:
@@ -685,6 +691,9 @@ def closed_decision(ledger, payload, local_review, ledger_lines, fetched_pr_head
         return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_UNOWNED, "the adoption artifact no longer matches its journal digest")
     if announced_adoption != adoption_digest:
         return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_UNOWNED, "the event binds a different adoption digest")
+    binding_problem = allocation_binding_problem(ledger, event_selector, bound_adoption, announced_adoption)
+    if binding_problem is not None:
+        return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_UNOWNED, binding_problem)
     try:
         adoption_document = json.loads(adoption_blob.decode("utf-8"))
     except (UnicodeError, json.JSONDecodeError):
@@ -729,7 +738,113 @@ def closed_decision(ledger, payload, local_review, ledger_lines, fetched_pr_head
     return decision_payload(LABEL_STUCK, LOCAL_FALLBACK, None, "apply finding dispositions before merge")
 
 
-def execute_command(terms, workplace=None, patience=SMALL_TIMEOUT):
+def binding_target(ledger, event_id):
+    """Journal key and repo-relative path of an event's allocation binding."""
+    ordinal = BINDING_EVENT.match(event_id).group(1)
+    key = "evidence/ship/bindings/standalone-external-cli-%s.json" % ordinal
+    return key, "%s/%s" % (ledger.artifact_root, key)
+
+
+def binding_bytes(event_id, adoption_path, adoption_sha256):
+    document = {
+        "schema": "external-review-binding/v1",
+        "event_id": event_id,
+        "source_adoption_path": adoption_path,
+        "source_adoption_sha256": adoption_sha256,
+    }
+    return json.dumps(document, indent=FORMAT_INDENT, sort_keys=True) + "\n"
+
+
+BINDING_MISSING = "publish the event's allocation binding with external-review-state.py bind before deciding"
+BINDING_DAMAGED = "the allocation binding no longer matches its journal digest"
+BINDING_REBOUND = "the event's adoption binding differs from the binding published at allocation"
+
+
+def allocation_binding_problem(ledger, event_id, adoption_path, adoption_sha256):
+    """Compare the event's adoption fields with its immutable allocation binding.
+
+    The ledger row is caller-editable; the binding was published once, when
+    the event was allocated, so a later rebinding of the row cannot match it.
+    """
+    if BINDING_EVENT.match(event_id) is None:
+        return BINDING_MISSING
+    key, _ = binding_target(ledger, event_id)
+    owned = ledger.owned_digests.get(key)
+    if owned is None:
+        return BINDING_MISSING
+    location = ledger.repository / ledger.artifact_root / key
+    if location.is_symlink() or not location.is_file() or core.sha256(location) != owned:
+        return BINDING_DAMAGED
+    try:
+        recorded = json.loads(location.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return BINDING_DAMAGED
+    if not isinstance(recorded, dict) or (
+        recorded.get("event_id"),
+        recorded.get("source_adoption_path"),
+        recorded.get("source_adoption_sha256"),
+    ) != (event_id, adoption_path, adoption_sha256):
+        return BINDING_REBOUND
+    return None
+
+
+def run_bind(options):
+    ledger = Ledger(options)
+    event_id = options.event_id
+    if BINDING_EVENT.match(event_id) is None:
+        raise CliError("--event-id must be standalone:external-cli:<ordinal>")
+    adoption_path = options.adoption
+    scoped = ledger.scoped_path(adoption_path)
+    if scoped is None or not scoped.endswith("-adoption.json") or scoped not in ledger.owned_digests:
+        raise CliError("--adoption must name a journal-owned adoption artifact: %s" % adoption_path)
+    adoption_sha256 = ledger.owned_digests[scoped]
+    adoption_file = ledger.repository / ledger.artifact_root / scoped
+    if adoption_file.is_symlink() or not adoption_file.is_file() or core.sha256(adoption_file) != adoption_sha256:
+        raise CliError("the adoption artifact no longer matches its journal digest")
+    canonical_path = "%s/%s" % (ledger.artifact_root, scoped)
+    key, target = binding_target(ledger, event_id)
+    staging_directory = ledger.repository / ledger.artifact_root / ".tmp"
+    staging_directory.mkdir(parents=True, exist_ok=True)
+    staged = staging_directory / Path(key).name
+    staged.write_text(binding_bytes(event_id, canonical_path, adoption_sha256), encoding="utf-8")
+    core.publish(ledger.repository, ledger.token, "%s/.tmp/%s" % (ledger.artifact_root, staged.name), target)
+    if staged.exists():
+        staged.unlink()
+    emit_json({
+        "event_id": event_id,
+        "binding": target,
+        "source_adoption_path": canonical_path,
+        "source_adoption_sha256": adoption_sha256,
+    })
+    return 0
+
+
+def decode_capture(captured):
+    if captured is None:
+        return ""
+    if isinstance(captured, bytes):
+        return captured.decode("utf-8", errors="replace")
+    return captured
+
+
+def adapter_patience():
+    override = os.environ.get(ADAPTER_TIMEOUT_ENV)
+    if override is None:
+        return ADAPTER_TIMEOUT
+    if os.environ.get(CLOCK_ENV) != CLOCK_ALLOWANCE:
+        raise CliError("%s is accepted only under %s" % (ADAPTER_TIMEOUT_ENV, CLOCK_ENV))
+    try:
+        return int(override)
+    except ValueError:
+        raise CliError("%s is not an integer: %s" % (ADAPTER_TIMEOUT_ENV, override))
+
+
+def execute_command(terms, workplace=None, patience=SMALL_TIMEOUT, keep_partial=False):
+    """Run one command; returns (completed, error).
+
+    On a timeout with keep_partial, completed carries the output captured
+    before the kill (returncode None) and error is "timeout".
+    """
     try:
         return subprocess.run(
             list(terms),
@@ -743,8 +858,12 @@ def execute_command(terms, workplace=None, patience=SMALL_TIMEOUT):
         ), None
     except FileNotFoundError as exc:
         return None, str(exc)
-    except subprocess.TimeoutExpired:
-        return None, "timeout"
+    except subprocess.TimeoutExpired as expired:
+        if not keep_partial:
+            return None, "timeout"
+        return subprocess.CompletedProcess(
+            list(terms), None, decode_capture(expired.output), decode_capture(expired.stderr),
+        ), "timeout"
     except OSError as exc:
         return None, str(exc)
 
@@ -879,6 +998,25 @@ def run_adopt(options):
         raise CliError("--pr-number must be positive")
     if options.adapter != ADAPTER:
         raise CliError("unsupported adapter %s" % options.adapter)
+    if options.auto:
+        visibility_run, visibility_error = execute_command(("gh", "repo", "view", "--json", "visibility", "--jq", ".visibility"), workplace=str(ledger.repository))
+        if visibility_run is None or visibility_run.returncode != 0:
+            visibility = None
+            observed = trim_message((visibility_run.stderr if visibility_run else visibility_error) or "")
+        else:
+            visibility = (visibility_run.stdout or "").strip()
+            observed = visibility or "(empty)"
+        if visibility != PUBLIC_VISIBILITY:
+            # Under --auto the adapter runs without consent only for a public
+            # repository; anything else waits for the user.
+            emit_json({
+                "outcome": "consent-required",
+                "reason": CAUSE_CONSENT,
+                "visibility": visibility,
+                "observed": observed,
+                "next": "ask the user to consent to sending the diff to the adapter service, then rerun adopt without --auto",
+            })
+            return BAD_ARGUMENT_EXIT
 
     view_run, view_error = execute_command(("gh", "pr", "view", str(options.pr_number), "--json", "headRefOid,baseRefName"), workplace=str(ledger.repository))
     if view_run is None or view_run.returncode != 0:
@@ -974,10 +1112,17 @@ def run_adopt(options):
     if preflight_issue is not None:
         outcome = "unavailable"
     else:
-        adapter_run, adapter_error = execute_command(list(adapter_arguments), workplace=str(ledger.repository), patience=ADAPTER_TIMEOUT)
-        if adapter_run is None and adapter_error == "timeout":
+        patience = adapter_patience()
+        adapter_run, adapter_error = execute_command(list(adapter_arguments), workplace=str(ledger.repository), patience=patience, keep_partial=True)
+        if adapter_error == "timeout":
+            # Keep what the adapter printed before the kill; a timed-out run is
+            # never parsed into findings and never adopted.
             outcome = "failed"
-            diagnostic_output = "adapter timed out after %d s" % ADAPTER_TIMEOUT
+            standard_output = adapter_run.stdout
+            diagnostic_output = adapter_run.stderr
+            if diagnostic_output and not diagnostic_output.endswith("\n"):
+                diagnostic_output += "\n"
+            diagnostic_output += "adapter timed out after %d s" % patience
         elif adapter_run is None:
             outcome = "unavailable"
             preflight_issue = adapter_error or "adapter could not start"
@@ -1110,7 +1255,14 @@ def entry_point(argv=None):
     adopt_parser.add_argument("--progress-path", required=True)
     adopt_parser.add_argument("--pr-number", required=True, type=int)
     adopt_parser.add_argument("--adapter", default=ADAPTER)
+    adopt_parser.add_argument("--auto", action="store_true")
     adopt_parser.set_defaults(func=run_adopt)
+    bind_parser = subparsers.add_parser("bind")
+    bind_parser.add_argument("--repo", default=".")
+    bind_parser.add_argument("--progress-path", required=True)
+    bind_parser.add_argument("--event-id", required=True)
+    bind_parser.add_argument("--adoption", required=True)
+    bind_parser.set_defaults(func=run_bind)
     parsed_args = parser.parse_args(argv)
     if not getattr(parsed_args, "func", None):
         parser.print_usage(sys.stderr)

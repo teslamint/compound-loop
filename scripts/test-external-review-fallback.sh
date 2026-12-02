@@ -148,12 +148,18 @@ if [ "$1" = "--version" ]; then printf '%%s\\n' "${CODERABBIT_SHIM_VERSION:-0.7.
 if [ "$1" = "review" ] && [ "$2" = "--help" ]; then printf '%%s\\n' "--agent   Emit structured findings for agents"; exit %(healthy)s; fi
 if [ "$1" = "review" ]; then
   if [ -n "${CODERABBIT_SHIM_FIXTURE:-}" ]; then cat "$CODERABBIT_SHIM_FIXTURE"; fi
+  if [ -n "${CODERABBIT_SHIM_HANG:-}" ]; then printf '%%s\\n' "partial diagnostic before hang" >&2; exec sleep "$CODERABBIT_SHIM_HANG"; fi
   exit "${CODERABBIT_SHIM_EXIT:-%(healthy)s}"
 fi
 exit %(broken)s
 ''' % {"healthy": healthy, "broken": broken}
 
 gh = '''#!/usr/bin/env bash
+if [ "$1" = "repo" ] && [ "$2" = "view" ]; then
+  if [ -n "${ERF_REPO_VIEW_EXIT:-}" ]; then printf '%%s\\n' "repo view failed" >&2; exit "$ERF_REPO_VIEW_EXIT"; fi
+  printf '%%s\\n' "${ERF_REPO_VISIBILITY:-PUBLIC}"
+  exit %(healthy)s
+fi
 if [ -n "${ERF_PR_HEAD:-}" ]; then
   current_sha="$ERF_PR_HEAD"
 else
@@ -738,6 +744,7 @@ publish_review_event() {
   local workspace digest
   workspace="$(mktemp -d "$FIXTURE/assets.XXXXXX")"
   render_event_assets "$repo" "$adoption_rel" "$transformation" "$workspace" "$event_id_arg" "$revision"
+  if [ -z "${ERF_SKIP_BIND:-}" ]; then bind_event "$repo" "$event_id_arg" "$adoption_rel" >/dev/null 2>&1; fi
   digest="$(publish_event_body "$repo" "$event_tag" "$(cat "$workspace/result.md")")"
   if [ "$transformation" = "started" ]; then
     append_review_event "$repo" "$event_id_arg" "$event_tag" started - - "$adoption_rel"
@@ -745,6 +752,12 @@ publish_review_event() {
     append_review_event "$repo" "$event_id_arg" "$event_tag" complete "$digest" "$workspace/inventory.json" "$adoption_rel"
   fi
   printf '%s' "$event_id_arg"
+}
+
+bind_event() {
+  # bind_event ESTATE EVENT_ID ADOPTION_REL: publish the allocation binding
+  # shipping Step 7 step 5 writes with the started row.
+  "$PYTHON" "$STATE" bind --repo "$1" --progress-path "$PROGRESS" --event-id "$2" --adoption "$3"
 }
 
 setup_adoption() {
@@ -1000,7 +1013,7 @@ case_distinct_rule_identities() {
   start_case same-line-findings-need-distinct-rule-ids
   setup_adoption twins moving agent-same-line.txt 022 dedup ""
   seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
-  "$PYTHON" - "$SETUP_REPO/$SETUP_ADOPTION" <<'PY'
+  if ! "$PYTHON" - "$SETUP_REPO/$SETUP_ADOPTION" <<'PY'
 import json
 import sys
 
@@ -1009,6 +1022,11 @@ labels = [item["fingerprint"]["rule_id"] for item in adoption["findings"]]
 if len(set(labels)) != len(labels) or any(not label for label in labels):
     raise SystemExit("adopted findings do not carry distinct rule ids: %r" % labels)
 PY
+  then
+    fail_case "rule id check exited nonzero"
+    finish_case
+    return
+  fi
   assert_decision "$SETUP_REPO" "$SETUP_INPUT" stuck local-fallback -
   finish_case
 }
@@ -1196,6 +1214,12 @@ if twins[0] == twins[1]:
 print("; ".join(problems))
 PY
 )"
+  local verdict_status=$?
+  if [ "$verdict_status" -ne 0 ]; then
+    fail_case "rule identity check exited $verdict_status"
+    finish_case
+    return
+  fi
   assert_equal "" "$verdict" "rule identity"
   finish_case
 }
@@ -1654,6 +1678,100 @@ case_never_waived() {
   finish_case
 }
 
+case_inline_json_over_name_limit() {
+  # An inline --input longer than a file name: CPython 3.9/3.10 raise
+  # ENAMETOOLONG from Path.is_file() unless inline JSON is recognised first.
+  start_case inline-json-over-name-limit
+  local repo interpreter padding inline error_file="$FIXTURE/inline.err"
+  repo="$(base_repository)"
+  interpreter="$(command -v python3.9 || command -v python3.10 || printf '%s' "$PYTHON")"
+  padding="$(printf 'x%.0s' $(seq 300))"
+  inline="{\"fetch_exit_status\":0,\"reviews\":0,\"threads\":0,\"bot_bucket\":null,\"pr_head\":\"$(current_head "$repo")\",\"local\":null,\"note\":\"$padding\"}"
+  captured_stdout="$("$interpreter" "$STATE" decide --repo "$repo" --progress-path "$PROGRESS" --input "$inline" 2>"$error_file")"
+  captured_status=$?
+  captured_stderr="$(cat "$error_file")"
+  assert_equal 0 "$captured_status" "inline exit ($interpreter; stderr=$captured_stderr)"
+  assert_equal not-applicable "$(decision_field class)" "class"
+  assert_equal satisfied "$(decision_field decision)" "decision"
+  finish_case
+}
+
+case_adapter_timeout_keeps_output() {
+  start_case adapter-timeout-keeps-raw-output
+  local repo raw error_file="$FIXTURE/timeout.err"
+  repo="$(clone_repository lingering moving)"
+  captured_stdout="$(PATH="$mock_bin:$PATH" ERF_TARGET_REPO="$repo" CODERABBIT_SHIM_FIXTURE="$DATA/agent-two-findings.txt" CODERABBIT_SHIM_HANG=30 EXTERNAL_REVIEW_STATE_TEST_NOW=allow-deterministic-clock EXTERNAL_REVIEW_STATE_TEST_ADAPTER_TIMEOUT=2 "$PYTHON" "$STATE" adopt --repo "$repo" --progress-path "$PROGRESS" --pr-number 021 --adapter coderabbit 2>"$error_file")"
+  captured_status=$?
+  assert_equal 0 "$captured_status" "adopt exit ($(cat "$error_file"))"
+  assert_equal failed "$(adopted_outcome)" "adopt outcome"
+  assert_equal "" "$(adopted_artifact)" "no adoption"
+  if [ -f "$repo/$ARTIFACT_ROOT/evidence/ship/coderabbit-1-adoption.json" ]; then fail_case "timed-out run minted an adoption"; fi
+  raw="$(cat "$repo/$ARTIFACT_ROOT/evidence/ship/coderabbit-1.raw.txt" 2>/dev/null)"
+  assert_contains "$raw" "In @calc.py at line 049, restore the sum." "stdout kept"
+  assert_contains "$raw" "partial diagnostic before hang" "stderr kept"
+  assert_contains "$raw" "adapter timed out after 2 s" "timeout note"
+  finish_case
+}
+
+case_event_adoption_rebound() {
+  # Two owned adoptions on one head: A (two findings) and B (one finding).
+  # The event was allocated bound to A; its row is later rebound to B while
+  # the lane result still lists both. The allocation binding refuses it.
+  start_case event-adoption-rebound-rejected
+  setup_adoption rebound-ab moving agent-two-findings.txt 049 full ""
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  capture_adoption "$SETUP_REPO" agent-second-finding.txt
+  if [ -z "$SETUP_ADOPTION" ]; then fail_case "adoption B failed"; fi
+  edit_event_field "$SETUP_REPO" "$SETUP_EVENT" source_adoption_path "$SETUP_ADOPTION"
+  edit_event_field "$SETUP_REPO" "$SETUP_EVENT" source_adoption_sha256 "$(file_hash "$SETUP_REPO/$SETUP_ADOPTION")"
+  refresh_decision_input rebound-ab "$SETUP_REPO" "$SETUP_HEAD" ""
+  assert_decision "$SETUP_REPO" "$SETUP_INPUT" stuck blocked manifest-digest-unowned
+  assert_equal "the event's adoption binding differs from the binding published at allocation" "$(decision_field next)" "next"
+  finish_case
+}
+
+case_event_binding_missing() {
+  # An event row bound to a real owned adoption but allocated without its
+  # allocation binding cannot prove the row was never rebound.
+  start_case event-allocation-binding-missing-rejected
+  SETUP_REPO="$(clone_repository arranged-unbound moving)"
+  SETUP_HEAD="$(current_head "$SETUP_REPO")"
+  capture_adoption "$SETUP_REPO" agent-two-findings.txt
+  if [ -z "$SETUP_ADOPTION" ]; then fail_case "adoption failed"; fi
+  SETUP_EVENT="standalone:external-cli:050"
+  ERF_SKIP_BIND=1 publish_review_event "$SETUP_REPO" "$(make_tag unbound event)" "$SETUP_EVENT" full "$SETUP_ADOPTION" >/dev/null
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  refresh_decision_input unbound "$SETUP_REPO" "$SETUP_HEAD" ""
+  SETUP_INPUT="$FIXTURE/unbound.decision.json"
+  assert_decision "$SETUP_REPO" "$SETUP_INPUT" stuck blocked manifest-digest-unowned
+  assert_equal "publish the event's allocation binding with external-review-state.py bind before deciding" "$(decision_field next)" "next"
+  finish_case
+}
+
+auto_consent_case() {
+  # auto_consent_case NAME VISIBILITY VIEW_EXIT EXPECTED_OUTCOME
+  local test_name="$1" visibility="$2" view_exit="$3" expected="$4" repo error_file
+  start_case "$test_name"
+  repo="$(clone_repository "consent-$test_name" moving)"
+  error_file="$FIXTURE/$test_name.err"
+  captured_stdout="$(PATH="$mock_bin:$PATH" ERF_TARGET_REPO="$repo" ERF_REPO_VISIBILITY="$visibility" ERF_REPO_VIEW_EXIT="$view_exit" CODERABBIT_SHIM_FIXTURE="$DATA/agent-two-findings.txt" "$PYTHON" "$STATE" adopt --repo "$repo" --progress-path "$PROGRESS" --pr-number 021 --adapter coderabbit --auto 2>"$error_file")"
+  captured_status=$?
+  assert_equal "$expected" "$(adopted_outcome)" "adopt outcome ($(cat "$error_file"))"
+  if [ "$expected" = consent-required ]; then
+    assert_equal 2 "$captured_status" "adopt exit"
+    assert_equal external-review-adapter-consent-required "$(json_field reason "$captured_stdout")" "reason"
+    if [ -d "$repo/$ARTIFACT_ROOT/evidence/ship" ]; then fail_case "adapter ran without consent"; fi
+  else
+    assert_equal 0 "$captured_status" "adopt exit"
+  fi
+  finish_case
+}
+
+case_auto_private() { auto_consent_case auto-private-repo-needs-consent PRIVATE "" consent-required; }
+case_auto_internal() { auto_consent_case auto-internal-repo-needs-consent INTERNAL "" consent-required; }
+case_auto_query_failed() { auto_consent_case auto-visibility-query-failed-needs-consent PUBLIC 1 consent-required; }
+case_auto_public() { auto_consent_case auto-public-repo-runs-adapter PUBLIC "" match; }
+
 exercise_everything() {
   simple_classification completed-reviews pending "2" "0" completed satisfied -
   simple_classification completed-threads pending "0" "2" completed satisfied -
@@ -1734,6 +1852,14 @@ exercise_everything() {
   case_ledger_fingerprint_yaml_block
   case_ledger_fingerprint_yaml_flow
   case_never_waived
+  case_inline_json_over_name_limit
+  case_adapter_timeout_keeps_output
+  case_event_adoption_rebound
+  case_event_binding_missing
+  case_auto_private
+  case_auto_internal
+  case_auto_query_failed
+  case_auto_public
 }
 
 create_template
