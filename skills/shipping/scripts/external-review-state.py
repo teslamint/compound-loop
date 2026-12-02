@@ -407,6 +407,7 @@ RESULT_MALFORMED = "the owned result is not a review-result/v1 header plus a rev
 RESULT_BODY_LENGTH = "the result header body_bytes does not match the bytes after the header"
 RESULT_BODY_DIGEST = "the result header body_sha256 does not match the bytes after the header"
 RESULT_BODY_MANIFEST = "the result header inventory disagrees with its review-body/v1 manifest"
+LEDGER_FINGERPRINT_SPELLING = "spell each object fingerprint in the ledger finding_inventory as one inline JSON object"
 
 
 def owned_result_inventory(path):
@@ -414,8 +415,8 @@ def owned_result_inventory(path):
 
     Returns ((header, normalized rows, header rows), None) or (None, problem).
     The reviewer's verdict is the review-body/v1 manifest that starts the body:
-    when the header carries body_bytes or body_sha256 they must bind the bytes
-    after the header line, and the header inventory must equal the manifest's
+    the header must carry body_bytes and body_sha256 binding the bytes after
+    the header line, and the header inventory must equal the manifest's
     findings by fingerprint/severity multiplicity.
     """
     try:
@@ -434,9 +435,11 @@ def owned_result_inventory(path):
         return None, RESULT_MALFORMED
     if not isinstance(body, dict) or body.get("schema") != "review-body/v1":
         return None, RESULT_MALFORMED
-    if "body_bytes" in header and header["body_bytes"] != len(body_blob):
+    if "body_bytes" not in header or "body_sha256" not in header:
+        return None, RESULT_MALFORMED
+    if header["body_bytes"] != len(body_blob):
         return None, RESULT_BODY_LENGTH
-    if "body_sha256" in header and header["body_sha256"] != hashlib.sha256(body_blob).hexdigest():
+    if header["body_sha256"] != hashlib.sha256(body_blob).hexdigest():
         return None, RESULT_BODY_DIGEST
     rows = header.get("finding_inventory")
     normalized = normalize_inventory(rows)
@@ -451,6 +454,23 @@ def owned_result_inventory(path):
 LEVELS = tuple("P%d" % position for position in range(4))
 RANKS = {level: position for position, level in enumerate(LEVELS)}
 FROM_ADAPTER = {"critical": LEVELS[0], "major": LEVELS[1]}
+
+
+def misspelled_fingerprint(entries):
+    """True when a ledger row spells its fingerprint as a YAML mapping.
+
+    The ledger contract spells an object fingerprint as one inline JSON object;
+    a block mapping parses to no value and a flow mapping stays a string.
+    """
+    if not isinstance(entries, list):
+        return False
+    for row in entries:
+        if not isinstance(row, dict):
+            continue
+        spelled = row.get("fingerprint")
+        if spelled is None or (isinstance(spelled, str) and spelled.startswith("{")):
+            return True
+    return False
 
 
 def severity_counts(items):
@@ -599,6 +619,8 @@ def closed_decision(ledger, payload, local_review, ledger_lines, fetched_pr_head
     event_record = next((page for page in parse_events(ledger.text) if page.get("id") == event_selector), None)
     if event_record is None:
         return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_UNOWNED, "persist the started standalone event before deciding")
+    if event_record.get("kind") != "standalone" or event_record.get("subject") != "external-cli":
+        return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_UNOWNED, "the event is not a standalone external-cli review; dispatch one bound to the adoption artifact")
     if event_record.get("state") != "complete":
         return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_UNOWNED, "complete the event result publication before deciding")
     bound_result_path = event_record.get("result_path")
@@ -626,21 +648,23 @@ def closed_decision(ledger, payload, local_review, ledger_lines, fetched_pr_head
         conclusion["result_pr_head"] = result_header.get("reviewed_head")
         conclusion["pr_head"] = fetched_pr_head
         return conclusion
-    ledger_rows = normalize_inventory(event_record.get("finding_inventory"))
+    ledger_inventory = event_record.get("finding_inventory")
+    if misspelled_fingerprint(ledger_inventory):
+        return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_UNOWNED, LEDGER_FINGERPRINT_SPELLING)
+    ledger_rows = normalize_inventory(ledger_inventory)
     if ledger_rows is None or ledger_rows != result_rows:
         return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_UNOWNED, "the ledger inventory disagrees with the journal-owned result bytes")
 
+    # The event alone selects the adoption; a caller-built path may only agree.
     bound_adoption = event_record.get("source_adoption_path")
-    if not isinstance(bound_adoption, str):
-        bound_adoption = None
-    if bound_adoption is not None and isinstance(adoption_selector, str) and bound_adoption != adoption_selector:
+    announced_adoption = event_record.get("source_adoption_sha256")
+    if not isinstance(bound_adoption, str) or not isinstance(announced_adoption, str):
+        return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_UNOWNED, "the event must bind source_adoption_path and source_adoption_sha256 to the adoption artifact")
+    if isinstance(adoption_selector, str) and bound_adoption != adoption_selector:
         return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_UNOWNED, "the adoption path differs from the event's bound source")
-    adoption_selector = bound_adoption if bound_adoption is not None else adoption_selector
-    if not isinstance(adoption_selector, str):
-        return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_UNOWNED, "provide the adoption artifact path")
-    adoption_file = Path(adoption_selector)
+    adoption_file = Path(bound_adoption)
     if not adoption_file.is_absolute():
-        adoption_file = ledger.repository / adoption_selector
+        adoption_file = ledger.repository / bound_adoption
     repository_root = ledger.repository.resolve()
     artifact_scope = (ledger.repository / ledger.artifact_root).resolve()
     try:
@@ -659,8 +683,7 @@ def closed_decision(ledger, payload, local_review, ledger_lines, fetched_pr_head
         return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_UNOWNED, "publish the adoption artifact through the packaged publisher")
     if ledger.owned_digests[scoped_adoption] != adoption_digest:
         return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_UNOWNED, "the adoption artifact no longer matches its journal digest")
-    announced_adoption = event_record.get("source_adoption_sha256")
-    if isinstance(announced_adoption, str) and announced_adoption != adoption_digest:
+    if announced_adoption != adoption_digest:
         return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_UNOWNED, "the event binds a different adoption digest")
     try:
         adoption_document = json.loads(adoption_blob.decode("utf-8"))

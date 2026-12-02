@@ -120,6 +120,8 @@ review_events:
     result_sha256: <64-char lowercase SHA-256 or null while started>
     outcome: clean | actionable | blocked | null  # null only while started
     finding_inventory: []               # [{fingerprint: <stable ID>, severity: P0 | P1 | P2 | P3, source: structured | review-body | outside-diff}]
+                                        # an object fingerprint (an adopted external-cli finding) is spelled as one inline JSON object,
+                                        # e.g. `- fingerprint: {"path":"calc.py","line":4,"rule_id":"adoption-<h>"}`; a nested or flow YAML mapping blocks `decide`
     source_review_event: <event ID for fix, otherwise null>
     re_review_of: <prior unit, final, or standalone event ID; otherwise null>
     source_adoption_path: <immutable legacy-source adoption path or null>

@@ -109,6 +109,7 @@ def write(name, rows):
 two = list(primary) + [completion(len(primary))]
 write("agent-two-findings.txt", two)
 write("agent-no-marker.txt", primary)
+write("agent-second-finding.txt", [primary[1], completion(1)])
 write("agent-empty.txt", [completion(0)])
 # Untrusted prose carries the compact zero marker; the completion line spells
 # it with a separating space, so only a line-scoped check recognises a genuine
@@ -389,7 +390,7 @@ elif transformation == "dedup":
         elif grades[row["severity"]] > grades[folded[slot]["severity"]]:
             folded[slot] = row
     ordered = [folded[key] for key in order]
-elif transformation not in ("full", "results-hidden", "started", "body-downgrade", "body-foreign", "body-digest-forged", "body-length-forged"):
+elif transformation not in ("full", "results-hidden", "started", "body-downgrade", "body-foreign", "body-digest-forged", "body-length-forged", "body-unbound", "body-digest-unbound", "body-length-unbound"):
     raise SystemExit("unknown event transformation %s" % transformation)
 
 document_rows = [] if transformation == "results-hidden" else ordered
@@ -433,6 +434,12 @@ if transformation == "body-digest-forged":
     header["body_sha256"] = "0" * 64
 elif transformation == "body-length-forged":
     header["body_bytes"] += 1
+elif transformation == "body-unbound":
+    del header["body_bytes"], header["body_sha256"]
+elif transformation == "body-digest-unbound":
+    del header["body_sha256"]
+elif transformation == "body-length-unbound":
+    del header["body_bytes"]
 document = json.dumps(header, separators=(",", ":")) + "\n" + body_text
 with open(directory + "/result.md", "w", encoding="utf-8") as stream:
     stream.write(document)
@@ -1131,7 +1138,7 @@ case_unowned_adoption_copy() {
   cp "$SETUP_REPO/$SETUP_ADOPTION" "$SETUP_REPO/$copy"
   mutate_adoption "$SETUP_REPO" "$copy" drop-first
   edit_event_field "$SETUP_REPO" "$SETUP_EVENT" source_adoption_path "$copy"
-  edit_event_field "$SETUP_REPO" "$SETUP_EVENT" source_adoption_sha256 null
+  edit_event_field "$SETUP_REPO" "$SETUP_EVENT" source_adoption_sha256 "$(file_hash "$SETUP_REPO/$copy")"
   SETUP_ADOPTION="$copy"
   refresh_decision_input orphan "$SETUP_REPO" "$SETUP_HEAD" ""
   assert_decision "$SETUP_REPO" "$SETUP_INPUT" stuck blocked manifest-digest-unowned
@@ -1191,6 +1198,184 @@ PY
 )"
   assert_equal "" "$verdict" "rule identity"
   finish_case
+}
+
+case_body_binding_absent() {
+  result_guard_case body-binding-absent-rejected 038 body-unbound "the owned result is not a review-result/v1 header plus a review-body/v1 line"
+}
+
+case_body_digest_absent() {
+  result_guard_case body-digest-absent-rejected 039 body-digest-unbound "the owned result is not a review-result/v1 header plus a review-body/v1 line"
+}
+
+case_body_length_absent() {
+  result_guard_case body-length-absent-rejected 045 body-length-unbound "the owned result is not a review-result/v1 header plus a review-body/v1 line"
+}
+
+case_null_adoption_digest() {
+  # The event's path is rebound to the owned same-head subset adoption 2 and
+  # its digest nulled; local agrees. Only the required digest refuses it.
+  start_case null-adoption-digest-rejected
+  setup_adoption null-digest moving agent-two-findings.txt 046 drop ""
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  capture_adoption "$SETUP_REPO" agent-second-finding.txt
+  if [ -z "$SETUP_ADOPTION" ]; then fail_case "subset adoption failed"; fi
+  edit_event_field "$SETUP_REPO" "$SETUP_EVENT" source_adoption_path "$SETUP_ADOPTION"
+  edit_event_field "$SETUP_REPO" "$SETUP_EVENT" source_adoption_sha256 null
+  refresh_decision_input null-digest "$SETUP_REPO" "$SETUP_HEAD" ""
+  assert_decision "$SETUP_REPO" "$SETUP_INPUT" stuck blocked manifest-digest-unowned
+  assert_equal "the event must bind source_adoption_path and source_adoption_sha256 to the adoption artifact" "$(decision_field next)" "next"
+  finish_case
+}
+
+case_null_adoption_path() {
+  # The event keeps a digest (of the same-head subset adoption 2) but its path
+  # is nulled; local names adoption 2. Only the required path refuses it.
+  start_case null-adoption-path-rejected
+  setup_adoption null-path moving agent-two-findings.txt 047 drop ""
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  capture_adoption "$SETUP_REPO" agent-second-finding.txt
+  if [ -z "$SETUP_ADOPTION" ]; then fail_case "subset adoption failed"; fi
+  edit_event_field "$SETUP_REPO" "$SETUP_EVENT" source_adoption_path null
+  edit_event_field "$SETUP_REPO" "$SETUP_EVENT" source_adoption_sha256 "$(file_hash "$SETUP_REPO/$SETUP_ADOPTION")"
+  refresh_decision_input null-path "$SETUP_REPO" "$SETUP_HEAD" ""
+  assert_decision "$SETUP_REPO" "$SETUP_INPUT" stuck blocked manifest-digest-unowned
+  assert_equal "the event must bind source_adoption_path and source_adoption_sha256 to the adoption artifact" "$(decision_field next)" "next"
+  finish_case
+}
+
+case_null_adoption_binding_swap() {
+  # Adoption 1 carries A and B; a rerun on the same head adopts only B. The
+  # lane dropped A. With the event's adoption binding nulled, a caller-built
+  # local.adoption_path naming adoption 2 must not choose the adoption.
+  start_case null-adoption-binding-swap-rejected
+  setup_adoption null-swap moving agent-two-findings.txt 040 drop ""
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  capture_adoption "$SETUP_REPO" agent-second-finding.txt
+  if [ -z "$SETUP_ADOPTION" ]; then fail_case "subset adoption failed"; fi
+  edit_event_field "$SETUP_REPO" "$SETUP_EVENT" source_adoption_path null
+  edit_event_field "$SETUP_REPO" "$SETUP_EVENT" source_adoption_sha256 null
+  refresh_decision_input null-swap "$SETUP_REPO" "$SETUP_HEAD" ""
+  assert_decision "$SETUP_REPO" "$SETUP_INPUT" stuck blocked manifest-digest-unowned
+  assert_equal "the event must bind source_adoption_path and source_adoption_sha256 to the adoption artifact" "$(decision_field next)" "next"
+  finish_case
+}
+
+case_supplied_adoption_path_differs() {
+  # The event binds adoption 1; local.adoption_path names a same-head subset
+  # adoption 2. The supplied path may only agree with the binding.
+  start_case supplied-adoption-path-differs-rejected
+  setup_adoption path-differs moving agent-two-findings.txt 044 drop ""
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  capture_adoption "$SETUP_REPO" agent-second-finding.txt
+  if [ -z "$SETUP_ADOPTION" ]; then fail_case "subset adoption failed"; fi
+  refresh_decision_input path-differs "$SETUP_REPO" "$SETUP_HEAD" ""
+  assert_decision "$SETUP_REPO" "$SETUP_INPUT" stuck blocked manifest-digest-unowned
+  assert_equal "the adoption path differs from the event's bound source" "$(decision_field next)" "next"
+  finish_case
+}
+
+wrong_event_case() {
+  # wrong_event_case NAME EVENT_ID: an event other than standalone:external-cli
+  # with an owned result on the fetched head and a zero-findings adoption; no
+  # external-cli lane reviewed the adoption.
+  local test_name="$1"
+  start_case "$test_name"
+  SETUP_REPO="$(clone_repository "arranged-$test_name" moving)"
+  SETUP_HEAD="$(current_head "$SETUP_REPO")"
+  capture_adoption "$SETUP_REPO" agent-empty.txt
+  if [ -z "$SETUP_ADOPTION" ]; then fail_case "adoption failed"; fi
+  SETUP_EVENT="$2"
+  publish_review_event "$SETUP_REPO" "$(make_tag "$test_name" event)" "$SETUP_EVENT" full "$SETUP_ADOPTION" >/dev/null
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  refresh_decision_input "$test_name" "$SETUP_REPO" "$SETUP_HEAD" zeros
+  assert_decision "$SETUP_REPO" "$FIXTURE/$test_name.decision.json" stuck blocked manifest-digest-unowned
+  assert_equal "the event is not a standalone external-cli review; dispatch one bound to the adoption artifact" "$(decision_field next)" "next"
+  finish_case
+}
+
+case_wrong_event_kind() {
+  wrong_event_case wrong-event-kind-rejected final:branch:1
+}
+
+case_wrong_event_kind_same_subject() {
+  wrong_event_case wrong-event-kind-same-subject-rejected final:external-cli:1
+}
+
+case_wrong_event_subject() {
+  wrong_event_case wrong-event-subject-rejected standalone:branch:1
+}
+
+respell_inventory() {
+  # respell_inventory ESTATE EVENT_ID STYLE: rewrite the event's inline
+  # finding_inventory as a block list whose object fingerprints are spelled
+  # json (one inline JSON object), block (a nested YAML mapping), or flow
+  # (a YAML flow mapping).
+  "$PYTHON" - "$1/$PROGRESS" "$2" "$3" <<'PY'
+import json
+import sys
+
+book, event_id, style = sys.argv[1:]
+rows = open(book, encoding="utf-8").read().splitlines()
+
+def scalar(value):
+    return "null" if value is None else str(value)
+
+inside = False
+for index, row in enumerate(rows):
+    if row.startswith("  - id: "):
+        inside = row == "  - id: " + event_id
+        continue
+    if inside and row.startswith("    finding_inventory: "):
+        inventory = json.loads(row.split(": ", 1)[1])
+        break
+else:
+    raise SystemExit("inline finding_inventory not found for %s" % event_id)
+spelled = ["    finding_inventory:"]
+for item in inventory:
+    fingerprint = item["fingerprint"]
+    if style == "json":
+        spelled.append("      - fingerprint: " + json.dumps(fingerprint, separators=(",", ":")))
+    elif style == "block":
+        spelled.append("      - fingerprint:")
+        spelled.extend("          %s: %s" % (key, scalar(fingerprint[key])) for key in ("path", "line", "rule_id"))
+    elif style == "flow":
+        spelled.append("      - fingerprint: {%s}" % ", ".join("%s: %s" % (key, scalar(fingerprint[key])) for key in ("path", "line", "rule_id")))
+    else:
+        raise SystemExit("unknown spelling %s" % style)
+    spelled.append("        severity: %s" % item["severity"])
+    spelled.append("        source: %s" % item["source"])
+rows[index:index + 1] = spelled
+open(book, "w", encoding="utf-8").write("\n".join(rows) + "\n")
+PY
+}
+
+spelling_case() {
+  # spelling_case NAME EVENT_SUFFIX STYLE DECISION REASON NEXT_OR_DASH
+  local test_name="$1" id_suffix="$2" style="$3" decision="$4" reason="$5" reminder="$6"
+  start_case "$test_name"
+  setup_adoption "$test_name" moving agent-two-findings.txt "$id_suffix" full ""
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  respell_inventory "$SETUP_REPO" "$SETUP_EVENT" "$style"
+  assert_decision "$SETUP_REPO" "$SETUP_INPUT" stuck "$decision" "$reason"
+  if [ "$reminder" != "-" ]; then
+    assert_equal "$reminder" "$(decision_field next)" "$test_name next"
+  fi
+  finish_case
+}
+
+case_ledger_fingerprint_json_object() {
+  spelling_case ledger-fingerprint-json-object-accepted 041 json local-fallback - -
+}
+
+case_ledger_fingerprint_yaml_block() {
+  spelling_case ledger-fingerprint-yaml-block-rejected 042 block blocked manifest-digest-unowned \
+    "spell each object fingerprint in the ledger finding_inventory as one inline JSON object"
+}
+
+case_ledger_fingerprint_yaml_flow() {
+  spelling_case ledger-fingerprint-yaml-flow-rejected 043 flow blocked manifest-digest-unowned \
+    "spell each object fingerprint in the ledger finding_inventory as one inline JSON object"
 }
 
 case_manifest_path() {
@@ -1511,6 +1696,19 @@ exercise_everything() {
   case_unowned_adoption_copy
   case_event_adoption_digest_mismatch
   case_rule_id_stable_across_adoptions
+  case_body_binding_absent
+  case_body_digest_absent
+  case_body_length_absent
+  case_null_adoption_binding_swap
+  case_null_adoption_digest
+  case_null_adoption_path
+  case_supplied_adoption_path_differs
+  case_wrong_event_kind
+  case_wrong_event_kind_same_subject
+  case_wrong_event_subject
+  case_ledger_fingerprint_json_object
+  case_ledger_fingerprint_yaml_block
+  case_ledger_fingerprint_yaml_flow
   case_never_waived
 }
 
