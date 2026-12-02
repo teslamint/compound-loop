@@ -617,19 +617,24 @@ anchor_form_case() {
   # anchor_form_case NAME CLAUSE_TEMPLATE EXPECTED_STATUS REASON_FRAGMENT [PREREQ_STATUS]
   # Code lands before the probe; CLAUSE_TEMPLATE expands %B (base before the
   # unit), %C (the pre-probe code commit), and %D (a second pre-probe commit),
-  # each abbreviated to seven characters. PREREQ_STATUS, when given, is the
-  # expected status of prerequisite P1 itself.
+  # each abbreviated to seven characters, and %X (a commit landed after the
+  # probe). The template also applies to REASON_FRAGMENT. PREREQ_STATUS, when
+  # given, is the expected status of prerequisite P1 itself.
   local name="$1" template="$2" expected="$3" fragment="$4" prereq_status="${5:-}"
   begin "$name"
-  local repo before coded second clause
+  local repo before coded second later clause
   repo="$(fixture_default "$name")"
   before="$(git -C "$repo" rev-parse HEAD)"
   coded="$(commit_label "$repo" prior-code.txt 'pre-probe code')"
   second="$(commit_label "$repo" prior-code-2.txt 'second pre-probe code')"
   record_both "$repo"
+  later="$(commit_label "$repo" post-probe.txt 'post-probe code')"
   clause="${template//%B/${before:0:7}}"
   clause="${clause//%C/${coded:0:7}}"
   clause="${clause//%D/${second:0:7}}"
+  clause="${clause//%X/${later:0:7}}"
+  fragment="${fragment//%C/${coded:0:7}}"
+  fragment="${fragment//%D/${second:0:7}}"
   printf -- '- 2026-09-09T01:00:00Z implement: Unit 3: complete (%s); review clean\n' "$clause" >>"$repo/$PROGRESS"
   check_eq "$expected" "$(check_status "$repo" U3)" "check U3"
   check_eq "$expected" "$(audit_field "$repo" U3 status)" "audit U3"
@@ -675,6 +680,51 @@ case_anchor_no_commit() {
     'Unit 3: complete commits clause "commits pending review": no commit is named'
 }
 
+case_anchor_prose_and_item() {
+  anchor_form_case anchor-prose-item-with-commits-invalid 'commits %X, %C and %D, review clean' invalid \
+    'the list ends at prose "%C and %D" but the clause still names %C'
+}
+
+case_anchor_inner_parenthesis() {
+  anchor_form_case anchor-inner-parenthesis-invalid 'commits %X, %C (fixup)' invalid \
+    'the list ends at prose "%C (fixup" but the clause still names %C'
+}
+
+case_anchor_commit_after_prose() {
+  anchor_form_case anchor-commit-after-prose-item-invalid 'commits %X, then also, %C' invalid \
+    'the list ends at prose "then also" but the clause still names %C'
+}
+
+case_anchor_prose_without_commits() {
+  anchor_form_case anchor-prose-item-without-commits-late 'commits %C, %D, review clean' late ""
+}
+
+case_record_restore_remedy() {
+  # Follow the documented remedy for a damaged record end to end: the reason
+  # names the record and its journal digest, record refuses while the record
+  # is damaged, and restoring the bytes to that digest clears invalid.
+  begin record-restore-remedy
+  local repo record saved reason digest restored
+  repo="$(fixture_default record-restore-remedy)"
+  record_both "$repo"
+  record="$repo/$ARTIFACT_ROOT/evidence/U1/probe-P1-1.md"
+  saved="$FIXTURE/record-restore-remedy.saved"
+  cp "$record" "$saved"
+  printf 'tampered\n' >>"$record"
+  reason="$(check_field "$repo" U3 reason)"
+  digest="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$saved")"
+  check_contains "$reason" "restore $ARTIFACT_ROOT/evidence/U1/probe-P1-1.md to sha256 $digest" "check reason names the restore"
+  gate "$repo" record --probe P1 >/dev/null 2>&1
+  check_eq "2" "$?" "record refuses while the record is damaged"
+  check_eq "invalid" "$(check_status "$repo" U3)" "check U3 while damaged"
+  cp "$saved" "$record"
+  restored="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$record")"
+  check_eq "$digest" "$restored" "restored digest"
+  check_eq "pass" "$(check_status "$repo" U3)" "check U3 after restore"
+  check_eq "" "$(check_field "$repo" U3 reason)" "no reason after restore"
+  end
+}
+
 case_record_symlink_rejected() {
   begin record-symlink-rejected
   local repo record
@@ -700,6 +750,7 @@ case_audit_owner_invalid() {
   rm -f "$record.bak"
   check_eq '["P2"]' "$(audit_field "$repo" U1 owner_stamped)" "audit owner_stamped after tamper"
   check_eq '["P1"]' "$(audit_field "$repo" U1 owner_invalid)" "audit owner_invalid"
+  check_contains "$(audit_field "$repo" U1 reason)" "P1: published record does not match its journal digest; restore $ARTIFACT_ROOT/evidence/U1/probe-P1-1.md to sha256" "audit owner reason"
   check_eq "invalid" "$(audit_field "$repo" U1 status)" "audit U1"
   end
 }
@@ -934,6 +985,11 @@ case_anchor_stale_sha_first
 case_anchor_three_dot_range
 case_anchor_symbolic_ref
 case_anchor_no_commit
+case_anchor_prose_and_item
+case_anchor_inner_parenthesis
+case_anchor_commit_after_prose
+case_anchor_prose_without_commits
+case_record_restore_remedy
 case_record_symlink_rejected
 case_audit_owner_invalid
 case_unavailable_without_fallback

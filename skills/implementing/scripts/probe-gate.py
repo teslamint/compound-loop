@@ -61,6 +61,7 @@ FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 UNIT_COMPLETE = re.compile(r"Unit\s+(?:U)?(\d+):\s*complete\b(.*)", re.IGNORECASE)
 COMMITS_CLAUSE = re.compile(r"\bcommits?\s+([^)\n]+)", re.IGNORECASE)
 COMMIT_TOKEN = re.compile(r"[0-9a-fA-F]{4,40}\Z")
+COMMIT_WORD = re.compile(r"(?<![0-9A-Za-z])[0-9a-fA-F]{4,40}(?![0-9A-Za-z])")
 RANGE_ITEM = re.compile(r"(\S+?)\s*(\.{2,})\s*(\S+)\Z")
 SINGLE_ITEM = re.compile(r"\S+\Z")
 
@@ -100,7 +101,9 @@ def expand_commit_expression(repo, expression):
     """Resolve the ``commits`` tail of one ledger completion line.
 
     Returns ``(commits, problems)``. The list ends at ``;`` or at the first
-    comma-separated item that is prose (whitespace other than around ``..``).
+    comma-separated item that is prose (whitespace other than around ``..``);
+    a hexadecimal word in that prose item or later before ``;`` is reported,
+    because it would otherwise drop out of the list unseen.
     Accepted items are abbreviated or full hexadecimal revisions and ``A..B``
     ranges in either orientation, with optional whitespace around ``..``.
     Range bases are excluded because they name the predecessor lineage, not
@@ -110,10 +113,14 @@ def expand_commit_expression(repo, expression):
     """
     commits = set()
     problems = []
-    for item in expression.split(";", 1)[0].split(","):
+    items = expression.split(";", 1)[0].split(",")
+    for position, item in enumerate(items):
         item = item.strip()
         ranged = RANGE_ITEM.match(item)
         if ranged is None and SINGLE_ITEM.match(item) is None:
+            stray = COMMIT_WORD.search(",".join(items[position:]))
+            if stray is not None:
+                problems.append('the list ends at prose "%s" but the clause still names %s' % (item, stray.group(0)))
             break
         if ranged is not None and ranged.group(2) != "..":
             problems.append("%s is not an A..B range" % item)
@@ -417,7 +424,13 @@ class Context(object):
         evidence = "%s/%s" % (self.root, key)
 
         def damaged(reason):
-            return {"_invalid": True, "_attempt": attempt, "_path": evidence, "_reason": reason}
+            return {
+                "_invalid": True,
+                "_attempt": attempt,
+                "_path": evidence,
+                "_reason": reason,
+                "_digest": self.owned.get(key),
+            }
 
         if path.is_symlink() or not path.is_file():
             return damaged("published record is not a regular file")
@@ -498,6 +511,21 @@ def parse_list(value):
     return [item.strip() for item in value.split(",") if item.strip()]
 
 
+def damage_reason(probe_id, record):
+    """Name a damaged record and the only remedy the publisher permits.
+
+    The publisher refuses every publication while an owned final fails its
+    digest, so ``record`` cannot run first; the record's bytes must return to
+    the journal digest.
+    """
+    return "%s: %s; restore %s to sha256 %s, then rerun the gate" % (
+        probe_id,
+        record.get("_reason"),
+        record.get("_path"),
+        record.get("_digest"),
+    )
+
+
 def worst(statuses):
     for name in PRECEDENCE:
         if name in statuses:
@@ -548,7 +576,7 @@ def unit_report(ctx, unit_id):
                     }
                 )
                 statuses.append("invalid")
-                reasons.append("%s: %s" % (prereq, record.get("_reason")))
+                reasons.append(damage_reason(prereq, record))
                 continue
             outcome = record.get("outcome", "")
             fallback_used = record.get("fallback_used", "false") == "true"
@@ -625,6 +653,7 @@ def command_audit(args):
             row["status"] = "unbriefed"
         owner_stamped = []
         owner_invalid = []
+        owner_reasons = []
         for probe_id in ctx.units[unit_id].probes:
             record = ctx.latest_record(probe_id)
             if record is None:
@@ -633,6 +662,7 @@ def command_audit(args):
                 # A damaged owned record carries no trustworthy late_for, so
                 # surface it instead of dropping it from owner_stamped.
                 owner_invalid.append(probe_id)
+                owner_reasons.append(damage_reason(probe_id, record))
                 continue
             if unit_id in parse_list(record.get("late_for", "[]")):
                 owner_stamped.append(probe_id)
@@ -640,6 +670,7 @@ def command_audit(args):
         if owner_invalid:
             row["owner_invalid"] = owner_invalid
             row["status"] = "invalid"
+            row["reason"] = "; ".join(([row["reason"]] if row.get("reason") else []) + owner_reasons)
         sys.stdout.write(json.dumps(row) + "\n")
     return 0
 
