@@ -32,8 +32,8 @@ comparison. The plan enumerates the eight `check` statuses including
 ## Discovered contradiction
 
 Counterexamples reproduced by final branch reviews `final:branch:1` (points
-1–6) and `final:branch:2` (points 7–10) against artefacts jointly believed
-immutable:
+1–6), `final:branch:2` (points 7–10), and `final:branch:3` (points 11–14)
+against artefacts jointly believed immutable:
 
 1. `decide` read `source_adoption_path` straight from disk. Editing severity,
    dropping a finding, or emptying the list after `adopt` turned a violating
@@ -82,6 +82,28 @@ immutable:
     gate returned `pass` without a diagnostic. A tampered record that no unit
     lists as a prerequisite also vanished from its owner's `owner_stamped`
     in `audit` with the owner row still `pass`.
+11. `decide` used the event's `source_adoption_path` only when it was
+    non-null and otherwise fell back to the caller-built
+    `local.adoption_path`, skipping the event digest check when
+    `source_adoption_sha256` was `null`. With adoption 1 (findings A and B)
+    and a same-head rerun adoption 2 (B only), a lane result that dropped A
+    returned `local-fallback` once the event's binding was nulled and
+    `local.adoption_path` named adoption 2. `decide` also never checked the
+    event's kind, so a `final:branch:N` event with an owned result on the
+    fetched head plus a zero-findings adoption returned `local-fallback`
+    although no external-cli lane reviewed that adoption.
+12. The fix for point 10 ended the commits list silently at the first prose
+    item, discarding the commits inside it. `commits <post>, <pre> and
+    <pre2>, review clean` and `commits <post>, <pre> (fixup)` attributed only
+    the post-probe commit and returned `pass` with no `reason`.
+13. The Step 1a remedy for a damaged probe record ("run `record` again")
+    cannot run: the publisher refuses every publication while any owned
+    final fails its digest (`artifact ownership: owned final invalid …`), so
+    `record` exits 2 and the unit stays `invalid`.
+14. The result header's `body_bytes`/`body_sha256` were checked only when
+    present, and the ledger's spelling of an object fingerprint was
+    unspecified: the nested and flow YAML mappings both false-blocked with
+    "the ledger inventory disagrees with the journal-owned result bytes".
 
 Together these defeated every stated assurance while all headline tests were
 green: the guarantees rested on artefact properties the readers never read.
@@ -90,12 +112,20 @@ green: the guarantees rested on artefact properties the readers never read.
 
 Normative for this loop:
 
-1. **Adoption ownership precedes parsing.** After confining the adoption path
-   to the run scope, require its journal key to exist and its SHA-256 to equal
-   the journal digest; when present, also require the event's
-   `source_adoption_sha256` to match. Violations return `blocked` /
+1. **Adoption ownership precedes parsing.** The event alone selects the
+   adoption. Require the event's `kind` to be `standalone` and its `subject`
+   to be `external-cli`, and require non-null `source_adoption_path` and
+   `source_adoption_sha256`; a caller-built `local.adoption_path`, when
+   supplied, must equal the bound path and is never used in its place. After
+   confining the bound path to the run scope, require its journal key to
+   exist, its SHA-256 to equal the journal digest, and that digest to equal
+   the event's `source_adoption_sha256`. Violations return `blocked` /
    `manifest-digest-unowned` before any finding comparison, fulfilling
-   self-review fixture 3.
+   self-review fixture 3; the wrong kind's `next` is "the event is not a
+   standalone external-cli review; dispatch one bound to the adoption
+   artifact" and a missing binding's is "the event must bind
+   source_adoption_path and source_adoption_sha256 to the adoption
+   artifact".
 2. **Heads are welded.** The owned result header must name this event:
    `header.event_id` other than the event's `id` returns `blocked` /
    `manifest-digest-unowned` with `result_event_id` disclosed, and
@@ -106,14 +136,22 @@ Normative for this loop:
    `event_pr_head`, `pr_head`), directing re-entry on the fetched head. A
    review of another head can never certify this one.
 3. **Bytes govern.** Parse the owned result as a `review-result/v1` header line
-   plus a `review-body/v1` manifest line that starts the body. When the header
-   carries `body_bytes` or `body_sha256`, each must equal the length or
-   SHA-256 of the bytes after the header line. Reduce the header inventory and
-   the manifest's `findings` to fingerprint/severity multiplicities and
-   require them equal, then require the ledger inventory to equal the header
-   exactly. Any mismatch returns `blocked` / `manifest-digest-unowned` with a
-   `next` naming the failed comparison; the guard's severity pool comes from
-   the owned rows only.
+   plus a `review-body/v1` manifest line that starts the body. The header must
+   carry both `body_bytes` and `body_sha256`; a header missing either is
+   malformed. Each must equal the length or SHA-256 of the bytes after the
+   header line. Reduce the header inventory and the manifest's `findings` to
+   fingerprint/severity multiplicities and require them equal. Then reduce
+   the ledger inventory the same way and require it equal to the header's:
+   the comparison is by fingerprint/severity multiplicity only, so row order
+   and each row's `source` are not compared. The ledger spells an object
+   fingerprint as one inline JSON object
+   (`- fingerprint: {"path":…,"line":…,"rule_id":…}`), the form recorded in
+   `skills/release-loop/references/progress-schema.md`; a nested YAML block
+   mapping or a YAML flow mapping is refused with `next` "spell each object
+   fingerprint in the ledger finding_inventory as one inline JSON object".
+   Any mismatch returns `blocked` / `manifest-digest-unowned` with a `next`
+   naming the failed comparison; the guard's severity pool comes from the
+   owned rows only.
 4. **Identity derives from content.** Each adopted finding receives
    `rule_id = "adoption-<h>"`, where `<h>` is the first 16 hexadecimal
    characters of the SHA-256 of the finding line's JSON object re-serialised
@@ -135,8 +173,14 @@ Normative for this loop:
    `git rev-list` from the older to the newer tip, and the older base never
    contributes. An item that is not hexadecimal (a symbolic ref such as
    `HEAD~0`), an `A...B` range, or a revision that does not resolve is skipped
-   while the remaining items still attribute. When any item is skipped, the
-   clause names no commit, or the completion line carries no commits clause,
+   while the remaining items still attribute. A prose item that ends the list
+   is checked too: when it, or any later text before `;` or `)`, contains a
+   hexadecimal word of 4–40 characters, the commits it names would drop out
+   unseen, so a problem is recorded. An all-hexadecimal English word such as
+   `added` or `faced` in that position also records one; that prose belongs
+   after `;`. When any item is skipped, the prose
+   terminator still names a revision, the clause names no commit, or the
+   completion line carries no commits clause,
    `check` and `audit` report the unit `invalid` with a `reason` quoting the
    clause. Only a unit that lists `Prerequisites:` consults its anchor. Report
    prose confers no attribution — reports may still inform humans but cannot
@@ -148,7 +192,13 @@ Normative for this loop:
    failed check, so a doctored `late_for` or `outcome` cannot buy a pass. In
    `audit`, a damaged record of a probe the unit owns is listed in the row's
    `owner_invalid` field and sets the row `invalid` instead of dropping out
-   of `owner_stamped`.
+   of `owner_stamped`. Because the publisher refuses every publication while
+   an owned final is damaged, `record` cannot publish a new attempt; the
+   `reason` therefore ends "restore <record path> to sha256 <journal
+   digest>, then rerun the gate", and the implementing Step 1a remedy is to
+   put the original bytes back at that path (checked with `shasum -a 256`),
+   or to block with `probe-record-damaged` when they cannot be recovered. The
+   journal is never edited, and the publisher's global check is unchanged.
 
 Items 2, 4, 5 and 6 are behavioural refinements absent from the sealed plan;
 item 5 narrowly narrows the spec's "report or its ledger" attribution source,
@@ -170,10 +220,18 @@ shapes.
   event; publish and bind this event's own result", with
   `result_event_id` disclosed. Owned result header naming another reviewed
   head: `stuck` / `stale` with `result_pr_head` disclosed.
-- Owned result inventory disagreeing with the ledger, a body manifest
-  disagreeing with the header, or `body_bytes`/`body_sha256` disagreeing with
-  the body: `blocked` / `manifest-digest-unowned`; malformed or body-less
-  result documents likewise.
+- Owned result inventory disagreeing with the ledger by
+  fingerprint/severity multiplicity, a body manifest disagreeing with the
+  header, `body_bytes`/`body_sha256` disagreeing with the body, or a header
+  missing either field: `blocked` / `manifest-digest-unowned`; malformed or
+  body-less result documents likewise. Reordered ledger rows or a rewritten
+  `source` do not change the decision.
+- A ledger object fingerprint spelled as a nested or flow YAML mapping:
+  `blocked` / `manifest-digest-unowned` naming the inline JSON spelling; the
+  inline JSON spelling yields `local-fallback`.
+- An event other than `standalone:external-cli`, or one whose
+  `source_adoption_path` or `source_adoption_sha256` is `null`: `blocked` /
+  `manifest-digest-unowned`, whatever `local.adoption_path` names.
 - Two same-line adopted findings possess distinct non-empty `rule_id`s; a
   conforming lane inventory containing both yields `local-fallback`, and
   removing either yields `blocked` / `manifest-shrink`. The same finding line
@@ -182,10 +240,15 @@ shapes.
   ancestors among the expressed commits yield `late`; a range base equal to
   the probe's `subject_head` yields `pass`; report-only citations yield no
   `late`. A commits clause with a stale SHA, a symbolic ref, an `A...B` range,
-  or no commit yields `invalid` with a `reason` quoting the clause.
+  no commit, or a terminating prose item that still names a revision
+  (`… <a> and <b>, review clean`, `… <a> (fixup)`) yields `invalid` with a
+  `reason` quoting the clause. Prose without a revision still ends the list
+  silently (`commits <a>, <b>, review clean` attributes both).
 - Journal/disk mismatch or symlink on a published probe record: prerequisite
   status `invalid` dominating lesser statuses; on an owned probe, `audit`
-  lists it in `owner_invalid` and the row is `invalid`.
+  lists it in `owner_invalid` and the row is `invalid`. The `reason` names
+  the record path and journal digest to restore; restoring the bytes returns
+  `check` to its prior status.
 
 ## Necessity
 
@@ -213,16 +276,20 @@ review-fallback-and-probe-gates loop.
 ## Verification changes
 
 Added to `scripts/test-external-review-fallback.sh` (named cases; the
-`final:branch:1` cases were demonstrated red on `4bc1af2`, and the
-`final:branch:2` cases marked † red on `4fa238b`, each green after this
-change; unmarked `final:branch:2` cases pass on `4fa238b` and are pinned by
-mutation: disabling the named guard alone fails them):
+`final:branch:1` cases were demonstrated red on `4bc1af2`, the
+`final:branch:2` cases marked † red on `4fa238b`, and the `final:branch:3`
+cases marked ‡ red on `d21af63`, each green after this change; unmarked
+`final:branch:2` cases pass on `4fa238b`, and the `final:branch:3` cases
+marked § pass on `d21af63`; each of those is pinned by mutation or is a
+control that fixes the accepted spelling: disabling the named guard alone
+fails it):
 
 | Concern | Cases |
 |---|---|
-| adoption ownership | `adoption-post-publish-severity-edit`, `adoption-post-publish-dropped-finding`, `adoption-post-publish-emptied-findings`, `unowned-adoption-copy-rejected`, `event-adoption-digest-mismatch-rejected`† |
+| adoption ownership | `adoption-post-publish-severity-edit`, `adoption-post-publish-dropped-finding`, `adoption-post-publish-emptied-findings`, `unowned-adoption-copy-rejected`, `event-adoption-digest-mismatch-rejected`†, `null-adoption-binding-swap-rejected`‡, `null-adoption-digest-rejected`‡, `null-adoption-path-rejected`‡, `supplied-adoption-path-differs-rejected`§, `wrong-event-kind-rejected`‡, `wrong-event-kind-same-subject-rejected`‡, `wrong-event-subject-rejected`‡ |
 | head welding | `adoption-head-rebinding-rejected`, `adoption-head-only-mismatch-stale`, `event-head-only-mismatch-stale`, `result-header-head-mismatch-stale`† |
-| result-byte governance | `result-bytes-dominate-ledger-inventory`, `body-manifest-downgrade-rejected`†, `body-manifest-foreign-rows-rejected`†, `body-digest-mismatch-rejected`†, `body-length-mismatch-rejected`†, `result-of-another-event-rejected`† |
+| result-byte governance | `result-bytes-dominate-ledger-inventory`, `body-manifest-downgrade-rejected`†, `body-manifest-foreign-rows-rejected`†, `body-digest-mismatch-rejected`†, `body-length-mismatch-rejected`†, `result-of-another-event-rejected`†, `body-binding-absent-rejected`‡, `body-digest-absent-rejected`‡, `body-length-absent-rejected`‡ |
+| ledger fingerprint spelling | `ledger-fingerprint-json-object-accepted`§, `ledger-fingerprint-yaml-block-rejected`‡, `ledger-fingerprint-yaml-flow-rejected`‡ |
 | rule identity | `same-line-findings-need-distinct-rule-ids`, `same-line-dropped-finding-{-0,-1}-still-blocks`, `adoption-rule-id-stable-across-adoptions`† |
 
 Added to `scripts/test-probe-gate.sh`:
@@ -230,14 +297,15 @@ Added to `scripts/test-probe-gate.sh`:
 | Concern | Cases |
 |---|---|
 | ledger attribution breadth | `abbreviated-anchor`, `anchor-excludes-base`, upgraded `code-ancestor-of-probe`, `code-ancestor-of-probe-single-commit`, `code-ancestor-of-probe-commit-list`, `anchor-spaced-range`† |
-| fail-closed clause parsing | `anchor-stale-sha-first-invalid`†, `anchor-three-dot-range-invalid`†, `anchor-symbolic-ref-invalid`†, `anchor-clause-without-commit-invalid`† |
-| record self-attestation | `record-digest-enforced`, `record-symlink-rejected`, `audit-owner-row-shows-invalid-record`† |
+| fail-closed clause parsing | `anchor-stale-sha-first-invalid`†, `anchor-three-dot-range-invalid`†, `anchor-symbolic-ref-invalid`†, `anchor-clause-without-commit-invalid`†, `anchor-prose-item-with-commits-invalid`‡, `anchor-inner-parenthesis-invalid`‡, `anchor-commit-after-prose-item-invalid`‡, `anchor-prose-item-without-commits-late`§ |
+| record self-attestation | `record-digest-enforced`, `record-symlink-rejected`, `audit-owner-row-shows-invalid-record`†, `record-restore-remedy`‡ (and an added `reason` assertion in `audit-owner-row-shows-invalid-record`‡) |
 
 Cross-cutting gates: `bash scripts/test-external-review-fallback.sh`,
 `bash scripts/test-probe-gate.sh`,
 `bash scripts/test-plan-consumer-portability.sh`,
-`bash scripts/test-release-loop-conformance.sh static`, and
-`bash scripts/test-release-loop-conformance.sh gate` all pass.
+`bash scripts/test-release-loop-conformance.sh static`,
+`bash scripts/test-release-loop-conformance.sh gate`, and
+`bash scripts/test-run-artifact-integrity.sh history` all pass.
 
 ## Traceability
 
@@ -255,12 +323,18 @@ Cross-cutting gates: `bash scripts/test-external-review-fallback.sh`,
   `anchor-unparseable-commit-list-fails-open`,
   `audit-owner-row-hides-invalid-record`, plus test-only fingerprints
   `head-binding-halves-untested`, `anchor-single-commit-form-untested`,
-  `ownership-guard-mutants-survive`
+  `ownership-guard-mutants-survive`. `final:branch:3` (`d21af63`),
+  fingerprints `decide-adoption-binding-optional`,
+  `anchor-prose-item-truncates-list`, `invalid-status-remedy-stale`,
+  `result-body-binding-optional`, `addendum-004-ledger-equality-overclaims`,
+  `ledger-dict-fingerprint-serialization-unspecified`
 - Seal precedent: plan self-review fixture 3 (`manifest-digest-unowned` before
   fingerprint comparison)
 - Implementation: `skills/shipping/scripts/external-review-state.py`,
   `skills/implementing/scripts/probe-gate.py`, `skills/implementing/SKILL.md`
-  Step 1a `invalid` and the Final branch review audit paragraph
+  Step 1a `invalid` and the Final branch review audit paragraph,
+  `skills/release-loop/references/progress-schema.md` `finding_inventory`
+  comment (ledger fingerprint spelling)
 - Doctrine: `skills/reviewing/references/merge-pipeline.md` §§2, 7 (adoption
   exemption); `skills/shipping/SKILL.md` Step 6
 - Companions: `docs/deviations/2026-12-01-external-review-head-mismatch-outcome-001.md`,
