@@ -755,7 +755,7 @@ def binding_bytes(event_id, adoption_path, adoption_sha256):
     return json.dumps(document, indent=FORMAT_INDENT, sort_keys=True) + "\n"
 
 
-BINDING_MISSING = "publish the event's allocation binding with external-review-state.py bind before deciding"
+BINDING_MISSING = "the event lacks its allocation binding; discard it and run the review as a new event, running external-review-state.py bind before dispatch"
 BINDING_DAMAGED = "the allocation binding no longer matches its journal digest"
 BINDING_REBOUND = "the event's adoption binding differs from the binding published at allocation"
 
@@ -788,7 +788,29 @@ def allocation_binding_problem(ledger, event_id, adoption_path, adoption_sha256)
     return None
 
 
+def owned_result_naming(ledger, event_id):
+    """Journal key of an owned review-result/v1 whose header names event_id, or None."""
+    for key in sorted(ledger.owned_digests):
+        try:
+            with (ledger.repository / ledger.artifact_root / key).open("rb") as stream:
+                header = json.loads(stream.readline().decode("utf-8"))
+        except (OSError, UnicodeError, ValueError):
+            continue
+        if isinstance(header, dict) and header.get("schema") == "review-result/v1" and header.get("event_id") == event_id:
+            return key
+    return None
+
+
+BIND_PAST_ALLOCATION = "the event already has a published result; bind runs only at allocation, so run the review as a new event"
+
+
 def run_bind(options):
+    """Publish an event's allocation binding.
+
+    The ledger row is caller-editable, so allocation is proven from the
+    journal: no result for the event may be owned yet, and an owned binding
+    is never replaced.
+    """
     ledger = Ledger(options)
     event_id = options.event_id
     if BINDING_EVENT.match(event_id) is None:
@@ -802,11 +824,26 @@ def run_bind(options):
     if adoption_file.is_symlink() or not adoption_file.is_file() or core.sha256(adoption_file) != adoption_sha256:
         raise CliError("the adoption artifact no longer matches its journal digest")
     canonical_path = "%s/%s" % (ledger.artifact_root, scoped)
+    event_record = next((page for page in parse_events(ledger.text) if page.get("id") == event_id), None)
+    if event_record is None:
+        raise CliError("allocate the started %s row before bind" % event_id)
+    if event_record.get("kind") != "standalone" or event_record.get("subject") != "external-cli":
+        raise CliError("the %s row is not a standalone external-cli event" % event_id)
+    if (event_record.get("source_adoption_path"), event_record.get("source_adoption_sha256")) != (canonical_path, adoption_sha256):
+        raise CliError("the %s row must bind source_adoption_path %s and source_adoption_sha256 %s" % (event_id, canonical_path, adoption_sha256))
+    if ledger.scoped_path(event_record.get("result_path")) in ledger.owned_digests:
+        raise CliError("%s: result_path is journal-owned" % BIND_PAST_ALLOCATION)
+    named_result = owned_result_naming(ledger, event_id)
+    if named_result is not None:
+        raise CliError("%s: %s names it" % (BIND_PAST_ALLOCATION, named_result))
     key, target = binding_target(ledger, event_id)
+    document = binding_bytes(event_id, canonical_path, adoption_sha256)
+    if key in ledger.owned_digests and ledger.owned_digests[key] != hashlib.sha256(document.encode("utf-8")).hexdigest():
+        raise CliError("%s already owns an allocation binding to another adoption; run the review as a new event" % event_id)
     staging_directory = ledger.repository / ledger.artifact_root / ".tmp"
     staging_directory.mkdir(parents=True, exist_ok=True)
     staged = staging_directory / Path(key).name
-    staged.write_text(binding_bytes(event_id, canonical_path, adoption_sha256), encoding="utf-8")
+    staged.write_text(document, encoding="utf-8")
     core.publish(ledger.repository, ledger.token, "%s/.tmp/%s" % (ledger.artifact_root, staged.name), target)
     if staged.exists():
         staged.unlink()

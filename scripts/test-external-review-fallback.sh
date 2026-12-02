@@ -744,12 +744,16 @@ publish_review_event() {
   local workspace digest
   workspace="$(mktemp -d "$FIXTURE/assets.XXXXXX")"
   render_event_assets "$repo" "$adoption_rel" "$transformation" "$workspace" "$event_id_arg" "$revision"
+  # Shipping Step 7 step 5: allocate the started row bound to the adoption,
+  # bind it, and only then let the lane publish its result.
+  append_review_event "$repo" "$event_id_arg" "$event_tag" started - - "$adoption_rel"
   if [ -z "${ERF_SKIP_BIND:-}" ]; then bind_event "$repo" "$event_id_arg" "$adoption_rel" >/dev/null 2>&1; fi
-  digest="$(publish_event_body "$repo" "$event_tag" "$(cat "$workspace/result.md")")"
-  if [ "$transformation" = "started" ]; then
-    append_review_event "$repo" "$event_id_arg" "$event_tag" started - - "$adoption_rel"
-  else
-    append_review_event "$repo" "$event_id_arg" "$event_tag" complete "$digest" "$workspace/inventory.json" "$adoption_rel"
+  if [ "$transformation" != "started" ]; then
+    digest="$(publish_event_body "$repo" "$event_tag" "$(cat "$workspace/result.md")")"
+    edit_event_field "$repo" "$event_id_arg" state complete
+    edit_event_field "$repo" "$event_id_arg" result_sha256 "$digest"
+    edit_event_field "$repo" "$event_id_arg" outcome actionable
+    edit_event_field "$repo" "$event_id_arg" finding_inventory "$("$PYTHON" -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1], encoding="utf-8")), separators=(",", ":")))' "$workspace/inventory.json")"
   fi
   printf '%s' "$event_id_arg"
 }
@@ -1744,7 +1748,123 @@ case_event_binding_missing() {
   refresh_decision_input unbound "$SETUP_REPO" "$SETUP_HEAD" ""
   SETUP_INPUT="$FIXTURE/unbound.decision.json"
   assert_decision "$SETUP_REPO" "$SETUP_INPUT" stuck blocked manifest-digest-unowned
-  assert_equal "publish the event's allocation binding with external-review-state.py bind before deciding" "$(decision_field next)" "next"
+  assert_equal "the event lacks its allocation binding; discard it and run the review as a new event, running external-review-state.py bind before dispatch" "$(decision_field next)" "next"
+  finish_case
+}
+
+run_bind() {
+  # run_bind ESTATE EVENT_ID ADOPTION_REL: capture bind's exit, stdout, stderr.
+  local error_file="$FIXTURE/bind.err"
+  captured_stdout="$(bind_event "$1" "$2" "$3" 2>"$error_file")"
+  captured_status=$?
+  captured_stderr="$(cat "$error_file")"
+}
+
+bind_refusal_setup() {
+  # bind_refusal_setup NAME EVENT_SUFFIX TRANSFORMATION: adoption A, an
+  # unbound event against A (complete with its result owned, or started),
+  # and a same-head adoption B in SETUP_SECOND.
+  SETUP_REPO="$(clone_repository "arranged-$1" moving)"
+  SETUP_HEAD="$(current_head "$SETUP_REPO")"
+  capture_adoption "$SETUP_REPO" agent-two-findings.txt
+  if [ -z "$SETUP_ADOPTION" ]; then fail_case "adoption A failed"; fi
+  SETUP_FIRST="$SETUP_ADOPTION"
+  SETUP_EVENT="standalone:external-cli:$2"
+  ERF_SKIP_BIND=1 publish_review_event "$SETUP_REPO" "$(make_tag "$1" event)" "$SETUP_EVENT" "$3" "$SETUP_FIRST" >/dev/null
+  capture_adoption "$SETUP_REPO" agent-second-finding.txt
+  if [ -z "$SETUP_ADOPTION" ]; then fail_case "adoption B failed"; fi
+  SETUP_SECOND="$SETUP_ADOPTION"
+  SETUP_ADOPTION="$SETUP_FIRST"
+}
+
+rebind_row() {
+  # rebind_row ESTATE EVENT_ID ADOPTION_REL
+  edit_event_field "$1" "$2" source_adoption_path "$3"
+  edit_event_field "$1" "$2" source_adoption_sha256 "$(file_hash "$1/$3")"
+}
+
+assert_bind_refused() {
+  # assert_bind_refused EXPECTED_STDERR_FRAGMENT
+  assert_equal 2 "$captured_status" "bind exit"
+  assert_contains "$captured_stderr" "$1" "bind reason"
+  assert_equal "" "$captured_stdout" "bind stdout"
+}
+
+case_bind_after_completion_refused() {
+  # The event completed against A without a binding. Flipping the row back
+  # to started and rebinding it to B cannot buy a binding: the journal owns
+  # the event's result, so the event is past allocation.
+  start_case bind-after-completion-refused
+  bind_refusal_setup late-bind 060 full
+  edit_event_field "$SETUP_REPO" "$SETUP_EVENT" state started
+  rebind_row "$SETUP_REPO" "$SETUP_EVENT" "$SETUP_SECOND"
+  run_bind "$SETUP_REPO" "$SETUP_EVENT" "$SETUP_SECOND"
+  assert_bind_refused "the event already has a published result; bind runs only at allocation, so run the review as a new event: result_path is journal-owned"
+  if [ -e "$SETUP_REPO/$ARTIFACT_ROOT/evidence/ship/bindings/standalone-external-cli-060.json" ]; then fail_case "a binding was published"; fi
+  edit_event_field "$SETUP_REPO" "$SETUP_EVENT" state complete
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  SETUP_ADOPTION="$SETUP_SECOND"
+  refresh_decision_input late-bind "$SETUP_REPO" "$SETUP_HEAD" ""
+  SETUP_INPUT="$FIXTURE/late-bind.decision.json"
+  assert_decision "$SETUP_REPO" "$SETUP_INPUT" stuck blocked manifest-digest-unowned
+  assert_equal "the event lacks its allocation binding; discard it and run the review as a new event, running external-review-state.py bind before dispatch" "$(decision_field next)" "next"
+  finish_case
+}
+
+case_bind_after_result_path_cleared_refused() {
+  # As above, but the row's result_path is nulled too; the owned result
+  # whose header names the event still proves the event is past allocation.
+  start_case bind-after-result-path-cleared-refused
+  bind_refusal_setup cleared-bind 061 full
+  edit_event_field "$SETUP_REPO" "$SETUP_EVENT" state started
+  edit_event_field "$SETUP_REPO" "$SETUP_EVENT" result_path null
+  rebind_row "$SETUP_REPO" "$SETUP_EVENT" "$SETUP_SECOND"
+  run_bind "$SETUP_REPO" "$SETUP_EVENT" "$SETUP_SECOND"
+  assert_bind_refused "the event already has a published result; bind runs only at allocation, so run the review as a new event: reviews/events/cleared-bind-event.md names it"
+  finish_case
+}
+
+case_bind_without_row_refused() {
+  start_case bind-without-row-refused
+  local repo adoption
+  repo="$(clone_repository arranged-rowless moving)"
+  capture_adoption "$repo" agent-two-findings.txt
+  adoption="$SETUP_ADOPTION"
+  run_bind "$repo" standalone:external-cli:062 "$adoption"
+  assert_bind_refused "allocate the started standalone:external-cli:062 row before bind"
+  finish_case
+}
+
+case_bind_wrong_kind_refused() {
+  start_case bind-wrong-kind-refused
+  bind_refusal_setup kind-bind 063 started
+  edit_event_field "$SETUP_REPO" "$SETUP_EVENT" kind final
+  run_bind "$SETUP_REPO" "$SETUP_EVENT" "$SETUP_FIRST"
+  assert_bind_refused "the standalone:external-cli:063 row is not a standalone external-cli event"
+  finish_case
+}
+
+case_bind_row_differs_refused() {
+  # The started row binds A; bind names B.
+  start_case bind-row-adoption-differs-refused
+  bind_refusal_setup differs-bind 064 started
+  run_bind "$SETUP_REPO" "$SETUP_EVENT" "$SETUP_SECOND"
+  assert_bind_refused "the standalone:external-cli:064 row must bind source_adoption_path $SETUP_SECOND"
+  finish_case
+}
+
+case_bind_second_adoption_refused() {
+  # Bound to A at allocation; the row is then rebound to B and bind rerun.
+  # Rerunning bind for A itself is accepted.
+  start_case bind-second-adoption-refused
+  bind_refusal_setup second-bind 065 started
+  run_bind "$SETUP_REPO" "$SETUP_EVENT" "$SETUP_FIRST"
+  assert_equal 0 "$captured_status" "first bind exit ($captured_stderr)"
+  run_bind "$SETUP_REPO" "$SETUP_EVENT" "$SETUP_FIRST"
+  assert_equal 0 "$captured_status" "same-bytes bind exit ($captured_stderr)"
+  rebind_row "$SETUP_REPO" "$SETUP_EVENT" "$SETUP_SECOND"
+  run_bind "$SETUP_REPO" "$SETUP_EVENT" "$SETUP_SECOND"
+  assert_bind_refused "standalone:external-cli:065 already owns an allocation binding to another adoption; run the review as a new event"
   finish_case
 }
 
@@ -1856,6 +1976,12 @@ exercise_everything() {
   case_adapter_timeout_keeps_output
   case_event_adoption_rebound
   case_event_binding_missing
+  case_bind_after_completion_refused
+  case_bind_after_result_path_cleared_refused
+  case_bind_without_row_refused
+  case_bind_wrong_kind_refused
+  case_bind_row_differs_refused
+  case_bind_second_adoption_refused
   case_auto_private
   case_auto_internal
   case_auto_query_failed
