@@ -595,21 +595,22 @@ def run_decide(options):
             else:
                 pauses = filter_wait_history(ledger_lines, fetched_pr_head)
                 attempts = len(pauses)
-                if attempts >= MAX_WAIT_LINES:
+                beats = [beat for beat, _ in pauses if beat is not None]
+                latest = max(beats) if beats else None
+                age = (RETRY_SECONDS + 1) if latest is None else (moment - latest).total_seconds()
+                # The second wait also lasts its full interval: the stuck
+                # class starts only once the latest wait line is 60 s old.
+                if 0 <= age < RETRY_SECONDS:
+                    conclusion = decision_payload(LABEL_PROGRESS, WAITING, None, "re-fetch after %d s" % RETRY_SECONDS)
+                    conclusion["attempts"] = attempts
+                    conclusion["note"] = "wait line already written inside the interval"
+                elif attempts >= MAX_WAIT_LINES:
                     conclusion = closed_decision(ledger, payload, submitted_local, ledger_lines, fetched_pr_head)
                 else:
-                    beats = [beat for beat, _ in pauses if beat is not None]
-                    latest = max(beats) if beats else None
-                    age = (RETRY_SECONDS + 1) if latest is None else (moment - latest).total_seconds()
-                    if 0 <= age < RETRY_SECONDS:
-                        conclusion = decision_payload(LABEL_PROGRESS, WAITING, None, "re-fetch after %d s" % RETRY_SECONDS)
-                        conclusion["attempts"] = attempts
-                        conclusion["note"] = "wait line already written inside the interval"
-                    else:
-                        append_wait_entry(ledger, moment, fetched_pr_head, attempts + 1, posture)
-                        tallies = filter_wait_history(ledger.ledger_path.read_text(encoding="utf-8").splitlines(), fetched_pr_head)
-                        conclusion = decision_payload(LABEL_PROGRESS, WAITING, None, "re-fetch after %d s" % RETRY_SECONDS)
-                        conclusion["attempts"] = len(tallies)
+                    append_wait_entry(ledger, moment, fetched_pr_head, attempts + 1, posture)
+                    tallies = filter_wait_history(ledger.ledger_path.read_text(encoding="utf-8").splitlines(), fetched_pr_head)
+                    conclusion = decision_payload(LABEL_PROGRESS, WAITING, None, "re-fetch after %d s" % RETRY_SECONDS)
+                    conclusion["attempts"] = len(tallies)
         else:
             conclusion = decision_payload(LABEL_FAILED, FIRED, CAUSE_UNKNOWN, "recognized buckets are pass, skipping, fail, cancel, pending")
 
@@ -996,13 +997,17 @@ def free_ordinal(ledger):
 
 
 def adoption_rule_id(finding_item, seen):
-    """Derive a finding's rule_id from its canonical content.
+    """Derive a finding's rule_id from its canonical content, severity excluded.
 
     The same finding line keeps one identity across adoptions, so a later
     adoption never hands an earlier finding's fingerprint to a different one.
-    An ordinal suffix only separates byte-identical lines within one run.
+    An ordinal suffix only separates lines within one run that are identical
+    apart from severity.
     """
-    canonical = json.dumps(finding_item, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    # Severity stays out of the identity: a regraded finding is the same
+    # finding, and covers() compares the grades.
+    identity = {key: value for key, value in finding_item.items() if key != "severity"}
+    canonical = json.dumps(identity, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:RULE_DIGEST_LENGTH]
     seen[digest] = seen.get(digest, 0) + 1
     if seen[digest] == 1:
@@ -1076,32 +1081,32 @@ def publish_stage(ledger, source, target, stage):
             os.environ[failure_variable] = saved_failure_flag
 
 
+def consent_refusal(ledger):
+    """The consent-required payload unless the repository is verifiably public."""
+    visibility_run, visibility_error = execute_command(("gh", "repo", "view", "--json", "visibility", "--jq", ".visibility"), workplace=str(ledger.repository))
+    if visibility_run is None or visibility_run.returncode != 0:
+        visibility = None
+        observed = trim_message((visibility_run.stderr if visibility_run else visibility_error) or "")
+    else:
+        visibility = (visibility_run.stdout or "").strip()
+        observed = visibility or "(empty)"
+    if visibility == PUBLIC_VISIBILITY:
+        return None
+    return {
+        "outcome": "consent-required",
+        "reason": CAUSE_CONSENT,
+        "visibility": visibility,
+        "observed": observed,
+        "next": "ask the user to consent to sending the diff to the adapter service, then rerun adopt without --auto",
+    }
+
+
 def run_adopt(options):
     ledger = Ledger(options)
     if options.pr_number <= 0:
         raise CliError("--pr-number must be positive")
     if options.adapter != ADAPTER:
         raise CliError("unsupported adapter %s" % options.adapter)
-    if options.auto:
-        visibility_run, visibility_error = execute_command(("gh", "repo", "view", "--json", "visibility", "--jq", ".visibility"), workplace=str(ledger.repository))
-        if visibility_run is None or visibility_run.returncode != 0:
-            visibility = None
-            observed = trim_message((visibility_run.stderr if visibility_run else visibility_error) or "")
-        else:
-            visibility = (visibility_run.stdout or "").strip()
-            observed = visibility or "(empty)"
-        if visibility != PUBLIC_VISIBILITY:
-            # Under --auto the adapter runs without consent only for a public
-            # repository; anything else waits for the user.
-            emit_json({
-                "outcome": "consent-required",
-                "reason": CAUSE_CONSENT,
-                "visibility": visibility,
-                "observed": observed,
-                "next": "ask the user to consent to sending the diff to the adapter service, then rerun adopt without --auto",
-            })
-            return BAD_ARGUMENT_EXIT
-
     view_run, view_error = execute_command(("gh", "pr", "view", str(options.pr_number), "--json", "headRefOid,baseRefName"), workplace=str(ledger.repository))
     if view_run is None or view_run.returncode != 0:
         raise CliError("gh pr view failed: %s" % trim_message((view_run.stderr if view_run else view_error) or ""), OPERATIONAL_EXIT)
@@ -1193,6 +1198,16 @@ def run_adopt(options):
     zero_marker = False
     standard_output = ""
     diagnostic_output = ""
+    if options.auto:
+        # Under --auto the adapter runs without consent only for a public
+        # repository. Asked last, after the PR head is pinned and matched and
+        # the preflight ran, so the answer covers the head the adapter is
+        # about to send; a refusal publishes nothing.
+        refusal = consent_refusal(ledger)
+        if refusal is not None:
+            emit_json(refusal)
+            return BAD_ARGUMENT_EXIT
+
     if preflight_issue is not None:
         outcome = "unavailable"
     else:

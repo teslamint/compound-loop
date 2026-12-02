@@ -123,6 +123,10 @@ write("agent-weird-severity.txt", [
     '{"type":"finding","severity":"nitpick","fileName":"calc.py","codegenInstructions":"Minor taste remark.","suggestions":[]}',
     completion(1),
 ])
+# One finding, regraded between two runs on the same head.
+regraded = '{"type":"finding","severity":"%s","fileName":"calc.py","codegenInstructions":"Gamma: the subtraction breaks add at line 2.","suggestions":["return a + b"]}'
+write("agent-regrade-major.txt", [regraded % "major", completion(1)])
+write("agent-regrade-critical.txt", [regraded % "critical", completion(1)])
 write("agent-same-line.txt", [
     '{"type":"finding","severity":"critical","fileName":"calc.py","codegenInstructions":"Alpha defect at line 4.","suggestions":["alpha"]}',
     '{"type":"finding","severity":"major","fileName":"calc.py","codegenInstructions":"Beta defect at line 4.","suggestions":["beta"]}',
@@ -143,6 +147,13 @@ healthy = "0"
 broken = "1"
 
 cr = '''#!/usr/bin/env bash
+if [ -n "${ERF_CALL_LOG:-}" ]; then
+  case "$1 ${2:-}" in
+    "review --help") printf '%%s\\n' "coderabbit review --help" >> "$ERF_CALL_LOG" ;;
+    "review "*) printf '%%s\\n' "coderabbit review" >> "$ERF_CALL_LOG" ;;
+    *) printf 'coderabbit %%s\\n' "$1" >> "$ERF_CALL_LOG" ;;
+  esac
+fi
 if [ "$1" = "auth" ]; then exit "${CODERABBIT_SHIM_AUTH_EXIT:-%(healthy)s}"; fi
 if [ "$1" = "--version" ]; then printf '%%s\\n' "${CODERABBIT_SHIM_VERSION:-0.7.6}"; exit %(healthy)s; fi
 if [ "$1" = "review" ] && [ "$2" = "--help" ]; then printf '%%s\\n' "--agent   Emit structured findings for agents"; exit %(healthy)s; fi
@@ -155,6 +166,7 @@ exit %(broken)s
 ''' % {"healthy": healthy, "broken": broken}
 
 gh = '''#!/usr/bin/env bash
+if [ -n "${ERF_CALL_LOG:-}" ]; then printf 'gh %%s %%s\\n' "$1" "$2" >> "$ERF_CALL_LOG"; fi
 if [ "$1" = "repo" ] && [ "$2" = "view" ]; then
   if [ -n "${ERF_REPO_VIEW_EXIT:-}" ]; then printf '%%s\\n' "repo view failed" >&2; exit "$ERF_REPO_VIEW_EXIT"; fi
   printf '%%s\\n' "${ERF_REPO_VISIBILITY:-PUBLIC}"
@@ -672,7 +684,7 @@ case_declared_incomplete_outcome() {
   local repo input_path current_sha
   repo="$(clone_repository wedge-declared steady)"
   current_sha="$(current_head "$repo")"
-  seed_wait_rows "$repo" "$current_sha" "2" "2" "2"
+  seed_wait_rows "$repo" "$current_sha" "2" "60" "2"
   printf '{"local":{"outcome":"incomplete","pr_head":"%s","available":true,"exit_status":0,"completion_marker":true,"findings_count":2,"zero_findings_marker":false,"diff_nonempty":true}}' "$current_sha" > "$FIXTURE/declared.overlay.json"
   input_path="$FIXTURE/declared.input.json"
   write_decide_input "$input_path" "$current_sha" "$FIXTURE/declared.overlay.json"
@@ -872,7 +884,7 @@ case_fallback_success() {
   assert_equal 2 "$SETUP_COUNT" "findings count"
   verify_adoption_inventory "$SETUP_REPO" "$SETUP_ADOPTION" "$DATA/agent-two-findings.txt"
   if [ ! -f "$SETUP_REPO/$SETUP_EVIDENCE" ]; then fail_case "evidence record missing"; fi
-  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "60" "2"
   assert_decision "$SETUP_REPO" "$SETUP_INPUT" stuck local-fallback -
   assert_absent "waived" "$(decision_field decision)" "never waived"
   finish_case
@@ -886,7 +898,7 @@ case_fallback_success_zero() {
   assert_equal 0 "$SETUP_COUNT" "findings count"
   verify_adoption_inventory "$SETUP_REPO" "$SETUP_ADOPTION" "$DATA/agent-empty.txt"
   if [ ! -f "$SETUP_REPO/$SETUP_EVIDENCE" ]; then fail_case "evidence record missing"; fi
-  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "60" "2"
   assert_decision "$SETUP_REPO" "$SETUP_INPUT" stuck local-fallback -
   assert_absent "waived" "$(decision_field decision)" "never waived"
   finish_case
@@ -897,7 +909,7 @@ shrinkage_case() {
   local test_name="$1" id_suffix="$2" storage_mode="$3" expected_reason="$4"
   start_case "$test_name"
   setup_adoption "$test_name" moving agent-two-findings.txt "$id_suffix" "$storage_mode" ""
-  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "60" "2"
   assert_decision "$SETUP_REPO" "$SETUP_INPUT" stuck blocked "$expected_reason"
   finish_case
 }
@@ -917,7 +929,7 @@ case_manifest_started() {
 case_manifest_digest() {
   start_case manifest-digest-unowned-alt
   setup_adoption digest moving agent-two-findings.txt 015 full ""
-  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "60" "2"
   corrupt_event_digest "$SETUP_REPO"
   assert_decision "$SETUP_REPO" "$SETUP_INPUT" stuck blocked manifest-digest-unowned
   finish_case
@@ -967,7 +979,7 @@ PY
 case_adoption_severity_edit() {
   start_case adoption-post-publish-severity-edit
   setup_adoption amended-moving moving agent-two-findings.txt 018 full ""
-  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "60" "2"
   mutate_adoption "$SETUP_REPO" "$SETUP_ADOPTION" severity-low
   assert_decision "$SETUP_REPO" "$SETUP_INPUT" stuck blocked manifest-digest-unowned
   finish_case
@@ -976,7 +988,7 @@ case_adoption_severity_edit() {
 case_adoption_drop_edit() {
   start_case adoption-post-publish-dropped-finding
   setup_adoption amended-dropped moving agent-two-findings.txt 019 full ""
-  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "60" "2"
   mutate_adoption "$SETUP_REPO" "$SETUP_ADOPTION" drop-first
   assert_decision "$SETUP_REPO" "$SETUP_INPUT" stuck blocked manifest-digest-unowned
   finish_case
@@ -985,7 +997,7 @@ case_adoption_drop_edit() {
 case_adoption_empty_edit() {
   start_case adoption-post-publish-emptied-findings
   setup_adoption amended-empty moving agent-two-findings.txt 026 full ""
-  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "60" "2"
   mutate_adoption "$SETUP_REPO" "$SETUP_ADOPTION" empty
   refresh_decision_input amended-empty "$SETUP_REPO" "$SETUP_HEAD" zeros
   assert_decision "$SETUP_REPO" "$SETUP_INPUT" stuck blocked manifest-digest-unowned
@@ -995,11 +1007,11 @@ case_adoption_empty_edit() {
 case_adoption_head_rebinding() {
   start_case adoption-head-rebinding-rejected
   setup_adoption rebound moving agent-two-findings.txt 024 full ""
-  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "60" "2"
   advance_repository "$SETUP_REPO" head-moved-after-adoption
   local successor
   successor="$(current_head "$SETUP_REPO")"
-  seed_wait_rows "$SETUP_REPO" "$successor" "2" "2" "2"
+  seed_wait_rows "$SETUP_REPO" "$successor" "2" "60" "2"
   refresh_decision_input rebound "$SETUP_REPO" "$successor" ""
   assert_decision "$SETUP_REPO" "$SETUP_INPUT" stuck stale -
   finish_case
@@ -1008,7 +1020,7 @@ case_adoption_head_rebinding() {
 case_result_bytes_lead() {
   start_case result-bytes-dominate-ledger-inventory
   setup_adoption concealed moving agent-two-findings.txt 025 results-hidden ""
-  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "60" "2"
   assert_decision "$SETUP_REPO" "$SETUP_INPUT" stuck blocked manifest-digest-unowned
   finish_case
 }
@@ -1016,7 +1028,7 @@ case_result_bytes_lead() {
 case_distinct_rule_identities() {
   start_case same-line-findings-need-distinct-rule-ids
   setup_adoption twins moving agent-same-line.txt 022 dedup ""
-  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "60" "2"
   if ! "$PYTHON" - "$SETUP_REPO/$SETUP_ADOPTION" <<'PY'
 import json
 import sys
@@ -1041,7 +1053,7 @@ case_same_line_partial_loss() {
   for index in 0 1; do
     start_case "same-line-dropped-finding-$index-still-blocks"
     setup_adoption "twins-omit-$index" moving agent-same-line.txt "02$((3 + index))" "omit$index" ""
-    seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+    seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "60" "2"
     assert_decision "$SETUP_REPO" "$SETUP_INPUT" stuck blocked manifest-shrink
     finish_case
   done
@@ -1054,7 +1066,7 @@ result_guard_case() {
   local test_name="$1" id_suffix="$2" storage_mode="$3" reminder="$4"
   start_case "$test_name"
   setup_adoption "$test_name" moving agent-two-findings.txt "$id_suffix" "$storage_mode" ""
-  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "60" "2"
   assert_decision "$SETUP_REPO" "$SETUP_INPUT" stuck blocked manifest-digest-unowned
   assert_equal "$reminder" "$(decision_field next)" "$test_name next"
   finish_case
@@ -1091,7 +1103,7 @@ case_result_of_another_event() {
   render_event_assets "$SETUP_REPO" "$SETUP_ADOPTION" full "$workspace"
   SETUP_EVENT="standalone:external-cli:032"
   append_review_event "$SETUP_REPO" "$SETUP_EVENT" "$first_tag" complete "$first_digest" "$workspace/inventory.json" "$SETUP_ADOPTION"
-  seed_wait_rows "$SETUP_REPO" "$successor" "2" "2" "2"
+  seed_wait_rows "$SETUP_REPO" "$successor" "2" "60" "2"
   refresh_decision_input borrowed "$SETUP_REPO" "$successor" ""
   assert_decision "$SETUP_REPO" "$SETUP_INPUT" stuck blocked manifest-digest-unowned
   assert_equal "the bound result belongs to another event; publish and bind this event's own result" "$(decision_field next)" "next"
@@ -1104,7 +1116,7 @@ case_result_reviewed_other_head() {
   # names the previous head.
   start_case result-header-head-mismatch-stale
   setup_adoption result-head moving agent-two-findings.txt 035 full "" HEAD~
-  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "60" "2"
   assert_decision "$SETUP_REPO" "$SETUP_INPUT" stuck stale -
   assert_equal "$(previous_head "$SETUP_REPO")" "$(decision_field result_pr_head)" "result head disclosed"
   assert_equal "$SETUP_HEAD" "$(decision_field pr_head)" "fetched head disclosed"
@@ -1125,7 +1137,7 @@ case_adoption_head_only_mismatch() {
   successor="$(current_head "$SETUP_REPO")"
   SETUP_EVENT="standalone:external-cli:033"
   publish_review_event "$SETUP_REPO" "$(make_tag adoption-half event)" "$SETUP_EVENT" full "$SETUP_ADOPTION" >/dev/null
-  seed_wait_rows "$SETUP_REPO" "$successor" "2" "2" "2"
+  seed_wait_rows "$SETUP_REPO" "$successor" "2" "60" "2"
   refresh_decision_input adoption-half "$SETUP_REPO" "$successor" ""
   assert_decision "$SETUP_REPO" "$FIXTURE/adoption-half.decision.json" stuck stale -
   assert_equal "$SETUP_HEAD" "$(decision_field reviewed_pr_head)" "adoption head disclosed"
@@ -1139,7 +1151,7 @@ case_event_head_only_mismatch() {
   # reviewed_head names another head.
   start_case event-head-only-mismatch-stale
   setup_adoption event-half moving agent-two-findings.txt 034 full ""
-  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "60" "2"
   local earlier
   earlier="$(previous_head "$SETUP_REPO")"
   edit_event_field "$SETUP_REPO" "$SETUP_EVENT" reviewed_head "$earlier"
@@ -1155,7 +1167,7 @@ case_unowned_adoption_copy() {
   # no announced digest; ownership must refuse it with the documented remedy.
   start_case unowned-adoption-copy-rejected
   setup_adoption orphan moving agent-two-findings.txt 036 full ""
-  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "60" "2"
   local copy="${SETUP_ADOPTION%-adoption.json}-copy-adoption.json"
   cp "$SETUP_REPO/$SETUP_ADOPTION" "$SETUP_REPO/$copy"
   mutate_adoption "$SETUP_REPO" "$copy" drop-first
@@ -1172,7 +1184,7 @@ case_unowned_adoption_copy() {
 case_event_adoption_digest_mismatch() {
   start_case event-adoption-digest-mismatch-rejected
   setup_adoption misbound moving agent-two-findings.txt 037 full ""
-  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "60" "2"
   edit_event_field "$SETUP_REPO" "$SETUP_EVENT" source_adoption_sha256 "$(printf '0%.0s' $(seq 64))"
   assert_decision "$SETUP_REPO" "$SETUP_INPUT" stuck blocked manifest-digest-unowned
   assert_equal "the event binds a different adoption digest" "$(decision_field next)" "next"
@@ -1245,7 +1257,7 @@ case_null_adoption_digest() {
   # its digest nulled; local agrees. Only the required digest refuses it.
   start_case null-adoption-digest-rejected
   setup_adoption null-digest moving agent-two-findings.txt 046 drop ""
-  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "60" "2"
   capture_adoption "$SETUP_REPO" agent-second-finding.txt
   if [ -z "$SETUP_ADOPTION" ]; then fail_case "subset adoption failed"; fi
   edit_event_field "$SETUP_REPO" "$SETUP_EVENT" source_adoption_path "$SETUP_ADOPTION"
@@ -1261,7 +1273,7 @@ case_null_adoption_path() {
   # is nulled; local names adoption 2. Only the required path refuses it.
   start_case null-adoption-path-rejected
   setup_adoption null-path moving agent-two-findings.txt 047 drop ""
-  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "60" "2"
   capture_adoption "$SETUP_REPO" agent-second-finding.txt
   if [ -z "$SETUP_ADOPTION" ]; then fail_case "subset adoption failed"; fi
   edit_event_field "$SETUP_REPO" "$SETUP_EVENT" source_adoption_path null
@@ -1278,7 +1290,7 @@ case_null_adoption_binding_swap() {
   # local.adoption_path naming adoption 2 must not choose the adoption.
   start_case null-adoption-binding-swap-rejected
   setup_adoption null-swap moving agent-two-findings.txt 040 drop ""
-  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "60" "2"
   capture_adoption "$SETUP_REPO" agent-second-finding.txt
   if [ -z "$SETUP_ADOPTION" ]; then fail_case "subset adoption failed"; fi
   edit_event_field "$SETUP_REPO" "$SETUP_EVENT" source_adoption_path null
@@ -1294,7 +1306,7 @@ case_supplied_adoption_path_differs() {
   # adoption 2. The supplied path may only agree with the binding.
   start_case supplied-adoption-path-differs-rejected
   setup_adoption path-differs moving agent-two-findings.txt 044 drop ""
-  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "60" "2"
   capture_adoption "$SETUP_REPO" agent-second-finding.txt
   if [ -z "$SETUP_ADOPTION" ]; then fail_case "subset adoption failed"; fi
   refresh_decision_input path-differs "$SETUP_REPO" "$SETUP_HEAD" ""
@@ -1315,7 +1327,7 @@ wrong_event_case() {
   if [ -z "$SETUP_ADOPTION" ]; then fail_case "adoption failed"; fi
   SETUP_EVENT="$2"
   publish_review_event "$SETUP_REPO" "$(make_tag "$test_name" event)" "$SETUP_EVENT" full "$SETUP_ADOPTION" >/dev/null
-  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "60" "2"
   refresh_decision_input "$test_name" "$SETUP_REPO" "$SETUP_HEAD" zeros
   assert_decision "$SETUP_REPO" "$FIXTURE/$test_name.decision.json" stuck blocked manifest-digest-unowned
   assert_equal "the event is not a standalone external-cli review; dispatch one bound to the adoption artifact" "$(decision_field next)" "next"
@@ -1383,7 +1395,7 @@ spelling_case() {
   local test_name="$1" id_suffix="$2" style="$3" decision="$4" reason="$5" reminder="$6"
   start_case "$test_name"
   setup_adoption "$test_name" moving agent-two-findings.txt "$id_suffix" full ""
-  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "60" "2"
   respell_inventory "$SETUP_REPO" "$SETUP_EVENT" "$style"
   assert_decision "$SETUP_REPO" "$SETUP_INPUT" stuck "$decision" "$reason"
   if [ "$reminder" != "-" ]; then
@@ -1410,7 +1422,7 @@ PY2
   edit_event_field "$SETUP_REPO" "$SETUP_EVENT" source_adoption_sha256 null
   edit_event_field "$SETUP_REPO" "$SETUP_EVENT" source_adoption_path "$(adopted_artifact)"
   edit_event_field "$SETUP_REPO" "$SETUP_EVENT" source_adoption_sha256 "$journal_digest"
-  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "60" "2"
   assert_decision "$SETUP_REPO" "$SETUP_INPUT" stuck local-fallback -
   finish_case
 }
@@ -1521,7 +1533,7 @@ case_unavailable_cli() {
   assert_equal unavailable "$(adopted_outcome)" "adopt outcome (stderr=$captured_stderr rc=$captured_status)"
   local current_sha input_path
   current_sha="$(current_head "$repo")"
-  seed_wait_rows "$repo" "$current_sha" "2" "2" "2"
+  seed_wait_rows "$repo" "$current_sha" "2" "60" "2"
   input_path="$FIXTURE/unavailable.input.json"
   write_minimal_local "$FIXTURE/unavailable.locals.json" "$current_sha" false null false "0" false true
   write_decide_input "$input_path" "$current_sha" "$FIXTURE/unavailable.locals.json"
@@ -1536,7 +1548,7 @@ case_incomplete_review() {
   run_adoption "$repo" agent-no-marker.txt
   assert_equal incomplete "$(adopted_outcome)" "adopt outcome"
   current_sha="$(current_head "$repo")"
-  seed_wait_rows "$repo" "$current_sha" "2" "2" "2"
+  seed_wait_rows "$repo" "$current_sha" "2" "60" "2"
   input_path="$FIXTURE/incomplete.input.json"
   write_minimal_local "$FIXTURE/incomplete.locals.json" "$current_sha" true "0" false "0" false true
   write_decide_input "$input_path" "$current_sha" "$FIXTURE/incomplete.locals.json"
@@ -1551,7 +1563,7 @@ case_wrong_base_empty() {
   run_adoption "$repo" agent-empty.txt
   assert_equal incomplete "$(adopted_outcome)" "adopt outcome"
   current_sha="$(current_head "$repo")"
-  seed_wait_rows "$repo" "$current_sha" "2" "2" "2"
+  seed_wait_rows "$repo" "$current_sha" "2" "60" "2"
   input_path="$FIXTURE/wrongbase.input.json"
   write_minimal_local "$FIXTURE/wrongbase.locals.json" "$current_sha" true "0" true "0" true false
   write_decide_input "$input_path" "$current_sha" "$FIXTURE/wrongbase.locals.json"
@@ -1566,7 +1578,7 @@ case_failed_adapter_matrix() {
   run_adoption "$repo" agent-no-marker.txt "2"
   assert_equal incomplete "$(adopted_outcome)" "adopt outcome"
   current_sha="$(current_head "$repo")"
-  seed_wait_rows "$repo" "$current_sha" "2" "2" "2"
+  seed_wait_rows "$repo" "$current_sha" "2" "60" "2"
   input_path="$FIXTURE/faltering.input.json"
   write_minimal_local "$FIXTURE/faltering.locals.json" "$current_sha" true "2" false "0" false true
   write_decide_input "$input_path" "$current_sha" "$FIXTURE/faltering.locals.json"
@@ -1636,7 +1648,7 @@ head_mismatch_case() {
   assert_equal 0 "$published" "no artifact for unreviewed revision"
   # Feed decide only from what adopt printed: the fetched PR head is the head
   # adopt reported, and local carries adopt's outcome, relation, and pr_head.
-  seed_wait_rows "$repo" "$presented_pr_head" "2" "2" "2"
+  seed_wait_rows "$repo" "$presented_pr_head" "2" "60" "2"
   input_path="$FIXTURE/kin-$test_name.input.json"
   printf '{"local":{"outcome":"%s","head_relation":"%s","pr_head":"%s","available":true}}' "$(json_field outcome "$captured_stdout")" "$(json_field relation "$captured_stdout")" "$(json_field pr_head "$captured_stdout")" > "$FIXTURE/kin-$test_name.locals.json"
   write_decide_input "$input_path" "$presented_pr_head" "$FIXTURE/kin-$test_name.locals.json"
@@ -1667,7 +1679,7 @@ case_never_waived() {
   local repo current_sha input_path decision
   repo="$(clone_repository abstain-holding steady)"
   current_sha="$(current_head "$repo")"
-  seed_wait_rows "$repo" "$current_sha" "2" "2" "2"
+  seed_wait_rows "$repo" "$current_sha" "2" "60" "2"
   input_path="$FIXTURE/never.input.json"
   write_decide_input "$input_path" "$current_sha"
   run_decide "$repo" "$input_path"
@@ -1723,7 +1735,7 @@ case_event_adoption_rebound() {
   # the lane result still lists both. The allocation binding refuses it.
   start_case event-adoption-rebound-rejected
   setup_adoption rebound-ab moving agent-two-findings.txt 049 full ""
-  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "60" "2"
   capture_adoption "$SETUP_REPO" agent-second-finding.txt
   if [ -z "$SETUP_ADOPTION" ]; then fail_case "adoption B failed"; fi
   edit_event_field "$SETUP_REPO" "$SETUP_EVENT" source_adoption_path "$SETUP_ADOPTION"
@@ -1744,7 +1756,7 @@ case_event_binding_missing() {
   if [ -z "$SETUP_ADOPTION" ]; then fail_case "adoption failed"; fi
   SETUP_EVENT="standalone:external-cli:050"
   ERF_SKIP_BIND=1 publish_review_event "$SETUP_REPO" "$(make_tag unbound event)" "$SETUP_EVENT" full "$SETUP_ADOPTION" >/dev/null
-  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "60" "2"
   refresh_decision_input unbound "$SETUP_REPO" "$SETUP_HEAD" ""
   SETUP_INPUT="$FIXTURE/unbound.decision.json"
   assert_decision "$SETUP_REPO" "$SETUP_INPUT" stuck blocked manifest-digest-unowned
@@ -1802,7 +1814,7 @@ case_bind_after_completion_refused() {
   assert_bind_refused "the event already has a published result; bind runs only at allocation, so run the review as a new event: result_path is journal-owned"
   if [ -e "$SETUP_REPO/$ARTIFACT_ROOT/evidence/ship/bindings/standalone-external-cli-060.json" ]; then fail_case "a binding was published"; fi
   edit_event_field "$SETUP_REPO" "$SETUP_EVENT" state complete
-  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "60" "2"
   SETUP_ADOPTION="$SETUP_SECOND"
   refresh_decision_input late-bind "$SETUP_REPO" "$SETUP_HEAD" ""
   SETUP_INPUT="$FIXTURE/late-bind.decision.json"
@@ -1905,7 +1917,7 @@ case_allocation_subset_adoption_rejected() {
   capture_adoption "$SETUP_REPO" agent-two-findings.txt
   SETUP_FIRST="$SETUP_ADOPTION"
   SETUP_ADOPTION="$SETUP_SECOND"
-  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "60" "2"
   refresh_decision_input subset-decide "$SETUP_REPO" "$SETUP_HEAD" ""
   assert_decision "$SETUP_REPO" "$FIXTURE/subset-decide.decision.json" stuck blocked manifest-shrink
   assert_equal "the bound adoption omits or downgrades a finding of same-head adoption $SETUP_FIRST; run the review as a new event bound to an adoption that covers it" "$(decision_field next)" "next"
@@ -1917,7 +1929,7 @@ case_allocation_dominating_adoption_accepted() {
   dominance_setup dominating 077 first
   publish_review_event "$SETUP_REPO" "$(make_tag dominating event)" "$SETUP_EVENT" full "$SETUP_FIRST" >/dev/null
   if [ ! -e "$SETUP_REPO/$ARTIFACT_ROOT/evidence/ship/bindings/standalone-external-cli-077.json" ]; then fail_case "allocation binding missing"; fi
-  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "60" "2"
   refresh_decision_input dominating "$SETUP_REPO" "$SETUP_HEAD" ""
   assert_decision "$SETUP_REPO" "$FIXTURE/dominating.decision.json" stuck local-fallback -
   finish_case
@@ -1938,27 +1950,139 @@ case_other_head_adoption_ignored() {
   SETUP_EVENT="standalone:external-cli:078"
   publish_review_event "$SETUP_REPO" "$(make_tag other-head event)" "$SETUP_EVENT" full "$SETUP_SECOND" >/dev/null
   if [ ! -e "$SETUP_REPO/$ARTIFACT_ROOT/evidence/ship/bindings/standalone-external-cli-078.json" ]; then fail_case "allocation binding missing"; fi
-  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "60" "2"
   refresh_decision_input other-head "$SETUP_REPO" "$SETUP_HEAD" ""
   assert_decision "$SETUP_REPO" "$FIXTURE/other-head.decision.json" stuck local-fallback -
   finish_case
 }
 
+second_wait_case() {
+  # Two wait lines exist and the latest is 10 s old: the second interval is
+  # still running, so decide waits and appends nothing even at attempts=2.
+  # Once the clock passes 60 s after that line, the stuck branch runs.
+  start_case second-wait-holds-full-interval
+  local repo input_path current_sha before after
+  repo="$(clone_repository pendulum-second-wait steady)"
+  current_sha="$(current_head "$repo")"
+  seed_wait_rows "$repo" "$current_sha" 2 10 91
+  input_path="$FIXTURE/second-wait.input.json"
+  write_decide_input "$input_path" "$current_sha"
+  before="$(ledger_line_count "$repo/$PROGRESS")"
+  assert_decision "$repo" "$input_path" in-progress wait -
+  assert_equal 2 "$(decision_field attempts)" "attempts reported"
+  after="$(ledger_line_count "$repo/$PROGRESS")"
+  assert_equal "$before" "$after" "no wait line inside the second interval"
+  local saved_now="$NOW"
+  NOW="$("$PYTHON" -c 'import sys; from datetime import datetime, timedelta; t = datetime.fromisoformat(sys.argv[1].replace("Z", "+00:00")) + timedelta(seconds=50); print(t.isoformat().replace("+00:00", "Z"))' "$saved_now")"
+  assert_decision "$repo" "$input_path" stuck blocked external-review-stuck-no-local-reviewer
+  NOW="$saved_now"
+  assert_equal "$before" "$(ledger_line_count "$repo/$PROGRESS")" "no wait line once the interval ends"
+  finish_case
+}
+
+grade_adoption_case() {
+  # grade_adoption_case NAME SUFFIX FIRST_DATASET SECOND_DATASET EXPECT(accepted|refused)
+  # Same finding, same head, regraded between two adoptions; the event binds
+  # the second adoption.
+  start_case "$1"
+  SETUP_REPO="$(clone_repository "arranged-$1" moving)"
+  SETUP_HEAD="$(current_head "$SETUP_REPO")"
+  capture_adoption "$SETUP_REPO" "$3"
+  SETUP_FIRST="$SETUP_ADOPTION"
+  capture_adoption "$SETUP_REPO" "$4"
+  SETUP_SECOND="$SETUP_ADOPTION"
+  if [ -z "$SETUP_FIRST" ] || [ -z "$SETUP_SECOND" ]; then fail_case "adoption failed"; finish_case; return; fi
+  SETUP_EVENT="standalone:external-cli:$2"
+  append_review_event "$SETUP_REPO" "$SETUP_EVENT" "$(make_tag "$1" event)" started - - "$SETUP_SECOND"
+  run_bind "$SETUP_REPO" "$SETUP_EVENT" "$SETUP_SECOND"
+  if [ "$5" = accepted ]; then
+    assert_equal 0 "$captured_status" "bind exit ($captured_stderr)"
+  else
+    assert_bind_refused "manifest-shrink: the bound adoption omits or downgrades a finding of same-head adoption $SETUP_FIRST"
+  fi
+  finish_case
+}
+
+case_severity_upgrade_keeps_identity() {
+  grade_adoption_case severity-upgrade-same-finding-accepted 081 agent-regrade-major.txt agent-regrade-critical.txt accepted
+  # The upgraded adoption also carries the gate end to end.
+  start_case severity-upgrade-same-finding-local-fallback
+  SETUP_REPO="$(clone_repository arranged-regrade-decide moving)"
+  SETUP_HEAD="$(current_head "$SETUP_REPO")"
+  capture_adoption "$SETUP_REPO" agent-regrade-major.txt
+  SETUP_FIRST="$SETUP_ADOPTION"
+  capture_adoption "$SETUP_REPO" agent-regrade-critical.txt
+  SETUP_SECOND="$SETUP_ADOPTION"
+  SETUP_EVENT="standalone:external-cli:082"
+  publish_review_event "$SETUP_REPO" "$(make_tag regrade-decide event)" "$SETUP_EVENT" full "$SETUP_SECOND" >/dev/null
+  if [ ! -e "$SETUP_REPO/$ARTIFACT_ROOT/evidence/ship/bindings/standalone-external-cli-082.json" ]; then fail_case "allocation binding missing"; fi
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "60" "2"
+  SETUP_ADOPTION="$SETUP_SECOND"
+  refresh_decision_input regrade-decide "$SETUP_REPO" "$SETUP_HEAD" ""
+  assert_decision "$SETUP_REPO" "$FIXTURE/regrade-decide.decision.json" stuck local-fallback -
+  finish_case
+}
+
+case_severity_downgrade_still_blocks() {
+  grade_adoption_case severity-downgrade-same-finding-refused 083 agent-regrade-critical.txt agent-regrade-major.txt refused
+}
+
+call_log_lines() {
+  # call_log_lines LOG PATTERN -> number of shim invocations matching PATTERN
+  if [ -f "$1" ]; then grep -c -- "$2" "$1"; else printf '0'; fi
+}
+
+case_auto_head_mismatch_before_visibility() {
+  # Under --auto the visibility query covers the head actually sent, so it
+  # runs only after the PR head is pinned and matches HEAD. A mismatching
+  # head reports head-mismatch without asking, even for a private repository.
+  start_case auto-head-mismatch-before-visibility
+  local repo presented error_file call_log
+  repo="$(clone_repository consent-head-mismatch moving)"
+  presented="$(previous_head "$repo")"
+  advance_repository "$repo" ahead-of-pr
+  call_log="$FIXTURE/auto-head-mismatch.calls"
+  error_file="$FIXTURE/auto-head-mismatch.err"
+  captured_stdout="$(PATH="$mock_bin:$PATH" ERF_TARGET_REPO="$repo" ERF_PR_HEAD="$presented" ERF_REPO_VISIBILITY=PRIVATE ERF_CALL_LOG="$call_log" CODERABBIT_SHIM_FIXTURE="$DATA/agent-two-findings.txt" "$PYTHON" "$STATE" adopt --repo "$repo" --progress-path "$PROGRESS" --pr-number 021 --adapter coderabbit --auto 2>"$error_file")"
+  captured_status=$?
+  assert_equal 2 "$captured_status" "adopt exit"
+  assert_equal head-mismatch "$(adopted_outcome)" "adopt outcome ($(cat "$error_file"))"
+  assert_equal ahead "$(json_field relation "$captured_stdout")" "relation"
+  assert_equal 0 "$(call_log_lines "$call_log" '^gh repo view')" "visibility queried before the head matched"
+  assert_equal 0 "$(call_log_lines "$call_log" '^coderabbit review$')" "adapter review runs"
+  finish_case
+  # With the head matching, the query runs once, after the PR head is
+  # pinned and the preflight, and the private repository still blocks.
+  start_case auto-visibility-after-head-pin
+  repo="$(clone_repository consent-ordered moving)"
+  call_log="$FIXTURE/auto-ordered.calls"
+  captured_stdout="$(PATH="$mock_bin:$PATH" ERF_TARGET_REPO="$repo" ERF_REPO_VISIBILITY=PRIVATE ERF_CALL_LOG="$call_log" CODERABBIT_SHIM_FIXTURE="$DATA/agent-two-findings.txt" "$PYTHON" "$STATE" adopt --repo "$repo" --progress-path "$PROGRESS" --pr-number 021 --adapter coderabbit --auto 2>"$error_file")"
+  captured_status=$?
+  assert_equal 2 "$captured_status" "adopt exit"
+  assert_equal consent-required "$(adopted_outcome)" "adopt outcome"
+  assert_equal 1 "$(call_log_lines "$call_log" '^gh repo view')" "visibility queries"
+  assert_equal "gh pr view|coderabbit auth|coderabbit review --help|coderabbit --version|gh repo view" "$(paste -sd'|' "$call_log" 2>/dev/null)" "call order"
+  finish_case
+}
+
 auto_consent_case() {
   # auto_consent_case NAME VISIBILITY VIEW_EXIT EXPECTED_OUTCOME
-  local test_name="$1" visibility="$2" view_exit="$3" expected="$4" repo error_file
+  local test_name="$1" visibility="$2" view_exit="$3" expected="$4" repo error_file call_log
   start_case "$test_name"
   repo="$(clone_repository "consent-$test_name" moving)"
   error_file="$FIXTURE/$test_name.err"
-  captured_stdout="$(PATH="$mock_bin:$PATH" ERF_TARGET_REPO="$repo" ERF_REPO_VISIBILITY="$visibility" ERF_REPO_VIEW_EXIT="$view_exit" CODERABBIT_SHIM_FIXTURE="$DATA/agent-two-findings.txt" "$PYTHON" "$STATE" adopt --repo "$repo" --progress-path "$PROGRESS" --pr-number 021 --adapter coderabbit --auto 2>"$error_file")"
+  call_log="$FIXTURE/$test_name.calls"
+  captured_stdout="$(PATH="$mock_bin:$PATH" ERF_TARGET_REPO="$repo" ERF_REPO_VISIBILITY="$visibility" ERF_REPO_VIEW_EXIT="$view_exit" ERF_CALL_LOG="$call_log" CODERABBIT_SHIM_FIXTURE="$DATA/agent-two-findings.txt" "$PYTHON" "$STATE" adopt --repo "$repo" --progress-path "$PROGRESS" --pr-number 021 --adapter coderabbit --auto 2>"$error_file")"
   captured_status=$?
   assert_equal "$expected" "$(adopted_outcome)" "adopt outcome ($(cat "$error_file"))"
   if [ "$expected" = consent-required ]; then
     assert_equal 2 "$captured_status" "adopt exit"
     assert_equal external-review-adapter-consent-required "$(json_field reason "$captured_stdout")" "reason"
     if [ -d "$repo/$ARTIFACT_ROOT/evidence/ship" ]; then fail_case "adapter ran without consent"; fi
+    assert_equal 0 "$(call_log_lines "$call_log" '^coderabbit review$')" "adapter review invocations without consent"
   else
     assert_equal 0 "$captured_status" "adopt exit"
+    assert_equal 1 "$(call_log_lines "$call_log" '^coderabbit review$')" "adapter review invocations"
   fi
   finish_case
 }
@@ -1982,6 +2106,7 @@ exercise_everything() {
   throttle_case stuck-after-cap "2" "60" blocked stuck external-review-stuck-no-local-reviewer
   throttle_case resume-continues-count "2" "60" blocked stuck external-review-stuck-no-local-reviewer
   throttle_case repeat-inside-60s "1" "10" wait in-progress -
+  second_wait_case
 
   scenario_changed_revision
   scenario_round_cap
@@ -2065,6 +2190,9 @@ exercise_everything() {
   case_auto_internal
   case_auto_query_failed
   case_auto_public
+  case_auto_head_mismatch_before_visibility
+  case_severity_upgrade_keeps_identity
+  case_severity_downgrade_still_blocks
 }
 
 create_template
