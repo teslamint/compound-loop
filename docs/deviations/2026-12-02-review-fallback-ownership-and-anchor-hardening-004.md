@@ -154,6 +154,23 @@ Counterexamples from PR #49 review round 1 (CodeRabbit review 6145341886 at
     dependent unit list it in `Prerequisites:`; a dependent unit without
     that line passes the gate with no evidence.
 
+Counterexamples from final branch review `final:branch:6` (`6335789`):
+
+25. `bind` never read the event row or the journal's result ownership. An
+    event completed against adoption A without a binding, its row rebound
+    to same-head adoption B, then `bind --adoption B` exited 0, and
+    `decide` returned `local-fallback` with A's extra finding out of the
+    gate. `decide`'s missing-binding `next` told the caller to run that
+    `bind`. Checking the row's `state: started` cannot help: the attacker
+    edits the same row, so flipping `state` to `started` for the `bind`
+    and back to `complete` afterwards still launders.
+26. The dispatched definition counted `current_unit == U<N>`.
+    `progress-schema.md` defines it as the implement-phase counter, and
+    ledgers set it on entering a unit, before Step 1a. With `current_unit:
+    U3` and no brief, `check` returned `missing`, `record` stamped
+    `late_for: [U3]`, and the re-run `check` returned `late`, the defect
+    item 15 meant to remove.
+
 Together these defeated every stated assurance while all headline tests were
 green: the guarantees rested on artefact properties the readers never read.
 
@@ -261,10 +278,19 @@ Normative for this loop:
    brief is published to `briefs/U<N>-brief.md` only when `check` returns
    `pass` (or when the plan has no `Probes:`). A fresh unit therefore runs
    `missing` -> `record` -> `check` = `pass`, and the brief published
-   afterwards does not change that. The shared dispatched definition is
-   unchanged, so a resumed unit that already has an owned brief or report,
-   `current_unit`, a `Unit <N>: complete` line, or an `implement: U<N>
-   dispatched` line still gets `late` for evidence recorded now. This
+   afterwards does not change that. The shared dispatched definition
+   drops `current_unit` (point 26): a unit counts as dispatched when the
+   journal owns a `briefs/U<N>-brief*.md` or `reports/U<N>-report*.md`
+   target, or the Log carries `Unit <N>: complete` or `implement: U<N>
+   dispatched`. A resumed unit with any of those still gets `late` for
+   evidence recorded now; `current_unit` alone never does. Ledgers that
+   already set `current_unit` need no migration: their dispatched units
+   carry a brief, report, completion line, or dispatch line, and the live
+   loop's `audit --all` is unchanged (U1–U4 `pass`, U5/U6 `unbriefed`
+   through their dispatch lines, addendum 002). This also departs from the
+   plan's U1 `dispatched(unit)` definition and its `unbriefed` edge fixture
+   (`current_unit: U3`); the harness's `unbriefed` case now uses a dispatch
+   line. This
    narrows the spec's "between Brief and Dispatch" order (Original
    contract): the brief is written before the gate and published after it.
 8. **Inline JSON first.** `load_payload` treats a token whose `lstrip()`
@@ -308,13 +334,29 @@ Normative for this loop:
     step 5 runs it in the allocation step. `decide` requires that binding to
     be journal-owned, byte-intact, and equal to the row's
     `(id, source_adoption_path, source_adoption_sha256)`. Missing:
-    `manifest-digest-unowned`, `next` "publish the event's allocation
-    binding with external-review-state.py bind before deciding". Edited:
+    `manifest-digest-unowned`, `next` "the event lacks its allocation
+    binding; discard it and run the review as a new event, running
+    external-review-state.py bind before dispatch" (point 25: a completed
+    event cannot be bound after the fact). Edited:
     "the allocation binding no longer matches its journal digest".
     Different: "the event's adoption binding differs from the binding
     published at allocation". The publisher refuses to overwrite an owned
     target with different bytes, so a second `bind` for the same event to
     another adoption fails.
+17. **Bind proves allocation from the journal.** The row is
+    caller-editable, so `bind` never trusts its `state`. It exits 2 and
+    publishes nothing unless the row exists ("allocate the started <id>
+    row before bind"), has kind `standalone` and subject `external-cli`,
+    and binds exactly the supplied adoption's canonical path and journal
+    digest. It also refuses ("the event already has a published result;
+    bind runs only at allocation, so run the review as a new event") when
+    the row's `result_path`, scoped to the run, is journal-owned, or when
+    any journal-owned file's first line is a `review-result/v1` header
+    whose `event_id` names the event, so nulling `result_path` does not
+    help. A binding already owned for the event with other bytes is
+    refused by name; the same bytes again succeed. Fixtures now allocate
+    the started row, run `bind`, and only then publish the lane result and
+    complete the row, as shipping Step 7 step 5 orders.
 15. **Conditional, fail-closed audit.** The final branch review runs `audit
     --all` only when the approved plan carries `Probes:` or
     `Prerequisites:`. An `audit` that exits nonzero, prints a row that does
@@ -399,7 +441,16 @@ shapes.
   captured stdout, stderr, and the timeout note.
 - Event row rebound from adoption A to adoption B: `blocked` /
   `manifest-digest-unowned`; an event with no allocation binding:
-  `blocked` / `manifest-digest-unowned`.
+  `blocked` / `manifest-digest-unowned` with the re-run-as-new-event
+  `next`.
+- `bind` for an event whose result is journal-owned, even after the row is
+  flipped to `started` and rebound (or its `result_path` nulled): exit 2,
+  nothing published; restoring `complete` leaves `decide` `blocked`. A
+  missing row, a wrong kind, a row bound to another adoption, or an owned
+  binding to another adoption: exit 2.
+- `current_unit: U3` with no brief: `missing` -> `record` -> `check` =
+  `pass`, no `late_for` stamp. A Log `implement: U3 dispatched` line still
+  yields `late`.
 
 ## Necessity
 
@@ -444,6 +495,7 @@ that builds the binding only from `adopt`'s printed path and the journal):
 | ledger fingerprint spelling | `ledger-fingerprint-json-object-accepted`§, `ledger-fingerprint-yaml-block-rejected`‡, `ledger-fingerprint-yaml-flow-rejected`‡ |
 | rule identity | `same-line-findings-need-distinct-rule-ids`, `same-line-dropped-finding-{-0,-1}-still-blocks`, `adoption-rule-id-stable-across-adoptions`† |
 | PR #49 round 1 (red on `7e33303`) | `inline-json-over-name-limit` (run with `python3.9`), `adapter-timeout-keeps-raw-output`, `event-adoption-rebound-rejected`, `event-allocation-binding-missing-rejected` |
+| `final:branch:6` (red on `6335789`) | `bind-after-completion-refused`, `bind-after-result-path-cleared-refused`, `bind-without-row-refused`, `bind-wrong-kind-refused`, `bind-row-adoption-differs-refused`, `bind-second-adoption-refused`, and the new `next` asserted in `event-allocation-binding-missing-rejected` |
 
 Added to `scripts/test-probe-gate.sh`:
 
@@ -453,6 +505,7 @@ Added to `scripts/test-probe-gate.sh`:
 | fail-closed clause parsing | `anchor-stale-sha-first-invalid`†, `anchor-three-dot-range-invalid`†, `anchor-symbolic-ref-invalid`†, `anchor-clause-without-commit-invalid`†, `anchor-prose-item-with-commits-invalid`‡, `anchor-inner-parenthesis-invalid`‡, `anchor-commit-after-prose-item-invalid`‡, `anchor-prose-item-without-commits-late`§ |
 | record self-attestation | `record-digest-enforced`, `record-symlink-rejected`, `audit-owner-row-shows-invalid-record`†, `record-restore-remedy`‡ (and an added `reason` assertion in `audit-owner-row-shows-invalid-record`‡) |
 | PR #49 round 1 (red on `7e33303`) | `brief-after-gate`, `split-unit-ids`, `validate-fence-info-string-stays-open`, `raw-output-tampered-invalid`, `record-ledger-line-missing` |
+| `final:branch:6` (red on `6335789`) | `current-unit-before-gate-pass`; control `dispatch-line-with-current-unit-late`; `unbriefed` now marks dispatch with a Log line instead of `current_unit` |
 
 Cross-cutting gates: `bash scripts/test-external-review-fallback.sh`,
 `bash scripts/test-probe-gate.sh`,
@@ -495,6 +548,9 @@ its allocation step, as shipping Step 7 step 5 does.
   r4765230104 (event adoption rebinding), and the review-body minor items
   (adapter timeout output, harness Python exit status, fence info string,
   raw output digest, record ledger line, plan-schema empty output)
+- Review event `final:branch:6` (`6335789`), fingerprints
+  `bind-accepts-completed-event-launders-rebind` (point 25, item 17) and
+  `current-unit-before-gate-stamps-fresh-unit-late` (point 26, item 7)
 - Seal precedent: plan self-review fixture 3 (`manifest-digest-unowned` before
   fingerprint comparison)
 - Implementation: `skills/shipping/scripts/external-review-state.py`,
