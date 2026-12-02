@@ -445,12 +445,18 @@ Normative for this loop:
     was; bare `Probes:` is unchanged.
 20. **Records match the declaration.** A probe record counts only when its
     `owner`, `command`, and `expected` equal the current plan declaration
-    (`command` is `procedure` for a procedure probe). `record` writes
+    (`command` is `procedure` for a procedure probe), and, only when the
+    record's `outcome` is `unavailable` and its `fallback_used` is `true`,
+    its `fallback` equals the current declaration too. `record` writes the
+    declared `fallback` (stripped) into every record, and writes
     `steps_sha256` (SHA-256 of the declared steps joined by newlines) for
     a procedure probe, and a procedure record without that field, or with
     one that differs from the current steps, is drift: the record cannot
     testify to steps it never digested. A command probe's steps are not
-    involved. Otherwise the probe is `invalid` with
+    involved. Symmetrically, a qualifying fallback record without a
+    `fallback` field, or with different text, is drift named `fallback`;
+    a record with any other outcome is never compared on fallback.
+    Otherwise the probe is `invalid` with
     `reason` "<P>: recorded <fields> differ(s) from the current plan
     declaration; rerun record --probe <P> to publish a new attempt under
     the current declaration, then rerun the gate". Rerunning `record`
@@ -492,12 +498,36 @@ Normative for this loop:
     anchor stays dependent-scoped ("for each dependent unit"); it is
     never applied to owned entries. `owner_stamped` is removed, and
     `owner_invalid` remains. This knowingly departs from the sealed plan's
-    reading-B ruling, under the USER ruling recorded here.
+    reading-B ruling, under the USER ruling recorded here. The superseded
+    sealed-plan text is its S7 row (plan line 129), the U1 `Produces:`
+    ownership sentence (line 152), the `owner-stamped-not-late` edge case
+    (line 163) and the Acceptance case list (line 188); this item replaces
+    them with the cases `owner-stamped-late`,
+    `owner-recorded-before-brief-passes`, and
+    `owner-anchor-not-marked-late`.
 25. **A procedure record must digest its steps.** See the amended records-match-the-declaration item.
     A missing `steps_sha256`, not only a mismatching one, is declaration
     drift; `record-steps-legacy-without-digest` publishes a legacy-shaped
     record without the field and proves `invalid`, then `record` publishes
     a current attempt and the owned entry returns `pass`.
+25a. **Fallback-funded passes expire with their fallback (scoped).**
+    CodeRabbit raised this as a Major finding on PR #49 at
+    `f109f94`: a record granted a pass by an allowed fallback
+    kept passing after the plan changed that probe's `fallback:` to `none`
+    or to different text. The repair is deliberately scoped: `record`
+    stores the declared fallback (whitespace-stripped) as `fallback:` next
+    to `expected:`, and `declaration_drift` compares it only when the
+    record's pass depended on it, namely `outcome: unavailable` with
+    `fallback_used: true`. Such a record with a missing `fallback` field is
+    drift too. Every other outcome stays exempt because its pass rests on
+    the observed command alone; notably the live U3 records P1-P3 are
+    `outcome: match` with no `fallback` field, so they remain `pass`
+    without re-recording and every previously published V1 evidence record stays
+    untouched. The drift reason follows the common form: `P<N>: recorded
+    fallback differs from the current plan declaration; rerun record
+    --probe P<N> to publish a new attempt under the current declaration,
+    then rerun the gate`.
+
 26. **Refused `bind` row has no schema-sanctioned close (no edit).**
     Reviewed for the `refused-bind-row-left-started` finding from
     `final:branch:9`. The local-review-fallback `bind` refusal paragraph in `skills/shipping/SKILL.md` orders the refused row
@@ -505,7 +535,7 @@ Normative for this loop:
     only `started | complete`, and `reviewing` re-dispatches every
     `started` row without a final result. A `complete` row requires an
     immutable `review-result/v1` wrapper, and no actor can produce one
-    for an undespatched event; abandoning, retiring, or voiding a row is
+    for an undispatched event; abandoning, retiring, or voiding a row is
     not a defined transition, and `review_events` is append-only. No
     single sentence can close the row without a schema or script change,
     so per the coordinating instruction the edit was withheld. Suggested
@@ -602,6 +632,13 @@ shapes, as are item 21's `owned` array on `check` and `audit` rows and item
   `expected` and the rerun-record remedy; the owner's audit row `invalid`;
   `record` publishes attempt 2 and `check` returns `pass`. A changed
   `command` or procedure `steps` likewise.
+- Plan `fallback:` rewritten after a record whose `outcome` is
+  `unavailable` and whose `fallback_used` is `true`: `check` `invalid`
+  naming `fallback` with the rerun-record remedy, and a fresh `record`
+  reproduces `unavailable` under the stricter declaration. A legacy
+  unavailable-plus-fallback record carrying no `fallback` field is
+  `invalid` the same way. A `match` record is unaffected by any fallback
+  edit.
 - Owner unit with an unrecorded owned probe: `check` `missing`; once its
   brief is owned, `audit` `missing`. Owned probe `failed`, `contradiction`,
   or `unavailable` without fallback: owner `check` and `audit` report that
@@ -680,6 +717,7 @@ Added to `scripts/test-probe-gate.sh`:
 | PR #49 round 2 (red on `185bfe9`) | `probes-header-with-comment`, `prerequisites-outside-unit`, `record-declaration-drift`, `record-steps-drift`, `owner-missing-probe`, `owner-failed-probe`, `owner-contradiction-probe`, `owner-unavailable-probe`, `owner-unavailable-with-fallback` (a control whose status is `pass` on both heads; red on `185bfe9` only through its `owned` entry assertion); `owner-stamped-not-late` now records both of U1's owned probes, because U1 implicitly lists P2 as well, and asserts the owned P1 entry is `pass` (red on `185bfe9` only through that assertion) |
 | `final:branch:6` (red on `6335789`) | `current-unit-before-gate-pass`; control `dispatch-line-with-current-unit-late`; `unbriefed` now marks dispatch with a Log line instead of `current_unit` |
 | PR #49 round 3 (red on `f109f94`) | `owner-stamped-late` (replaces `owner-stamped-not-late`), `owner-anchor-not-marked-late`, `record-steps-legacy-without-digest`; control `owner-recorded-before-brief-passes` (green on `f109f94`); `owner-missing-probe`, the `owner-*` outcome cases, and `audit-owner-row-shows-invalid-record` reorder recording before the brief and drop `owner_stamped` assertions |
+| PR #49 round 4 (red on `d801f47`) | `record-fallback-drift`, `record-fallback-legacy-without-field`; control `record-match-ignores-fallback-change` (green on `d801f47`) |
 
 Cross-cutting gates: `bash scripts/test-external-review-fallback.sh`,
 `bash scripts/test-probe-gate.sh`,
