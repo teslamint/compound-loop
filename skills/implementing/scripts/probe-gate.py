@@ -607,6 +607,12 @@ def declaration_drift(probe, values):
         ("expected", probe.fields.get("expected", "").strip()),
     )
     drift = [name for name, value in declared if values.get(name, "") != value]
+    # A pass bought with an allowed fallback leans on that declaration, so a
+    # narrower or rewritten fallback reopens the record. Any other outcome
+    # stands on the observed command alone and ignores fallback edits.
+    if values.get("outcome") == "unavailable" and values.get("fallback_used") == "true":
+        if values.get("fallback", "") != probe.fields.get("fallback", "none").strip():
+            drift.append("fallback")
     if probe.is_procedure and values.get("steps_sha256") != steps_digest(probe):
         drift.append("steps")
     return drift
@@ -925,6 +931,7 @@ def command_record(args):
         "host: %s" % host_string(),
         "command: %s" % ("procedure" if procedure else probe.fields["command"]),
         "expected: %s" % probe.fields["expected"],
+        "fallback: %s" % probe.fields.get("fallback", "none").strip(),
     ]
     if procedure:
         record_lines.append("steps_sha256: %s" % steps_digest(probe))

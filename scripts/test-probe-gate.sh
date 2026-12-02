@@ -1372,6 +1372,87 @@ Outcome: match"
   end
 }
 
+case_record_fallback_drift() {
+  # A fallback-made pass rests partly on the declared fallback: narrowing the
+  # declaration to none must reopen the record, and rerunning record then
+  # measures the probe honestly (here, unavailable with no fallback).
+  begin record-fallback-drift
+  local repo
+  repo="$(fixture_probe record-fallback-drift nosuchcommand_pr49_fallback "stdout contains marker-ok" "ask the operator for the measured value")"
+  record_both "$repo"
+  check_eq "pass" "$(check_status "$repo" U3)" "check U3 before the plan change"
+  check_contains "$(cat "$repo/$ARTIFACT_ROOT/evidence/U1/probe-P1-1.md")" "fallback: ask the operator for the measured value" "record stores the declaration"
+  redeclare_p1 "$repo" fallback "ask the operator for the measured value" "none"
+  check_eq "invalid" "$(check_status "$repo" U3)" "check U3 after the plan change"
+  check_contains "$(check_field "$repo" U3 reason)" "P1: recorded fallback differs from the current plan declaration; rerun record --probe P1 to publish a new attempt under the current declaration, then rerun the gate" "fallback drift reason"
+  check_eq "invalid" "$(audit_field "$repo" U1 status)" "audit owner row"
+  gate "$repo" record --probe P1 >/dev/null 2>&1
+  check_eq "0" "$?" "record P1 again"
+  check_contains "$(ledger "$repo")" "implement: probe P1 attempt=2 outcome=unavailable" "fresh attempt ledger line"
+  check_eq "unavailable" "$(check_status "$repo" U3)" "check U3 after the honest re-record"
+  end
+}
+
+case_record_fallback_legacy_without_field() {
+  # Records predating the fallback field cannot testify that the fallback-made
+  # pass rested on the current declaration: missing means drift, not a waiver.
+  begin record-fallback-legacy-without-field
+  local repo raw_rel md_rel digest record_body stamp attempt_num
+  repo="$(fixture_probe record-fallback-legacy-without-field nosuchcommand_pr49_fallback "stdout contains marker-ok" "ask the operator for the measured value")"
+  stamp="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  attempt_num=930
+  raw_rel="evidence/U1/probe-P1-${attempt_num}.raw.txt"
+  md_rel="evidence/U1/probe-P1-${attempt_num}.md"
+  if ! own_artifact "$repo" "$raw_rel" "sh: nosuchcommand_pr49_fallback: not found"; then
+    fail "raw output was not published"
+  fi
+  digest="$(shasum -a 256 "$repo/$ARTIFACT_ROOT/$raw_rel" | awk '{print $1}')"
+  record_body="---
+schema: evidence-record/v1
+kind: planned-probe
+id: P1
+owner: U1
+subject_head: $(git -C "$repo" rev-parse HEAD)
+host: fixture-host:darwin:arm64
+command: nosuchcommand_pr49_fallback
+expected: stdout contains marker-ok
+observed: sh: nosuchcommand_pr49_fallback: not found
+exit_status: 944
+outcome: unavailable
+fallback_used: true
+late_for: []
+raw_output: $ARTIFACT_ROOT/$raw_rel
+artifact_digest: $digest
+observer: null
+recorded_at: ${stamp}
+---
+
+# Probe P1 attempt ${attempt_num}
+
+Outcome: unavailable"
+  if ! own_artifact "$repo" "$md_rel" "$record_body"; then
+    fail "legacy record was not published"
+  fi
+  printf -- "- %s implement: probe P1 attempt=%s outcome=unavailable evidence=%s head=x host=y\n" "$stamp" "$attempt_num" "$ARTIFACT_ROOT/$md_rel" >>"$repo/$PROGRESS"
+  check_eq "invalid" "$(check_status "$repo" U1)" "check U1 with a legacy record"
+  check_contains "$(check_field "$repo" U1 reason)" "P1: recorded fallback differs from the current plan declaration; rerun record --probe P1" "fallback drift reason"
+  end
+}
+
+case_record_match_ignores_fallback_change() {
+  # A match never leans on the fallback: editing its text leaves the record
+  # answering for the same observed behaviour.
+  begin record-match-ignores-fallback-change
+  local repo
+  repo="$(fixture_default record-match-ignores-fallback-change)"
+  record_both "$repo"
+  check_eq "pass" "$(check_status "$repo" U3)" "check U3 before the plan change"
+  redeclare_p1 "$repo" fallback "none" "cite the maintenance handbook"
+  check_eq "pass" "$(check_status "$repo" U3)" "check U3 after the fallback edit"
+  check_not_contains "$(check_field "$repo" U3 reason)" "fallback" "no fallback drift on a match"
+  end
+}
+
 case_owner_missing_probe() {
   # The owner implicitly lists its own probes: a missing owned record keeps
   # the owner from pass, and audit reports a dispatched owner missing.
@@ -1455,6 +1536,9 @@ case_prerequisites_outside_unit
 case_record_declaration_drift
 case_record_steps_drift
 case_record_steps_legacy_without_digest
+case_record_fallback_drift
+case_record_fallback_legacy_without_field
+case_record_match_ignores_fallback_change
 case_redispatch_keeps_late
 case_unbriefed
 case_current_unit_not_dispatch
