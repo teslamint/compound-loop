@@ -219,6 +219,7 @@ CASES = (
     "publisher_target_prefix_attacks",
     "owned_final_tracked_second",
     "owned_final_digest_before_tracked",
+    "owned_final_tracked_before_digest",
     "owned_final_missing_before_symlink",
     "owned_final_glob_key_tracked_sibling",
     "publish_cancellation",
@@ -8233,6 +8234,7 @@ def run_case(name: str) -> None:
         elif name in (
             "owned_final_tracked_second",
             "owned_final_digest_before_tracked",
+            "owned_final_tracked_before_digest",
             "owned_final_missing_before_symlink",
             "owned_final_glob_key_tracked_sibling",
         ):
@@ -8240,6 +8242,7 @@ def run_case(name: str) -> None:
             keys = {
                 "owned_final_tracked_second": ("reports/U1.md", "reports/U2.md", "reports/U3.md"),
                 "owned_final_digest_before_tracked": ("reports/U1.md", "reports/U2.md", "reports/U3.md"),
+                "owned_final_tracked_before_digest": ("reports/U1.md", "reports/U2.md", "reports/U3.md"),
                 "owned_final_missing_before_symlink": ("briefs/a.md", "reports/sub/b.md"),
                 "owned_final_glob_key_tracked_sibling": ("reports/a*.md", "reports/b.md"),
             }[name]
@@ -8255,6 +8258,10 @@ def run_case(name: str) -> None:
                 elif name == "owned_final_digest_before_tracked":
                     (root / keys[0]).write_bytes(b"changed\n")
                     git(candidate, "add", "-f", (root / keys[1]).relative_to(candidate).as_posix())
+                    expected = keys[0]
+                elif name == "owned_final_tracked_before_digest":
+                    git(candidate, "add", "-f", (root / keys[0]).relative_to(candidate).as_posix())
+                    (root / keys[1]).write_bytes(b"changed\n")
                     expected = keys[0]
                 elif name == "owned_final_missing_before_symlink":
                     (root / keys[0]).unlink()
