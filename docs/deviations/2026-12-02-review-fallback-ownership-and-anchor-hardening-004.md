@@ -23,6 +23,13 @@ require, in outline:
   prerequisite's `subject_head` yields `late`.
 - Published probe records inherit the publisher's timeliness guarantee: the
   stamp cannot be relabelled after publication.
+- The implementing gate is "Step **1a. Prerequisite gate**, between Brief
+  and Dispatch", and its step 3 reads: "`missing` → run `probe-gate.py
+  record --probe P<N> ...`, which executes the command itself, publishes the
+  record through the packaged publisher, and writes `<ts> implement: probe
+  P<N> outcome=<o> evidence=<path> head=<sha> host=<host>`; then re-run
+  `check`." A unit counts as dispatched once a `briefs/U<N>-brief*.md`
+  target is owned.
 
 Self-review fixture 3 promises that a post-publish severity edit to the
 adoption artifact yields `manifest-digest-unowned` before any fingerprint
@@ -104,6 +111,48 @@ against artefacts jointly believed immutable:
     present, and the ledger's spelling of an object fingerprint was
     unspecified: the nested and flow YAML mappings both false-blocked with
     "the ledger inventory disagrees with the journal-owned result bytes".
+
+Counterexamples from PR #49 review round 1 (CodeRabbit review 6145341886 at
+`7e33303`):
+
+15. Brief, then gate: the spec's order publishes the brief before Step 1a.
+    For a fresh unit with no probe record, `check` returns `missing`,
+    `record` sees the owned brief, counts the unit as dispatched, stamps it
+    into `late_for`, and the re-run `check` returns `late`. Every normal
+    first dispatch with missing evidence needed a deviation addendum
+    (reproduced: `brief-after-probe` order brief -> missing -> record ->
+    `late`).
+16. `--input` checked `Path.is_file()` before recognising inline JSON. On
+    CPython 3.9 and 3.10 a token longer than the file-name limit raises
+    `OSError` (`ENAMETOOLONG`; errno 63 on this macOS host) and `decide`
+    exits with a traceback instead of a decision.
+17. `UNIT_RE` accepted only `U<digits>`. A split unit `## U7a:` was not a
+    unit: its `Probes:` attached to the previous unit, `check --unit U7a`
+    was unknown, the evidence shape `evidence/U7a/...` failed `validate`,
+    and `Unit 7b: complete` lines never matched.
+18. A closing fence was any run of the opening character at least as long;
+    `~~~text` inside an open `~~~markdown` block closed it, and the real
+    closing `~~~` then opened a fence that `validate` reported unclosed.
+19. `latest_record` hashed the probe record but never its `raw_output`.
+    Editing `probe-P1-1.raw.txt` after publication left `check` at `pass`.
+20. `record` publishes the record, then appends the ledger line. A run
+    interrupted between the two left an owned `match` record that `check`
+    counted as `pass` with no ledger line.
+21. `adopt` discarded the adapter's stdout and stderr on timeout; the raw
+    evidence held only the timeout note.
+22. `decide` compared the event row's `source_adoption_path` and
+    `source_adoption_sha256` with the journal only as they stand now. With
+    two owned adoptions on one head, A (two findings) and B (one finding),
+    rebinding the row from A to B while the lane result still listed both
+    returned `local-fallback`, and A's finding left the gate. The adoption
+    and its evidence record carry no event identity, so no field in them
+    can show which adoption the event was allocated against.
+23. The final branch review ran `audit --all` unconditionally, which a
+    bare-prompt run cannot do (no plan), and named no rule for an `audit`
+    that exits nonzero or prints no parseable rows.
+24. The plan-review mandate required a `Probes:` entry but not that a
+    dependent unit list it in `Prerequisites:`; a dependent unit without
+    that line passes the gate with no evidence.
 
 Together these defeated every stated assurance while all headline tests were
 green: the guarantees rested on artefact properties the readers never read.
@@ -207,6 +256,77 @@ Normative for this loop:
    put the original bytes back at that path (checked with `shasum -a 256`),
    or to block with `probe-record-damaged` when they cannot be recovered. The
    journal is never edited, and the publisher's global check is unchanged.
+7. **Gate before brief.** Implementing Step 1 writes the brief to
+   `<artifact_root>/.tmp/U<N>-brief.tmp` only; Step 1a runs next, and the
+   brief is published to `briefs/U<N>-brief.md` only when `check` returns
+   `pass` (or when the plan has no `Probes:`). A fresh unit therefore runs
+   `missing` -> `record` -> `check` = `pass`, and the brief published
+   afterwards does not change that. The shared dispatched definition is
+   unchanged, so a resumed unit that already has an owned brief or report,
+   `current_unit`, a `Unit <N>: complete` line, or an `implement: U<N>
+   dispatched` line still gets `late` for evidence recorded now. This
+   narrows the spec's "between Brief and Dispatch" order (Original
+   contract): the brief is written before the gate and published after it.
+8. **Inline JSON first.** `load_payload` treats a token whose `lstrip()`
+   starts with `{` as inline JSON before any filesystem call; any other
+   token must name a readable file.
+9. **Split unit IDs.** Units are `U<digits>` with an optional lowercase
+   letter (`U7a`, `U7b`) in headings, evidence paths, `Unit <N>: complete`
+   lines, and audit order (`U7` < `U7a` < `U7b` < `U8`).
+10. **Closing fences.** A closing fence run may be followed only by spaces
+    or tabs; a run with an info string inside an open block is content.
+11. **Raw output attests too.** After the record digest check,
+    `latest_record` requires the record's `raw_output` to be a
+    journal-owned key in the run scope, a regular non-symlink file whose
+    SHA-256 equals the journal digest and the record's `artifact_digest`.
+    Otherwise the prerequisite is `invalid` with a `reason` naming the
+    failed check and, for a damaged raw file, the path and digest to
+    restore.
+12. **Ledger line required.** An attempt counts only when the ledger
+    carries `implement: probe P<N> attempt=<n> outcome=<o> evidence=<path>`
+    matching the record. Otherwise the prerequisite is `invalid` with
+    `reason` "ledger has no implement: probe … line; rerun record --probe
+    P<N> to append that line, then rerun the gate". Rerunning `record` for
+    that probe appends only the missing line from the record's own
+    `outcome` and `subject_head`, publishes nothing, and prints the same
+    JSON with `"recovered": true`.
+13. **Timeout keeps evidence.** On an adapter timeout `adopt` keeps the
+    captured stdout and stderr (bytes decoded as UTF-8 with replacement) in
+    the published raw output, followed by the timeout note; the outcome
+    stays `failed` and no adoption is published. A test-only
+    `EXTERNAL_REVIEW_STATE_TEST_ADAPTER_TIMEOUT`, honoured only with the
+    existing clock allowance, shortens the timeout for the harness.
+14. **Allocation binding.** Of the two designs offered (match the adoption
+    to its evidence record, or publish a binding at allocation) only the
+    second is sound: the adoption and its evidence record never name an
+    event, so both A and B agree with their own records and a rebound row
+    still passes. A new `external-review-state.py bind --event-id
+    standalone:external-cli:<n> --adoption <path>` publishes, through the
+    packaged publisher, the immutable
+    `evidence/ship/bindings/standalone-external-cli-<n>.json` holding the
+    event ID, the adoption path, and its journal digest; shipping Step 7
+    step 5 runs it in the allocation step. `decide` requires that binding to
+    be journal-owned, byte-intact, and equal to the row's
+    `(id, source_adoption_path, source_adoption_sha256)`. Missing:
+    `manifest-digest-unowned`, `next` "publish the event's allocation
+    binding with external-review-state.py bind before deciding". Edited:
+    "the allocation binding no longer matches its journal digest".
+    Different: "the event's adoption binding differs from the binding
+    published at allocation". The publisher refuses to overwrite an owned
+    target with different bytes, so a second `bind` for the same event to
+    another adoption fails.
+15. **Conditional, fail-closed audit.** The final branch review runs `audit
+    --all` only when the approved plan carries `Probes:` or
+    `Prerequisites:`. An `audit` that exits nonzero, prints a row that does
+    not parse as the documented JSON, or reports a status outside the
+    eight-value set blocks with `probe-gate-unusable` and never records
+    `clean`.
+16. **Probe ownership in plan review.** The plan-review mandate also
+    requires that a probe whose evidence a later unit depends on is owned
+    by an earlier unit and listed in the dependent unit's
+    `Prerequisites:`. The plan schema now states that `record` refuses
+    exit 0 with empty stdout and stderr (exit 2, nothing published), which
+    `record` already did.
 
 Items 2, 4, 5 and 6 are behavioural refinements absent from the sealed plan;
 item 5 narrowly narrows the spec's "report or its ledger" attribution source,
@@ -260,6 +380,26 @@ shapes.
   lists it in `owner_invalid` and the row is `invalid`. The `reason` names
   the record path and journal digest to restore; restoring the bytes returns
   `check` to its prior status.
+- Fresh unit, gate before brief: `missing` -> `record` -> `check` = `pass`
+  and no `late_for` stamp; the brief published after the gate keeps
+  `pass`. A brief or report owned before `record` still yields `late`.
+- A `decide --input` inline JSON longer than 255 bytes: a decision under
+  CPython 3.9 and 3.10, not a traceback.
+- `## U7a:` owning a probe and `## U7b:` listing it: `validate` exits 0,
+  evidence lives under `evidence/U7a/`, `check --unit U7b` passes after
+  `record`, `Unit 7b: complete` lines attribute to U7b only, and audit
+  rows run `U7`, `U7a`, `U7b`.
+- `~~~text` inside an open `~~~markdown` block: content; `validate` exits 0.
+- Raw output edited after publication: prerequisite `invalid`, `reason`
+  "raw output does not match its journal digest; restore <raw path> to
+  sha256 <digest>, then rerun the gate"; the owner's audit row `invalid`.
+- Record published, ledger line absent: prerequisite `invalid`; rerunning
+  `record` appends one line, publishes nothing, and `check` returns `pass`.
+- Adapter timeout: outcome `failed`, no adoption, raw output holds the
+  captured stdout, stderr, and the timeout note.
+- Event row rebound from adoption A to adoption B: `blocked` /
+  `manifest-digest-unowned`; an event with no allocation binding:
+  `blocked` / `manifest-digest-unowned`.
 
 ## Necessity
 
@@ -303,6 +443,7 @@ that builds the binding only from `adopt`'s printed path and the journal):
 | result-byte governance | `result-bytes-dominate-ledger-inventory`, `body-manifest-downgrade-rejected`†, `body-manifest-foreign-rows-rejected`†, `body-digest-mismatch-rejected`†, `body-length-mismatch-rejected`†, `result-of-another-event-rejected`†, `body-binding-absent-rejected`‡, `body-digest-absent-rejected`‡, `body-length-absent-rejected`‡ |
 | ledger fingerprint spelling | `ledger-fingerprint-json-object-accepted`§, `ledger-fingerprint-yaml-block-rejected`‡, `ledger-fingerprint-yaml-flow-rejected`‡ |
 | rule identity | `same-line-findings-need-distinct-rule-ids`, `same-line-dropped-finding-{-0,-1}-still-blocks`, `adoption-rule-id-stable-across-adoptions`† |
+| PR #49 round 1 (red on `7e33303`) | `inline-json-over-name-limit` (run with `python3.9`), `adapter-timeout-keeps-raw-output`, `event-adoption-rebound-rejected`, `event-allocation-binding-missing-rejected` |
 
 Added to `scripts/test-probe-gate.sh`:
 
@@ -311,6 +452,7 @@ Added to `scripts/test-probe-gate.sh`:
 | ledger attribution breadth | `abbreviated-anchor`, `anchor-excludes-base`, upgraded `code-ancestor-of-probe`, `code-ancestor-of-probe-single-commit`, `code-ancestor-of-probe-commit-list`, `anchor-spaced-range`† |
 | fail-closed clause parsing | `anchor-stale-sha-first-invalid`†, `anchor-three-dot-range-invalid`†, `anchor-symbolic-ref-invalid`†, `anchor-clause-without-commit-invalid`†, `anchor-prose-item-with-commits-invalid`‡, `anchor-inner-parenthesis-invalid`‡, `anchor-commit-after-prose-item-invalid`‡, `anchor-prose-item-without-commits-late`§ |
 | record self-attestation | `record-digest-enforced`, `record-symlink-rejected`, `audit-owner-row-shows-invalid-record`†, `record-restore-remedy`‡ (and an added `reason` assertion in `audit-owner-row-shows-invalid-record`‡) |
+| PR #49 round 1 (red on `7e33303`) | `brief-after-gate`, `split-unit-ids`, `validate-fence-info-string-stays-open`, `raw-output-tampered-invalid`, `record-ledger-line-missing` |
 
 Cross-cutting gates: `bash scripts/test-external-review-fallback.sh`,
 `bash scripts/test-probe-gate.sh`,
@@ -318,6 +460,11 @@ Cross-cutting gates: `bash scripts/test-external-review-fallback.sh`,
 `bash scripts/test-release-loop-conformance.sh static`,
 `bash scripts/test-release-loop-conformance.sh gate`, and
 `bash scripts/test-run-artifact-integrity.sh history` all pass.
+The two direct Python checks in `same-line-findings-need-distinct-rule-ids`
+and `adoption-rule-id-stable-across-adoptions` now fail their case when the
+Python process exits nonzero; an empty normal result still passes. Every
+fixture that allocates a `standalone:external-cli` event now runs `bind` in
+its allocation step, as shipping Step 7 step 5 does.
 
 ## Traceability
 
@@ -341,6 +488,13 @@ Cross-cutting gates: `bash scripts/test-external-review-fallback.sh`,
   `result-body-binding-optional`, `addendum-004-ledger-equality-overclaims`,
   `ledger-dict-fingerprint-serialization-unspecified`. `final:branch:4`
   (`2cb5a49`), fingerprint `s1-event-adoption-binding-never-written`
+- PR #49 review round 1 (CodeRabbit review 6145341886 at `7e33303`):
+  threads r4765230122 and r4765230135 (gate before brief), r4765230158
+  (inline JSON), r4765230128 (split unit IDs), r4765230144 (conditional and
+  fail-closed audit), r4765230147 (probe ownership in plan review),
+  r4765230104 (event adoption rebinding), and the review-body minor items
+  (adapter timeout output, harness Python exit status, fence info string,
+  raw output digest, record ledger line, plan-schema empty output)
 - Seal precedent: plan self-review fixture 3 (`manifest-digest-unowned` before
   fingerprint comparison)
 - Implementation: `skills/shipping/scripts/external-review-state.py`,
@@ -354,5 +508,6 @@ Cross-cutting gates: `bash scripts/test-external-review-fallback.sh`,
 - Doctrine: `skills/reviewing/references/merge-pipeline.md` §§2, 7 (adoption
   exemption); `skills/shipping/SKILL.md` Step 6
 - Companions: `docs/deviations/2026-12-01-external-review-head-mismatch-outcome-001.md`,
+  `docs/deviations/2026-12-02-review-fallback-auto-consent-visibility-005.md`,
   `docs/deviations/2026-12-01-review-fallback-u5-u6-unbriefed-002.md`,
   `docs/deviations/2026-12-01-review-fallback-marker-pins-003.md`
