@@ -566,25 +566,82 @@ case_dispatch_without_gate() {
   end
 }
 
-case_owner_stamped_not_late() {
-  begin owner-stamped-not-late
+case_owner_stamped_late() {
+  # A record stamped for its own owner is consuming evidence: the owner is
+  # late, exactly as a dependent that lists the probe would be.
+  begin owner-stamped-late
   local repo
-  repo="$(fixture_default owner-stamped-not-late)"
+  repo="$(fixture_default owner-stamped-late)"
   own_artifact "$repo" "briefs/U1-brief.md" "U1 brief"
   # U1 owns P1 and P2 and implicitly lists both, so both are recorded.
   record_both "$repo"
-  check_eq "pass" "$(check_status "$repo" U1)" "check U1"
-  check_eq "pass" "$(owned_status "$repo" U1 P1)" "check U1 owned P1"
   if ! grep -q 'late_for: \[U1\]' "$repo/$ARTIFACT_ROOT/evidence/U1/probe-P1-1.md"; then
     fail "record does not stamp the owner in late_for"
   fi
-  local stamped status
-  stamped="$(audit_field "$repo" U1 owner_stamped)"
-  status="$(audit_field "$repo" U1 status)"
-  check_contains "$stamped" "P1" "audit owner_stamped"
-  if [ "$status" = "late" ]; then
-    fail "audit U1 status is late"
-  fi
+  check_eq "late" "$(check_status "$repo" U1)" "check U1"
+  check_eq "late" "$(owned_status "$repo" U1 P1)" "check U1 owned P1"
+  check_eq "late" "$(owned_status "$repo" U1 P2)" "check U1 owned P2"
+  check_eq "late" "$(audit_field "$repo" U1 status)" "audit U1"
+  end
+}
+
+case_owner_recorded_before_brief_passes() {
+  # The control: a fresh unit records its owned probes before its brief is
+  # published, so no late_for stamp names it and the owner passes.
+  begin owner-recorded-before-brief-passes
+  local repo
+  repo="$(fixture_default owner-recorded-before-brief-passes)"
+  record_both "$repo"
+  own_artifact "$repo" "briefs/U1-brief.md" "U1 brief"
+  check_eq "pass" "$(check_status "$repo" U1)" "check U1"
+  check_eq "pass" "$(owned_status "$repo" U1 P1)" "check U1 owned P1"
+  check_eq "pass" "$(audit_field "$repo" U1 status)" "audit U1"
+  end
+}
+
+fixture_owner_with_prereq() {
+  # U1 owns P1 and depends on P2, which U2 owns.
+  local repo
+  repo="$(new_repo "$1")"
+  plan_head "$repo/$PLAN_REL"
+  cat >>"$repo/$PLAN_REL" <<EOF
+## U1: Fixture unit one
+
+Probes:
+  P1:
+    command: printf 'marker-ok\n'
+    expected: stdout contains marker-ok
+    fallback: none
+    evidence: ${ARTIFACT_ROOT}/evidence/U1/probe-P1-<attempt>.md
+
+Prerequisites: P2
+
+## U2: Fixture unit two
+
+Probes:
+  P2:
+    command: printf 'marker-ok\n'
+    expected: stdout contains marker-ok
+    fallback: none
+    evidence: ${ARTIFACT_ROOT}/evidence/U2/probe-P2-<attempt>.md
+EOF
+  seal_repo "$repo"
+  printf '%s\n' "$repo"
+}
+
+case_owner_anchor_not_applied() {
+  # The git anchor is dependent-scoped: an owned probe whose subject_head is
+  # at or after the owner's landed commits stays pass. The row itself may be
+  # late through the genuine prerequisite P2, so the owned entry is judged.
+  begin owner-anchor-not-marked-late
+  local repo before coded
+  repo="$(fixture_owner_with_prereq owner-anchor-not-marked-late)"
+  before="$(git -C "$repo" rev-parse HEAD)"
+  coded="$(commit_label "$repo" landed-before-probe.txt 'code landed before probe')"
+  record_p1 "$repo"
+  record_p2 "$repo"
+  printf -- '- 2026-09-06T01:00:00Z implement: Unit 1: complete (commits %s..%s)\n' "$before" "$coded" >>"$repo/$PROGRESS"
+  check_eq "pass" "$(owned_status "$repo" U1 P1)" "check U1 owned P1"
   end
 }
 
@@ -847,10 +904,8 @@ case_audit_owner_invalid() {
   own_artifact "$repo" "briefs/U1-brief.md" "U1 brief"
   record_both "$repo"
   record="$repo/$ARTIFACT_ROOT/evidence/U1/probe-P1-1.md"
-  check_eq '["P1", "P2"]' "$(audit_field "$repo" U1 owner_stamped)" "audit owner_stamped before tamper"
   sed -i.bak 's|^late_for: \[[^]]*\]$|late_for: []|' "$record"
   rm -f "$record.bak"
-  check_eq '["P2"]' "$(audit_field "$repo" U1 owner_stamped)" "audit owner_stamped after tamper"
   check_eq '["P1"]' "$(audit_field "$repo" U1 owner_invalid)" "audit owner_invalid"
   check_contains "$(audit_field "$repo" U1 reason)" "P1: published record does not match its journal digest; restore $ARTIFACT_ROOT/evidence/U1/probe-P1-1.md to sha256" "audit owner reason"
   check_eq "invalid" "$(audit_field "$repo" U1 status)" "audit U1"
@@ -1282,14 +1337,17 @@ case_owner_missing_probe() {
   repo="$(fixture_default owner-missing-probe)"
   check_eq "missing" "$(check_status "$repo" U1)" "check U1 before record"
   check_eq "missing" "$(owned_status "$repo" U1 P1)" "check U1 owned P1"
-  own_artifact "$repo" "briefs/U1-brief.md" "U1 brief"
-  check_eq "missing" "$(audit_field "$repo" U1 status)" "audit dispatched U1"
+  # Record first: a fresh unit records its owned probes before its brief.
   record_p1 "$repo"
   check_eq "missing" "$(check_status "$repo" U1)" "check U1 with P2 still missing"
   record_p2 "$repo"
   check_eq "pass" "$(check_status "$repo" U1)" "check U1 after both records"
+  own_artifact "$repo" "briefs/U1-brief.md" "U1 brief"
   check_eq "pass" "$(audit_field "$repo" U1 status)" "audit U1 after both records"
-  check_eq '["P1", "P2"]' "$(audit_field "$repo" U1 owner_stamped)" "owner_stamped stays informational"
+  # Separately, a dispatched owner whose owned probe has no record is missing.
+  repo="$(fixture_default owner-missing-probe-dispatched)"
+  own_artifact "$repo" "briefs/U1-brief.md" "U1 brief"
+  check_eq "missing" "$(audit_field "$repo" U1 status)" "audit dispatched U1"
   end
 }
 
@@ -1298,8 +1356,8 @@ owner_outcome_case() {
   begin "$1"
   local repo
   repo="$(fixture_probe "$1" "$2" "stdout contains marker-ok" "$3")"
-  own_artifact "$repo" "briefs/U1-brief.md" "U1 brief"
   record_both "$repo"
+  own_artifact "$repo" "briefs/U1-brief.md" "U1 brief"
   check_eq "$4" "$(check_status "$repo" U1)" "check U1"
   check_eq "$4" "$(owned_status "$repo" U1 P1)" "check U1 owned P1"
   check_eq "$4" "$(audit_field "$repo" U1 status)" "audit U1"
@@ -1341,7 +1399,9 @@ case_unavailable_with_fallback
 case_missing
 case_late
 case_dispatch_without_gate
-case_owner_stamped_not_late
+case_owner_stamped_late
+case_owner_recorded_before_brief_passes
+case_owner_anchor_not_applied
 case_owner_missing_probe
 case_owner_failed_probe
 case_owner_contradiction_probe

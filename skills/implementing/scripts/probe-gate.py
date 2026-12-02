@@ -4,7 +4,7 @@
 Subcommands:
   validate  structural checks on a plan's Probes/Prerequisites blocks
   check     prerequisite gate status for one unit
-  audit     one row per unit plus informational owner stamps
+  audit     one row per unit, including its owned probes
   record    execute a probe, publish an evidence record, append the ledger
 """
 
@@ -647,8 +647,9 @@ def unit_report(ctx, unit_id):
             statuses.append("invalid")
             reasons.extend(anchor_problems)
     if unit is not None:
-        # The owning unit implicitly lists its own probes. Only a listed
-        # prerequisite can be late: an owner's late_for stamp is informational.
+        # The owning unit implicitly lists its own probes. Membership in
+        # late_for is consuming evidence everywhere it appears; the git anchor
+        # stays dependent-scoped, as the spec says "for each dependent unit".
         entries = [(prereq, False) for prereq in unit.prerequisites]
         entries.extend((probe_id, True) for probe_id in unit.probes)
         for prereq, owned in entries:
@@ -682,7 +683,8 @@ def unit_report(ctx, unit_id):
                     status = outcome
                 else:
                     status = "failed"
-                if not owned and (unit_id in late_for or ctx.anchor_late(unit_id, record.get("subject_head"))):
+                anchored = not owned and ctx.anchor_late(unit_id, record.get("subject_head"))
+                if unit_id in late_for or anchored:
                     status = "late"
                 entry = {
                     "id": prereq,
@@ -745,14 +747,10 @@ def command_audit(args):
         row = unit_report(ctx, unit_id)
         if row["status"] == "pass" and ctx.dispatched(unit_id) and not ctx.briefed(unit_id):
             row["status"] = "unbriefed"
-        # unit_report already rates the owned probes (status and reason);
-        # owner_stamped stays informational and owner_invalid names the
-        # damaged owned records.
-        owned = row.get("owned", [])
-        row["owner_stamped"] = [
-            entry["id"] for entry in owned if entry["status"] != "invalid" and unit_id in entry["late_for"]
-        ]
-        owner_invalid = [entry["id"] for entry in owned if entry["status"] == "invalid"]
+        # unit_report already rates the owned probes, late_for included, so
+        # the row status carries the owner's late and owner_invalid only needs
+        # to name the damaged owned records.
+        owner_invalid = [entry["id"] for entry in row.get("owned", []) if entry["status"] == "invalid"]
         if owner_invalid:
             row["owner_invalid"] = owner_invalid
         sys.stdout.write(json.dumps(row) + "\n")
