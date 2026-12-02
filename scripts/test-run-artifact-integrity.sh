@@ -222,6 +222,7 @@ CASES = (
     "owned_final_tracked_before_digest",
     "owned_final_missing_before_symlink",
     "owned_final_glob_key_tracked_sibling",
+    "owned_final_symlink_parent_clean_index",
     "publish_cancellation",
     "stateful_scoped_lifecycle",
     "matrix_evidence_regeneration",
@@ -8237,6 +8238,7 @@ def run_case(name: str) -> None:
             "owned_final_tracked_before_digest",
             "owned_final_missing_before_symlink",
             "owned_final_glob_key_tracked_sibling",
+            "owned_final_symlink_parent_clean_index",
         ):
             # The journal is written with sort_keys, so "first" means first in sorted key order.
             keys = {
@@ -8245,6 +8247,7 @@ def run_case(name: str) -> None:
                 "owned_final_tracked_before_digest": ("reports/U1.md", "reports/U2.md", "reports/U3.md"),
                 "owned_final_missing_before_symlink": ("briefs/a.md", "reports/sub/b.md"),
                 "owned_final_glob_key_tracked_sibling": ("reports/a*.md", "reports/b.md"),
+                "owned_final_symlink_parent_clean_index": ("briefs/a.md", "reports/sub/b.md"),
             }[name]
             for endpoint, cli in (("release", CLI), ("implementing", IMPLEMENTING_CLI)):
                 candidate = new_repo(tmp, f"{endpoint}-{name}")
@@ -8263,6 +8266,12 @@ def run_case(name: str) -> None:
                     git(candidate, "add", "-f", (root / keys[0]).relative_to(candidate).as_posix())
                     (root / keys[1]).write_bytes(b"changed\n")
                     expected = keys[0]
+                elif name == "owned_final_symlink_parent_clean_index":
+                    # Nothing is tracked and every byte is intact; the only failure is the symlinked parent.
+                    moved = root / "reports/real"
+                    (root / "reports/sub").rename(moved)
+                    (root / "reports/sub").symlink_to(moved.name)
+                    expected = "path boundary: symlink component .release-loop/runs/alpha/reports/sub"
                 elif name == "owned_final_missing_before_symlink":
                     (root / keys[0]).unlink()
                     moved = root / "reports/real"
@@ -8283,7 +8292,7 @@ def run_case(name: str) -> None:
                     lambda candidate=candidate, path=path, cli=cli: publish_from_cli(candidate, path, "reports/U4.md", b"u4\n", cli),
                     sent,
                     before,
-                    f"owned final invalid {expected}",
+                    expected if expected.startswith("path boundary:") else f"owned final invalid {expected}",
                 )
                 assert journal.read_bytes() == journal_before
                 assert source.read_bytes() == b"u4\n"
