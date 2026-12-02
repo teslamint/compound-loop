@@ -8260,29 +8260,29 @@ def run_case(name: str) -> None:
             signature_git_dir = tmp / "signature-git"
             signature_git_dir.mkdir()
             signature_git = signature_git_dir / "git"
+            # Bash, not Python: every git call in the 36 matrix probes passes
+            # through this shim, and interpreter startup dominated the case.
             signature_git.write_text(
-                "#!/usr/bin/env python3\n"
-                "import os\n"
-                "import sys\n"
-                f"real_git = {real_git!r}\n"
-                "args = sys.argv[1:]\n"
-                "if args == ['rev-parse', 'HEAD'] and os.path.realpath(os.getcwd()) == os.path.realpath(os.environ['MATRIX_TEST_SOURCE_ROOT']):\n"
-                "    print(os.environ['MATRIX_TEST_SOURCE_COMMIT'])\n"
-                "    raise SystemExit(0)\n"
-                "if args == ['log', '-1', '--format=%H', '--', 'docs/deviations/2026-08-24-final-review-integrity-correction-019.md']:\n"
-                "    print(os.environ['MATRIX_TEST_ADDENDUM_COMMIT'])\n"
-                "    raise SystemExit(0)\n"
-                "if args and args[0] == 'log' and '--format=%G?' in args:\n"
-                "    commit = args[-1]\n"
-                "    if commit == os.environ['MATRIX_TEST_SOURCE_COMMIT']:\n"
-                "        print(os.environ['MATRIX_TEST_SOURCE_STATUS'])\n"
-                "        raise SystemExit(0)\n"
-                "    if commit == os.environ['MATRIX_TEST_ADDENDUM_COMMIT']:\n"
-                "        print(os.environ['MATRIX_TEST_ADDENDUM_STATUS'])\n"
-                "        raise SystemExit(0)\n"
-                "    print('unexpected signature commit: ' + commit, file=sys.stderr)\n"
-                "    raise SystemExit(2)\n"
-                "os.execv(real_git, [real_git, *args])\n",
+                "#!/usr/bin/env bash\n"
+                f"real_git={shlex.quote(real_git)}\n"
+                "if [ \"$#\" -eq 2 ] && [ \"$1\" = rev-parse ] && [ \"$2\" = HEAD ] \\\n"
+                "  && [ \"$(pwd -P)\" = \"$(cd \"$MATRIX_TEST_SOURCE_ROOT\" && pwd -P)\" ]; then\n"
+                "  printf '%s\\n' \"$MATRIX_TEST_SOURCE_COMMIT\"; exit 0\n"
+                "fi\n"
+                "if [ \"$#\" -eq 5 ] && [ \"$1\" = log ] && [ \"$2\" = -1 ] && [ \"$3\" = --format=%H ] && [ \"$4\" = -- ] \\\n"
+                "  && [ \"$5\" = docs/deviations/2026-08-24-final-review-integrity-correction-019.md ]; then\n"
+                "  printf '%s\\n' \"$MATRIX_TEST_ADDENDUM_COMMIT\"; exit 0\n"
+                "fi\n"
+                "if [ \"${1-}\" = log ]; then\n"
+                "  for arg in \"$@\"; do\n"
+                "    [ \"$arg\" = '--format=%G?' ] || continue\n"
+                "    commit=\"${!#}\"\n"
+                "    if [ \"$commit\" = \"$MATRIX_TEST_SOURCE_COMMIT\" ]; then printf '%s\\n' \"$MATRIX_TEST_SOURCE_STATUS\"; exit 0; fi\n"
+                "    if [ \"$commit\" = \"$MATRIX_TEST_ADDENDUM_COMMIT\" ]; then printf '%s\\n' \"$MATRIX_TEST_ADDENDUM_STATUS\"; exit 0; fi\n"
+                "    printf '%s\\n' \"unexpected signature commit: $commit\" >&2; exit 2\n"
+                "  done\n"
+                "fi\n"
+                "exec \"$real_git\" \"$@\"\n",
                 encoding="utf-8",
             )
             signature_git.chmod(0o755)
