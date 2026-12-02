@@ -125,7 +125,15 @@ Normative for this loop:
    standalone external-cli review; dispatch one bound to the adoption
    artifact" and a missing binding's is "the event must bind
    source_adoption_path and source_adoption_sha256 to the adoption
-   artifact".
+   artifact". The producer is shipping Step 7 step 5: in the same ledger
+   edit that allocates the started `standalone:external-cli:<ordinal>` row,
+   it sets `source_adoption_path` to the `adoption` path `adopt` printed and
+   `source_adoption_sha256` to that path's digest under `owned` in the
+   publisher journal `<artifact_root>/.phase-artifact-ownership.json` (key:
+   the path without the `<artifact_root>/` prefix), which equals
+   `shasum -a 256` of the published file. `progress-schema.md` marks both
+   fields required on `standalone:external-cli` events, and reviewing's
+   `external-cli` mode validates the path and digest the event row binds.
 2. **Heads are welded.** The owned result header must name this event:
    `header.event_id` other than the event's `id` returns `blocked` /
    `manifest-digest-unowned` with `result_event_id` disclosed, and
@@ -232,6 +240,9 @@ shapes.
 - An event other than `standalone:external-cli`, or one whose
   `source_adoption_path` or `source_adoption_sha256` is `null`: `blocked` /
   `manifest-digest-unowned`, whatever `local.adoption_path` names.
+- An event allocated as shipping Step 7 step 5 instructs (both fields bound
+  from `adopt`'s printed `adoption` path and its journal digest) with a
+  conforming lane result: `local-fallback`.
 - Two same-line adopted findings possess distinct non-empty `rule_id`s; a
   conforming lane inventory containing both yields `local-fallback`, and
   removing either yields `blocked` / `manifest-shrink`. The same finding line
@@ -282,11 +293,12 @@ cases marked ‡ red on `d21af63`, each green after this change; unmarked
 `final:branch:2` cases pass on `4fa238b`, and the `final:branch:3` cases
 marked § pass on `d21af63`; each of those is pinned by mutation or is a
 control that fixes the accepted spelling: disabling the named guard alone
-fails it):
+fails it; the case marked ¶ was added for `final:branch:4` as a control
+that builds the binding only from `adopt`'s printed path and the journal):
 
 | Concern | Cases |
 |---|---|
-| adoption ownership | `adoption-post-publish-severity-edit`, `adoption-post-publish-dropped-finding`, `adoption-post-publish-emptied-findings`, `unowned-adoption-copy-rejected`, `event-adoption-digest-mismatch-rejected`†, `null-adoption-binding-swap-rejected`‡, `null-adoption-digest-rejected`‡, `null-adoption-path-rejected`‡, `supplied-adoption-path-differs-rejected`§, `wrong-event-kind-rejected`‡, `wrong-event-kind-same-subject-rejected`‡, `wrong-event-subject-rejected`‡ |
+| adoption ownership | `adoption-post-publish-severity-edit`, `adoption-post-publish-dropped-finding`, `adoption-post-publish-emptied-findings`, `unowned-adoption-copy-rejected`, `event-adoption-digest-mismatch-rejected`†, `null-adoption-binding-swap-rejected`‡, `null-adoption-digest-rejected`‡, `null-adoption-path-rejected`‡, `supplied-adoption-path-differs-rejected`§, `wrong-event-kind-rejected`‡, `wrong-event-kind-same-subject-rejected`‡, `wrong-event-subject-rejected`‡, `documented-allocation-binding-local-fallback`¶ |
 | head welding | `adoption-head-rebinding-rejected`, `adoption-head-only-mismatch-stale`, `event-head-only-mismatch-stale`, `result-header-head-mismatch-stale`† |
 | result-byte governance | `result-bytes-dominate-ledger-inventory`, `body-manifest-downgrade-rejected`†, `body-manifest-foreign-rows-rejected`†, `body-digest-mismatch-rejected`†, `body-length-mismatch-rejected`†, `result-of-another-event-rejected`†, `body-binding-absent-rejected`‡, `body-digest-absent-rejected`‡, `body-length-absent-rejected`‡ |
 | ledger fingerprint spelling | `ledger-fingerprint-json-object-accepted`§, `ledger-fingerprint-yaml-block-rejected`‡, `ledger-fingerprint-yaml-flow-rejected`‡ |
@@ -327,14 +339,18 @@ Cross-cutting gates: `bash scripts/test-external-review-fallback.sh`,
   fingerprints `decide-adoption-binding-optional`,
   `anchor-prose-item-truncates-list`, `invalid-status-remedy-stale`,
   `result-body-binding-optional`, `addendum-004-ledger-equality-overclaims`,
-  `ledger-dict-fingerprint-serialization-unspecified`
+  `ledger-dict-fingerprint-serialization-unspecified`. `final:branch:4`
+  (`2cb5a49`), fingerprint `s1-event-adoption-binding-never-written`
 - Seal precedent: plan self-review fixture 3 (`manifest-digest-unowned` before
   fingerprint comparison)
 - Implementation: `skills/shipping/scripts/external-review-state.py`,
+  `skills/shipping/SKILL.md` Step 7 local review fallback step 5 (allocation
+  binding), `skills/reviewing/SKILL.md` `external-cli` input paragraph,
   `skills/implementing/scripts/probe-gate.py`, `skills/implementing/SKILL.md`
   Step 1a `invalid` and the Final branch review audit paragraph,
   `skills/release-loop/references/progress-schema.md` `finding_inventory`
-  comment (ledger fingerprint spelling)
+  comment (ledger fingerprint spelling) and `source_adoption_path`/
+  `source_adoption_sha256` comments
 - Doctrine: `skills/reviewing/references/merge-pipeline.md` §§2, 7 (adoption
   exemption); `skills/shipping/SKILL.md` Step 6
 - Companions: `docs/deviations/2026-12-01-external-review-head-mismatch-outcome-001.md`,

@@ -124,8 +124,8 @@ review_events:
                                         # e.g. `- fingerprint: {"path":"calc.py","line":4,"rule_id":"adoption-<h>"}`; a nested or flow YAML mapping blocks `decide`
     source_review_event: <event ID for fix, otherwise null>
     re_review_of: <prior unit, final, or standalone event ID; otherwise null>
-    source_adoption_path: <immutable legacy-source adoption path or null>
-    source_adoption_sha256: <64-char lowercase SHA-256 or null>
+    source_adoption_path: <immutable adoption path or null>   # required on standalone:external-cli events: the `adoption` path shipping's `adopt` printed; otherwise the legacy-source adoption path or null
+    source_adoption_sha256: <64-char lowercase SHA-256 or null>   # required on standalone:external-cli events: that path's digest in the publisher journal; otherwise the legacy-source adoption digest or null
 finding_dispositions:
   - fingerprint: <stable reviewing fingerprint>
     severity: P0 | P1 | P2 | P3

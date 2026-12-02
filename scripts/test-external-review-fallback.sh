@@ -1364,6 +1364,29 @@ spelling_case() {
   finish_case
 }
 
+case_documented_allocation_binding() {
+  # Shipping Step 7 step 5: the started row binds adopt's printed adoption path
+  # and that path's digest read from the publisher journal, nothing else.
+  start_case documented-allocation-binding-local-fallback
+  setup_adoption documented moving agent-two-findings.txt 048 full ""
+  local journal_digest
+  journal_digest="$("$PYTHON" - "$SETUP_REPO/$ARTIFACT_ROOT/.phase-artifact-ownership.json" "$ARTIFACT_ROOT" "$(adopted_artifact)" <<'PY2'
+import json
+import sys
+
+journal, root, printed = sys.argv[1:]
+print(json.load(open(journal, encoding="utf-8"))["owned"][printed[len(root) + 1:]])
+PY2
+)"
+  edit_event_field "$SETUP_REPO" "$SETUP_EVENT" source_adoption_path null
+  edit_event_field "$SETUP_REPO" "$SETUP_EVENT" source_adoption_sha256 null
+  edit_event_field "$SETUP_REPO" "$SETUP_EVENT" source_adoption_path "$(adopted_artifact)"
+  edit_event_field "$SETUP_REPO" "$SETUP_EVENT" source_adoption_sha256 "$journal_digest"
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  assert_decision "$SETUP_REPO" "$SETUP_INPUT" stuck local-fallback -
+  finish_case
+}
+
 case_ledger_fingerprint_json_object() {
   spelling_case ledger-fingerprint-json-object-accepted 041 json local-fallback - -
 }
@@ -1706,6 +1729,7 @@ exercise_everything() {
   case_wrong_event_kind
   case_wrong_event_kind_same_subject
   case_wrong_event_subject
+  case_documented_allocation_binding
   case_ledger_fingerprint_json_object
   case_ledger_fingerprint_yaml_block
   case_ledger_fingerprint_yaml_flow
