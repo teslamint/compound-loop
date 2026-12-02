@@ -11,6 +11,7 @@ Subcommands:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import platform
@@ -279,7 +280,7 @@ def parse_plan(path):
             probe = None
             unit = units.setdefault("U" + match.group(1), Unit("U" + match.group(1)))
             continue
-        if line.strip() == "Probes:" and not line.startswith(" "):
+        if line.split("#", 1)[0].strip() == "Probes:" and not line.startswith(" "):
             if unit is None:
                 errors.append("line %d: Probes block outside a unit" % number)
             in_probes = True
@@ -290,7 +291,9 @@ def parse_plan(path):
         if match:
             in_probes = False
             in_steps = False
-            if unit is not None:
+            if unit is None:
+                errors.append("line %d: Prerequisites line outside a unit" % number)
+            else:
                 unit.prerequisites = [
                     item.strip()
                     for item in match.group(1).split("#", 1)[0].split(",")
@@ -491,6 +494,16 @@ class Context(object):
             )
             gap["_ledger_gap"] = values
             return gap
+        # A record taken under an earlier declaration never answers for the
+        # current one; record publishes a new attempt under the plan as it is.
+        drift = declaration_drift(self.probes.get(probe_id), values)
+        if drift:
+            return damaged(
+                "recorded %s differ%s from the current plan declaration"
+                % (", ".join(drift), "" if len(drift) > 1 else "s"),
+                "rerun record --probe %s to publish a new attempt under the current declaration, then rerun the gate"
+                % probe_id,
+            )
         values["_attempt"] = attempt
         values["_path"] = evidence
         return values
@@ -584,6 +597,25 @@ def ledger_line_pattern(probe_id, attempt, outcome, evidence):
     )
 
 
+def declaration_drift(probe, values):
+    """Fields of a probe record that differ from the probe's current declaration."""
+    if probe is None:
+        return []
+    declared = (
+        ("owner", probe.owner or ""),
+        ("command", "procedure" if probe.is_procedure else probe.fields.get("command", "").strip()),
+        ("expected", probe.fields.get("expected", "").strip()),
+    )
+    drift = [name for name, value in declared if values.get(name, "") != value]
+    if "steps_sha256" in values and values["steps_sha256"] != steps_digest(probe):
+        drift.append("steps")
+    return drift
+
+
+def steps_digest(probe):
+    return hashlib.sha256("\n".join(probe.steps).encode("utf-8")).hexdigest()
+
+
 def damage_reason(probe_id, record):
     """Name a damaged record and its remedy."""
     return "%s: %s; %s" % (probe_id, record.get("_reason"), record.get("_remedy"))
@@ -604,6 +636,7 @@ def unit_report(ctx, unit_id):
         return {"unit": unit_id, "prerequisites": [], "status": "invalid", "reason": "; ".join(ctx.errors)}
     unit = ctx.units.get(unit_id)
     prerequisites = []
+    owned_entries = []
     statuses = []
     reasons = []
     if unit is not None and unit.prerequisites:
@@ -614,57 +647,55 @@ def unit_report(ctx, unit_id):
             statuses.append("invalid")
             reasons.extend(anchor_problems)
     if unit is not None:
-        for prereq in unit.prerequisites:
+        # The owning unit implicitly lists its own probes. Only a listed
+        # prerequisite can be late: an owner's late_for stamp is informational.
+        entries = [(prereq, False) for prereq in unit.prerequisites]
+        entries.extend((probe_id, True) for probe_id in unit.probes)
+        for prereq, owned in entries:
             record = ctx.latest_record(prereq)
             if record is None:
-                prerequisites.append(
-                    {
-                        "id": prereq,
-                        "status": "missing",
-                        "evidence": None,
-                        "recorded_at": None,
-                        "late_for": [],
-                    }
-                )
-                statuses.append("missing")
-                continue
-            if record.get("_invalid"):
-                prerequisites.append(
-                    {
-                        "id": prereq,
-                        "status": "invalid",
-                        "evidence": record.get("_path"),
-                        "recorded_at": None,
-                        "late_for": [],
-                    }
-                )
-                statuses.append("invalid")
+                entry = {
+                    "id": prereq,
+                    "status": "missing",
+                    "evidence": None,
+                    "recorded_at": None,
+                    "late_for": [],
+                }
+            elif record.get("_invalid"):
+                entry = {
+                    "id": prereq,
+                    "status": "invalid",
+                    "evidence": record.get("_path"),
+                    "recorded_at": None,
+                    "late_for": [],
+                }
                 reasons.append(damage_reason(prereq, record))
-                continue
-            outcome = record.get("outcome", "")
-            fallback_used = record.get("fallback_used", "false") == "true"
-            late_for = parse_list(record.get("late_for", "[]"))
-            if outcome == "match":
-                status = "pass"
-            elif outcome == "unavailable":
-                status = "pass" if fallback_used else "unavailable"
-            elif outcome in ("contradiction", "failed"):
-                status = outcome
             else:
-                status = "failed"
-            if unit_id in late_for or ctx.anchor_late(unit_id, record.get("subject_head")):
-                status = "late"
-            prerequisites.append(
-                {
+                outcome = record.get("outcome", "")
+                fallback_used = record.get("fallback_used", "false") == "true"
+                late_for = parse_list(record.get("late_for", "[]"))
+                if outcome == "match":
+                    status = "pass"
+                elif outcome == "unavailable":
+                    status = "pass" if fallback_used else "unavailable"
+                elif outcome in ("contradiction", "failed"):
+                    status = outcome
+                else:
+                    status = "failed"
+                if not owned and (unit_id in late_for or ctx.anchor_late(unit_id, record.get("subject_head"))):
+                    status = "late"
+                entry = {
                     "id": prereq,
                     "status": status,
                     "evidence": record.get("_path"),
                     "recorded_at": record.get("recorded_at"),
                     "late_for": late_for,
                 }
-            )
-            statuses.append(status)
+            (owned_entries if owned else prerequisites).append(entry)
+            statuses.append(entry["status"])
     report = {"unit": unit_id, "prerequisites": prerequisites, "status": worst(statuses)}
+    if owned_entries:
+        report["owned"] = owned_entries
     if reasons:
         report["reason"] = "; ".join(reasons)
     return report
@@ -714,26 +745,16 @@ def command_audit(args):
         row = unit_report(ctx, unit_id)
         if row["status"] == "pass" and ctx.dispatched(unit_id) and not ctx.briefed(unit_id):
             row["status"] = "unbriefed"
-        owner_stamped = []
-        owner_invalid = []
-        owner_reasons = []
-        for probe_id in ctx.units[unit_id].probes:
-            record = ctx.latest_record(probe_id)
-            if record is None:
-                continue
-            if record.get("_invalid"):
-                # A damaged owned record carries no trustworthy late_for, so
-                # surface it instead of dropping it from owner_stamped.
-                owner_invalid.append(probe_id)
-                owner_reasons.append(damage_reason(probe_id, record))
-                continue
-            if unit_id in parse_list(record.get("late_for", "[]")):
-                owner_stamped.append(probe_id)
-        row["owner_stamped"] = owner_stamped
+        # unit_report already rates the owned probes (status and reason);
+        # owner_stamped stays informational and owner_invalid names the
+        # damaged owned records.
+        owned = row.get("owned", [])
+        row["owner_stamped"] = [
+            entry["id"] for entry in owned if entry["status"] != "invalid" and unit_id in entry["late_for"]
+        ]
+        owner_invalid = [entry["id"] for entry in owned if entry["status"] == "invalid"]
         if owner_invalid:
             row["owner_invalid"] = owner_invalid
-            row["status"] = "invalid"
-            row["reason"] = "; ".join(([row["reason"]] if row.get("reason") else []) + owner_reasons)
         sys.stdout.write(json.dumps(row) + "\n")
     return 0
 
@@ -906,6 +927,10 @@ def command_record(args):
         "host: %s" % host_string(),
         "command: %s" % ("procedure" if procedure else probe.fields["command"]),
         "expected: %s" % probe.fields["expected"],
+    ]
+    if procedure:
+        record_lines.append("steps_sha256: %s" % steps_digest(probe))
+    record_lines += [
         "observed: %s" % observed,
         "exit_status: %s" % ("null" if exit_status is None else exit_status),
         "outcome: %s" % outcome,

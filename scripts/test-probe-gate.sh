@@ -337,6 +337,36 @@ inner example
 Prerequisites: P1
 EOF
       ;;
+    probes-header-comment)
+      cat >>"$file" <<EOF
+## U1: Fixture unit one
+
+Probes:                             # optional; this unit owns each listed probe
+  P1:
+    command: printf 'marker-ok\n'
+    expected: stdout contains marker-ok
+    fallback: none
+    evidence: ${ARTIFACT_ROOT}/evidence/U1/probe-P1-<attempt>.md
+
+## U3: Fixture unit three
+
+Prerequisites: P1
+EOF
+      ;;
+    prerequisites-outside-unit)
+      cat >>"$file" <<EOF
+Prerequisites: P1
+
+## U1: Fixture unit one
+
+Probes:
+  P1:
+    command: printf 'marker-ok\n'
+    expected: stdout contains marker-ok
+    fallback: none
+    evidence: ${ARTIFACT_ROOT}/evidence/U1/probe-P1-<attempt>.md
+EOF
+      ;;
     unparseable)
       cat >>"$file" <<EOF
 ## U1: Fixture unit one
@@ -541,8 +571,10 @@ case_owner_stamped_not_late() {
   local repo
   repo="$(fixture_default owner-stamped-not-late)"
   own_artifact "$repo" "briefs/U1-brief.md" "U1 brief"
-  record_p1 "$repo"
+  # U1 owns P1 and P2 and implicitly lists both, so both are recorded.
+  record_both "$repo"
   check_eq "pass" "$(check_status "$repo" U1)" "check U1"
+  check_eq "pass" "$(owned_status "$repo" U1 P1)" "check U1 owned P1"
   if ! grep -q 'late_for: \[U1\]' "$repo/$ARTIFACT_ROOT/evidence/U1/probe-P1-1.md"; then
     fail "record does not stamp the owner in late_for"
   fi
@@ -1147,6 +1179,149 @@ case_record_ledger_line_missing() {
   end
 }
 
+owned_status() {
+  # owned_status REPO UNIT PROBE -> status of an owned probe in the check row
+  gate "$1" check --unit "$2" 2>/dev/null | python3 -c '
+import json, sys
+row = json.loads(sys.stdin.read())
+print(" ".join(entry["status"] for entry in row.get("owned", []) if entry["id"] == sys.argv[1]) or "NONE")
+' "$3"
+}
+
+case_probes_header_comment() {
+  # The plan-schema template line carries a trailing comment.
+  begin probes-header-with-comment
+  local repo out rc
+  repo="$(fixture_with_plan probes-header-with-comment probes-header-comment)"
+  out="$(python3 "$GATE" validate --plan "$repo/$PLAN_REL" 2>&1)"
+  rc=$?
+  check_eq "0" "$rc" "validate exit status"
+  check_eq "" "$out" "validate output"
+  check_eq "missing" "$(check_status "$repo" U3)" "check U3 before record"
+  gate "$repo" record --probe P1 >/dev/null 2>&1
+  check_eq "0" "$?" "record P1"
+  check_eq "pass" "$(check_status "$repo" U3)" "check U3 after record"
+  end
+}
+
+case_prerequisites_outside_unit() {
+  begin prerequisites-outside-unit
+  local repo out rc
+  repo="$(fixture_with_plan prerequisites-outside-unit prerequisites-outside-unit)"
+  out="$(python3 "$GATE" validate --plan "$repo/$PLAN_REL" 2>&1)"
+  rc=$?
+  check_eq "2" "$rc" "validate exit status"
+  check_contains "$out" "Prerequisites line outside a unit" "validate reason"
+  out="$(gate "$repo" audit --all 2>&1)"
+  rc=$?
+  check_eq "2" "$rc" "audit exit status"
+  check_contains "$out" "Prerequisites line outside a unit" "audit reason"
+  end
+}
+
+redeclare_p1() {
+  # redeclare_p1 REPO FIELD OLD NEW: rewrite one declaration field of P1.
+  python3 - "$1/$PLAN_REL" "$2" "$3" "$4" <<'PY'
+import sys
+path, field, old, new = sys.argv[1:]
+text = open(path, encoding="utf-8").read()
+line = "    %s: %s\n" % (field, old)
+if line not in text:
+    raise SystemExit("declaration line not found: %r" % line)
+text = text.replace(line, "    %s: %s\n" % (field, new), 1)
+open(path, "w", encoding="utf-8").write(text)
+PY
+}
+
+case_record_declaration_drift() {
+  # A record taken under an earlier expected never answers for the current
+  # declaration; rerunning record publishes a new attempt.
+  begin record-declaration-drift
+  local repo
+  repo="$(fixture_default record-declaration-drift)"
+  record_both "$repo"
+  check_eq "pass" "$(check_status "$repo" U3)" "check U3 before the plan change"
+  redeclare_p1 "$repo" expected "stdout contains marker-ok" "stdout contains marker"
+  check_eq "invalid" "$(check_status "$repo" U3)" "check U3 after the plan change"
+  check_contains "$(check_field "$repo" U3 reason)" "P1: recorded expected differs from the current plan declaration; rerun record --probe P1 to publish a new attempt under the current declaration, then rerun the gate" "check reason"
+  check_eq "invalid" "$(audit_field "$repo" U1 status)" "audit owner row"
+  gate "$repo" record --probe P1 >/dev/null 2>&1
+  check_eq "0" "$?" "record P1 again"
+  [ -f "$repo/$ARTIFACT_ROOT/evidence/U1/probe-P1-2.md" ] || fail "attempt 2 not published"
+  check_eq "pass" "$(check_status "$repo" U3)" "check U3 after the new attempt"
+  redeclare_p1 "$repo" command "printf 'marker-ok\n'" "printf 'marker-ok again\n'"
+  check_contains "$(check_field "$repo" U3 reason)" "P1: recorded command differs from the current plan declaration" "command drift"
+  end
+}
+
+case_record_steps_drift() {
+  begin record-steps-drift
+  local repo
+  repo="$(fixture_default record-steps-drift)"
+  record_both "$repo"
+  check_eq "pass" "$(check_status "$repo" U3)" "check U3 before the plan change"
+  python3 - "$repo/$PLAN_REL" <<'PY'
+import sys
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+text = text.replace("      2. Read the fixture banner.\n", "      2. Read the fixture footer.\n", 1)
+open(path, "w", encoding="utf-8").write(text)
+PY
+  check_eq "invalid" "$(check_status "$repo" U3)" "check U3 after the steps change"
+  check_contains "$(check_field "$repo" U3 reason)" "P2: recorded steps differs from the current plan declaration; rerun record --probe P2" "steps reason"
+  record_p2 "$repo"
+  check_eq "pass" "$(check_status "$repo" U3)" "check U3 after the new attempt"
+  end
+}
+
+case_owner_missing_probe() {
+  # The owner implicitly lists its own probes: a missing owned record keeps
+  # the owner from pass, and audit reports a dispatched owner missing.
+  begin owner-missing-probe
+  local repo
+  repo="$(fixture_default owner-missing-probe)"
+  check_eq "missing" "$(check_status "$repo" U1)" "check U1 before record"
+  check_eq "missing" "$(owned_status "$repo" U1 P1)" "check U1 owned P1"
+  own_artifact "$repo" "briefs/U1-brief.md" "U1 brief"
+  check_eq "missing" "$(audit_field "$repo" U1 status)" "audit dispatched U1"
+  record_p1 "$repo"
+  check_eq "missing" "$(check_status "$repo" U1)" "check U1 with P2 still missing"
+  record_p2 "$repo"
+  check_eq "pass" "$(check_status "$repo" U1)" "check U1 after both records"
+  check_eq "pass" "$(audit_field "$repo" U1 status)" "audit U1 after both records"
+  check_eq '["P1", "P2"]' "$(audit_field "$repo" U1 owner_stamped)" "owner_stamped stays informational"
+  end
+}
+
+owner_outcome_case() {
+  # owner_outcome_case NAME COMMAND FALLBACK STATUS
+  begin "$1"
+  local repo
+  repo="$(fixture_probe "$1" "$2" "stdout contains marker-ok" "$3")"
+  own_artifact "$repo" "briefs/U1-brief.md" "U1 brief"
+  record_both "$repo"
+  check_eq "$4" "$(check_status "$repo" U1)" "check U1"
+  check_eq "$4" "$(owned_status "$repo" U1 P1)" "check U1 owned P1"
+  check_eq "$4" "$(audit_field "$repo" U1 status)" "audit U1"
+  end
+}
+
+case_owner_failed_probe() {
+  owner_outcome_case owner-failed-probe "sh -c 'kill -TERM \$\$'" none failed
+}
+
+case_owner_contradiction_probe() {
+  owner_outcome_case owner-contradiction-probe "sh -c \"printf 'other\n'\"" none contradiction
+}
+
+case_owner_unavailable_probe() {
+  owner_outcome_case owner-unavailable-probe "sh -c 'exit 127'" none unavailable
+}
+
+case_owner_unavailable_with_fallback() {
+  owner_outcome_case owner-unavailable-with-fallback "sh -c 'exit 127'" "read the value from the spec table" pass
+}
+
 validate_case() {
   # validate_case CASE_NAME VARIANT REASON
   begin "$1"
@@ -1167,6 +1342,15 @@ case_missing
 case_late
 case_dispatch_without_gate
 case_owner_stamped_not_late
+case_owner_missing_probe
+case_owner_failed_probe
+case_owner_contradiction_probe
+case_owner_unavailable_probe
+case_owner_unavailable_with_fallback
+case_probes_header_comment
+case_prerequisites_outside_unit
+case_record_declaration_drift
+case_record_steps_drift
 case_redispatch_keeps_late
 case_unbriefed
 case_current_unit_not_dispatch
