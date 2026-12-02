@@ -130,7 +130,7 @@ Every fired trigger gets a disposition in the same planning pass: fold the row i
 
 Record the result in the plan's Carry-forward trigger audit section per `schemas/plan-schema.md` — fired rows, unobservable rows, and the attestation line.
 
-Reviewer mandate: any independent plan review re-derives this audit — open tracker rows versus the plan's File structure and the audit section's dispositions — rather than trusting the section's claims; an omitted fired row is a blocking finding. Whoever composes a plan-review dispatch prompt carries this re-derive instruction into the prompt verbatim, so the mandate travels with the dispatch. Any independent plan review scans Open unknowns and `unavailable` Assumption Recheck rows and rejects any host-observation item that has no `Probes:` entry.
+Reviewer mandate: any independent plan review re-derives this audit — open tracker rows versus the plan's File structure and the audit section's dispositions — rather than trusting the section's claims; an omitted fired row is a blocking finding. Whoever composes a plan-review dispatch prompt carries this re-derive instruction into the prompt verbatim, so the mandate travels with the dispatch. Any independent plan review scans Open unknowns and `unavailable` Assumption Recheck rows and rejects any host-observation item that has no `Probes:` entry. When a later unit depends on a probe's evidence, the review also requires that an earlier unit owns the probe and that the dependent unit lists it in `Prerequisites:`; a unit without that line passes the gate with no evidence, and a unit that lists its own probe is rejected by `validate`.
 
 ## 6. Deliverable-type gate
 
