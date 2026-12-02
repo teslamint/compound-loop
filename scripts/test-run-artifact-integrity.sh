@@ -217,6 +217,10 @@ CASES = (
     "publisher_journal_collisions",
     "publisher_semantics_attacks",
     "publisher_target_prefix_attacks",
+    "owned_final_tracked_second",
+    "owned_final_digest_before_tracked",
+    "owned_final_missing_before_symlink",
+    "owned_final_glob_key_tracked_sibling",
     "publish_cancellation",
     "stateful_scoped_lifecycle",
     "matrix_evidence_regeneration",
@@ -8226,6 +8230,57 @@ def run_case(name: str) -> None:
                         "",
                     )
                     assert candidate_progress.read_bytes() == progress_before
+        elif name in (
+            "owned_final_tracked_second",
+            "owned_final_digest_before_tracked",
+            "owned_final_missing_before_symlink",
+            "owned_final_glob_key_tracked_sibling",
+        ):
+            # The journal is written with sort_keys, so "first" means first in sorted key order.
+            keys = {
+                "owned_final_tracked_second": ("reports/U1.md", "reports/U2.md", "reports/U3.md"),
+                "owned_final_digest_before_tracked": ("reports/U1.md", "reports/U2.md", "reports/U3.md"),
+                "owned_final_missing_before_symlink": ("briefs/a.md", "reports/sub/b.md"),
+                "owned_final_glob_key_tracked_sibling": ("reports/a*.md", "reports/b.md"),
+            }[name]
+            for endpoint, cli in (("release", CLI), ("implementing", IMPLEMENTING_CLI)):
+                candidate = new_repo(tmp, f"{endpoint}-{name}")
+                path = initialize(candidate, "alpha")
+                root = path.parent
+                for key in keys:
+                    publish_from_cli(candidate, path, key, key.encode("utf-8") + b"\n", cli)
+                if name == "owned_final_tracked_second":
+                    git(candidate, "add", "-f", (root / keys[1]).relative_to(candidate).as_posix())
+                    expected = keys[1]
+                elif name == "owned_final_digest_before_tracked":
+                    (root / keys[0]).write_bytes(b"changed\n")
+                    git(candidate, "add", "-f", (root / keys[1]).relative_to(candidate).as_posix())
+                    expected = keys[0]
+                elif name == "owned_final_missing_before_symlink":
+                    (root / keys[0]).unlink()
+                    moved = root / "reports/real"
+                    (root / "reports/sub").rename(moved)
+                    (root / "reports/sub").symlink_to(moved.name)
+                    expected = keys[0]
+                else:
+                    sibling = root / "reports/ab.md"
+                    sibling.write_bytes(b"sibling\n")
+                    git(candidate, "add", "-f", sibling.relative_to(candidate).as_posix())
+                    expected = keys[0]
+                journal = root / ".phase-artifact-ownership.json"
+                journal_before = journal.read_bytes()
+                source = root / ".tmp/reports-U4.md.tmp"
+                source.parent.mkdir(parents=True, exist_ok=True)
+                source.write_bytes(b"u4\n")
+                assert_blocked_preserves(
+                    lambda candidate=candidate, path=path, cli=cli: publish_from_cli(candidate, path, "reports/U4.md", b"u4\n", cli),
+                    sent,
+                    before,
+                    f"owned final invalid {expected}",
+                )
+                assert journal.read_bytes() == journal_before
+                assert source.read_bytes() == b"u4\n"
+                assert not (root / "reports/U4.md").exists()
         elif name == "stateful_scoped_lifecycle":
             require_phase_consumer_contract()
             path = initialize(repo, "alpha")
