@@ -1868,6 +1868,82 @@ case_bind_second_adoption_refused() {
   finish_case
 }
 
+dominance_setup() {
+  # dominance_setup NAME EVENT_SUFFIX BOUND(first|second): same-head adoption
+  # A (two findings) then a rerun B (A's P0 only); the started row binds the
+  # chosen adoption and the lane result covers exactly that adoption.
+  SETUP_REPO="$(clone_repository "arranged-$1" moving)"
+  SETUP_HEAD="$(current_head "$SETUP_REPO")"
+  capture_adoption "$SETUP_REPO" agent-two-findings.txt
+  SETUP_FIRST="$SETUP_ADOPTION"
+  capture_adoption "$SETUP_REPO" agent-second-finding.txt
+  SETUP_SECOND="$SETUP_ADOPTION"
+  if [ -z "$SETUP_FIRST" ] || [ -z "$SETUP_SECOND" ]; then fail_case "adoption failed"; fi
+  if [ "$3" = first ]; then SETUP_ADOPTION="$SETUP_FIRST"; fi
+  SETUP_EVENT="standalone:external-cli:$2"
+}
+
+case_allocation_subset_adoption_rejected() {
+  # Allocation at the subset rerun B: bind refuses, naming A.
+  start_case allocation-subset-adoption-rejected
+  dominance_setup subset-bind 075 second
+  append_review_event "$SETUP_REPO" "$SETUP_EVENT" "$(make_tag subset-bind event)" started - - "$SETUP_SECOND"
+  run_bind "$SETUP_REPO" "$SETUP_EVENT" "$SETUP_SECOND"
+  assert_bind_refused "manifest-shrink: the bound adoption omits or downgrades a finding of same-head adoption $SETUP_FIRST"
+  if [ -e "$SETUP_REPO/$ARTIFACT_ROOT/evidence/ship/bindings/standalone-external-cli-075.json" ]; then fail_case "a binding was published"; fi
+  finish_case
+  # B was the only adoption at allocation; A's later same-head run reports
+  # more. The gate still refuses B, naming A.
+  start_case allocation-subset-adoption-rejected-at-decide
+  SETUP_REPO="$(clone_repository arranged-subset-decide moving)"
+  SETUP_HEAD="$(current_head "$SETUP_REPO")"
+  capture_adoption "$SETUP_REPO" agent-second-finding.txt
+  SETUP_SECOND="$SETUP_ADOPTION"
+  SETUP_EVENT="standalone:external-cli:076"
+  publish_review_event "$SETUP_REPO" "$(make_tag subset-decide event)" "$SETUP_EVENT" full "$SETUP_SECOND" >/dev/null
+  if [ ! -e "$SETUP_REPO/$ARTIFACT_ROOT/evidence/ship/bindings/standalone-external-cli-076.json" ]; then fail_case "allocation binding missing"; fi
+  capture_adoption "$SETUP_REPO" agent-two-findings.txt
+  SETUP_FIRST="$SETUP_ADOPTION"
+  SETUP_ADOPTION="$SETUP_SECOND"
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  refresh_decision_input subset-decide "$SETUP_REPO" "$SETUP_HEAD" ""
+  assert_decision "$SETUP_REPO" "$FIXTURE/subset-decide.decision.json" stuck blocked manifest-shrink
+  assert_equal "the bound adoption omits or downgrades a finding of same-head adoption $SETUP_FIRST; run the review as a new event bound to an adoption that covers it" "$(decision_field next)" "next"
+  finish_case
+}
+
+case_allocation_dominating_adoption_accepted() {
+  start_case allocation-dominating-adoption-accepted
+  dominance_setup dominating 077 first
+  publish_review_event "$SETUP_REPO" "$(make_tag dominating event)" "$SETUP_EVENT" full "$SETUP_FIRST" >/dev/null
+  if [ ! -e "$SETUP_REPO/$ARTIFACT_ROOT/evidence/ship/bindings/standalone-external-cli-077.json" ]; then fail_case "allocation binding missing"; fi
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  refresh_decision_input dominating "$SETUP_REPO" "$SETUP_HEAD" ""
+  assert_decision "$SETUP_REPO" "$FIXTURE/dominating.decision.json" stuck local-fallback -
+  finish_case
+}
+
+case_other_head_adoption_ignored() {
+  # A two-finding adoption on the previous head does not bind a subset
+  # adoption on the fetched head.
+  start_case other-head-adoption-ignored
+  SETUP_REPO="$(clone_repository arranged-other-head moving)"
+  capture_adoption "$SETUP_REPO" agent-two-findings.txt
+  SETUP_FIRST="$SETUP_ADOPTION"
+  advance_repository "$SETUP_REPO" other-head-successor
+  SETUP_HEAD="$(current_head "$SETUP_REPO")"
+  capture_adoption "$SETUP_REPO" agent-second-finding.txt
+  SETUP_SECOND="$SETUP_ADOPTION"
+  if [ -z "$SETUP_FIRST" ] || [ -z "$SETUP_SECOND" ]; then fail_case "adoption failed"; fi
+  SETUP_EVENT="standalone:external-cli:078"
+  publish_review_event "$SETUP_REPO" "$(make_tag other-head event)" "$SETUP_EVENT" full "$SETUP_SECOND" >/dev/null
+  if [ ! -e "$SETUP_REPO/$ARTIFACT_ROOT/evidence/ship/bindings/standalone-external-cli-078.json" ]; then fail_case "allocation binding missing"; fi
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "2" "2"
+  refresh_decision_input other-head "$SETUP_REPO" "$SETUP_HEAD" ""
+  assert_decision "$SETUP_REPO" "$FIXTURE/other-head.decision.json" stuck local-fallback -
+  finish_case
+}
+
 auto_consent_case() {
   # auto_consent_case NAME VISIBILITY VIEW_EXIT EXPECTED_OUTCOME
   local test_name="$1" visibility="$2" view_exit="$3" expected="$4" repo error_file
@@ -1982,6 +2058,9 @@ exercise_everything() {
   case_bind_wrong_kind_refused
   case_bind_row_differs_refused
   case_bind_second_adoption_refused
+  case_allocation_subset_adoption_rejected
+  case_allocation_dominating_adoption_accepted
+  case_other_head_adoption_ignored
   case_auto_private
   case_auto_internal
   case_auto_query_failed

@@ -491,6 +491,55 @@ def severity_counts(items):
     return severity_map
 
 
+def covers(available_items, required_items):
+    """True when available_items hold every required finding by fingerprint at
+    an equal-or-higher severity rank, counting multiplicity."""
+    known_severity_ranks = severity_counts(available_items)
+    for required in required_items:
+        if not isinstance(required, dict):
+            return False
+        requested_rank = RANKS.get(str(required.get("severity")))
+        available_ranks = known_severity_ranks.get(fingerprint_key(required.get("fingerprint")), [])
+        sufficient_ranks = [grade for grade in available_ranks if requested_rank is not None and grade <= requested_rank]
+        if not sufficient_ranks:
+            return False
+        available_ranks.remove(min(sufficient_ranks))
+    return True
+
+
+ADOPTION_PREFIX = "evidence/ship/"
+ADOPTION_SUFFIX = "-adoption.json"
+
+
+def same_head_shortfall(ledger, bound_key, bound_document):
+    """(cause, next) when a journal-owned adoption on the bound adoption's
+    pr_head is damaged or holds a finding the bound adoption does not cover.
+
+    A same-head rerun may report fewer findings; binding it must not drop the
+    earlier adoption's findings from the gate.
+    """
+    bound_head = bound_document.get("pr_head")
+    bound_findings = bound_document.get("findings")
+    for key in sorted(ledger.owned_digests):
+        name = key[len(ADOPTION_PREFIX):]
+        if key == bound_key or not key.startswith(ADOPTION_PREFIX) or "/" in name or not name.endswith(ADOPTION_SUFFIX):
+            continue
+        sibling_path = "%s/%s" % (ledger.artifact_root, key)
+        location = ledger.repository / ledger.artifact_root / key
+        try:
+            intact = not location.is_symlink() and location.is_file() and core.sha256(location) == ledger.owned_digests[key]
+            sibling = json.loads(location.read_text(encoding="utf-8")) if intact else None
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            sibling = None
+        if not isinstance(sibling, dict) or not isinstance(sibling.get("findings"), list):
+            return CAUSE_UNOWNED, "same-head adoption candidate %s no longer matches its journal digest" % sibling_path
+        if sibling.get("pr_head") != bound_head:
+            continue
+        if not isinstance(bound_findings, list) or not covers(bound_findings, sibling["findings"]):
+            return CAUSE_SHRINK, "the bound adoption omits or downgrades a finding of same-head adoption %s; run the review as a new event bound to an adoption that covers it" % sibling_path
+    return None
+
+
 def run_decide(options):
     payload = load_payload(options.input)
     barred = (("attempts", CAUSE_ATTEMPTS), ("rounds", CAUSE_ROUNDS_SUPPLIED), ("manifest_path", CAUSE_MANIFEST_PATH))
@@ -691,13 +740,13 @@ def closed_decision(ledger, payload, local_review, ledger_lines, fetched_pr_head
         return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_UNOWNED, "the adoption artifact no longer matches its journal digest")
     if announced_adoption != adoption_digest:
         return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_UNOWNED, "the event binds a different adoption digest")
-    binding_problem = allocation_binding_problem(ledger, event_selector, bound_adoption, announced_adoption)
-    if binding_problem is not None:
-        return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_UNOWNED, binding_problem)
     try:
         adoption_document = json.loads(adoption_blob.decode("utf-8"))
     except (UnicodeError, json.JSONDecodeError):
         return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_SHRINK, "adoption artifact is missing or malformed")
+    binding_problem = allocation_binding_problem(ledger, event_selector, bound_adoption, announced_adoption)
+    if binding_problem is not None:
+        return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_UNOWNED, binding_problem)
     adoption_head = adoption_document.get("pr_head")
     reviewed_head = event_record.get("reviewed_head")
     if adoption_head != fetched_pr_head or reviewed_head != fetched_pr_head:
@@ -706,6 +755,9 @@ def closed_decision(ledger, payload, local_review, ledger_lines, fetched_pr_head
         conclusion["event_pr_head"] = reviewed_head
         conclusion["pr_head"] = fetched_pr_head
         return conclusion
+    sibling_problem = same_head_shortfall(ledger, scoped_adoption, adoption_document)
+    if sibling_problem is not None:
+        return decision_payload(LABEL_STUCK, BLOCKED, sibling_problem[0], sibling_problem[1])
     adoption_findings = adoption_document.get("findings")
     credited_zero = (
         local_exit_status == 0
@@ -719,21 +771,7 @@ def closed_decision(ledger, payload, local_review, ledger_lines, fetched_pr_head
     if not adoption_findings and not credited_zero:
         return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_SHRINK, "adoption artifact carries no findings")
 
-    known_severity_ranks = severity_counts(raw_result_rows)
-    underrepresented = False
-    for adopted_finding in adoption_findings:
-        if not isinstance(adopted_finding, dict):
-            underrepresented = True
-            break
-        finding_key = fingerprint_key(adopted_finding.get("fingerprint"))
-        requested_rank = RANKS.get(str(adopted_finding.get("severity")))
-        available_ranks = known_severity_ranks.get(finding_key, [])
-        sufficient_ranks = [grade for grade in available_ranks if requested_rank is not None and grade <= requested_rank]
-        if not sufficient_ranks:
-            underrepresented = True
-            break
-        available_ranks.remove(min(sufficient_ranks))
-    if underrepresented:
+    if not covers(raw_result_rows, adoption_findings):
         return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_SHRINK, "the lane inventory omits or downgrades an adopted finding")
     return decision_payload(LABEL_STUCK, LOCAL_FALLBACK, None, "apply finding dispositions before merge")
 
@@ -840,6 +878,15 @@ def run_bind(options):
     document = binding_bytes(event_id, canonical_path, adoption_sha256)
     if key in ledger.owned_digests and ledger.owned_digests[key] != hashlib.sha256(document.encode("utf-8")).hexdigest():
         raise CliError("%s already owns an allocation binding to another adoption; run the review as a new event" % event_id)
+    try:
+        adoption_document = json.loads(adoption_file.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        adoption_document = None
+    if not isinstance(adoption_document, dict):
+        raise CliError("the adoption artifact is malformed: %s" % canonical_path)
+    sibling_problem = same_head_shortfall(ledger, scoped, adoption_document)
+    if sibling_problem is not None:
+        raise CliError("%s: %s" % sibling_problem)
     staging_directory = ledger.repository / ledger.artifact_root / ".tmp"
     staging_directory.mkdir(parents=True, exist_ok=True)
     staged = staging_directory / Path(key).name

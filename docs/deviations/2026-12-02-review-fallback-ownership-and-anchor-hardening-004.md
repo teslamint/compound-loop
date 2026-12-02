@@ -169,7 +169,23 @@ Counterexamples from final branch review `final:branch:6` (`6335789`):
     ledgers set it on entering a unit, before Step 1a. With `current_unit:
     U3` and no brief, `check` returned `missing`, `record` stamped
     `late_for: [U3]`, and the re-run `check` returned `late`, the defect
-    item 15 meant to remove.
+    Resolution item 7 meant to remove.
+
+Ruling from final branch review `final:branch:7` (`b2154cf`):
+
+27. Neither `bind` nor `decide` compared the bound adoption with the other
+    journal-owned adoptions on its `pr_head`. Adoption A reported a P1 and
+    a P0; a same-head rerun B reported only the P0. A started row bound to
+    B, `bind`, a lane result covering B, and the completed row yielded
+    `local-fallback`, and the P1 never reached the gate. Shipping Step 7
+    step 5 binds the adoption `adopt` printed, which after a rerun is the
+    newest one, so the honest path reaches this with no ledger edit. Rule
+    IDs are content-derived and stable across adoptions, so the dropped
+    finding is identifiably the same finding. Binding the newest owned
+    adoption, or the one the run's evidence record names, both select B and
+    do not close it. Ruled a real hole against SC 7a ("Findings survive
+    adoption"), not outside the threat model; forging an adoption through
+    the publisher stays out of model.
 
 Together these defeated every stated assurance while all headline tests were
 green: the guarantees rested on artefact properties the readers never read.
@@ -343,20 +359,6 @@ Normative for this loop:
     published at allocation". The publisher refuses to overwrite an owned
     target with different bytes, so a second `bind` for the same event to
     another adoption fails.
-17. **Bind proves allocation from the journal.** The row is
-    caller-editable, so `bind` never trusts its `state`. It exits 2 and
-    publishes nothing unless the row exists ("allocate the started <id>
-    row before bind"), has kind `standalone` and subject `external-cli`,
-    and binds exactly the supplied adoption's canonical path and journal
-    digest. It also refuses ("the event already has a published result;
-    bind runs only at allocation, so run the review as a new event") when
-    the row's `result_path`, scoped to the run, is journal-owned, or when
-    any journal-owned file's first line is a `review-result/v1` header
-    whose `event_id` names the event, so nulling `result_path` does not
-    help. A binding already owned for the event with other bytes is
-    refused by name; the same bytes again succeed. Fixtures now allocate
-    the started row, run `bind`, and only then publish the lane result and
-    complete the row, as shipping Step 7 step 5 orders.
 15. **Conditional, fail-closed audit.** The final branch review runs `audit
     --all` only when the approved plan carries `Probes:` or
     `Prerequisites:`. An `audit` that exits nonzero, prints a row that does
@@ -369,6 +371,38 @@ Normative for this loop:
     `Prerequisites:`. The plan schema now states that `record` refuses
     exit 0 with empty stdout and stderr (exit 2, nothing published), which
     `record` already did.
+17. **Bind proves allocation from the journal.** The row is
+    caller-editable, so `bind` never trusts its `state`. It exits 2 and
+    publishes nothing unless the row exists ("allocate the started <id>
+    row before bind"), has kind `standalone` and subject `external-cli`,
+    and binds exactly the supplied adoption's canonical path and journal
+    digest. It also refuses ("the event already has a published result;
+    bind runs only at allocation, so run the review as a new event") when
+    the row's `result_path`, scoped to the run, is journal-owned, or when
+    any journal-owned file's first line is a `review-result/v1` header
+    whose `event_id` names the event, so nulling `result_path` does not
+    help. A binding already owned for the event with other bytes is
+    refused by name; before a result for the event is owned, the same bytes
+    again succeed (once a result is owned, the result check runs first and
+    exits 2). Fixtures now allocate
+    the started row, run `bind`, and only then publish the lane result and
+    complete the row, as shipping Step 7 step 5 orders.
+18. **Same-head adoption dominance (point 27).** Shared by `decide` and
+    `bind`: every journal-owned `evidence/ship/*-adoption.json` other than
+    the bound one is verified against its journal digest; those whose
+    `pr_head` equals the bound adoption's `pr_head` must each be covered by
+    the bound adoption's findings, by fingerprint at an equal-or-higher
+    severity rank with multiplicity (the same check `decide` applies to
+    the lane inventory, now one helper). An uncovered sibling: `blocked` /
+    `manifest-shrink`, `next` "the bound adoption omits or downgrades a
+    finding of same-head adoption <path>; run the review as a new event
+    bound to an adoption that covers it". A damaged sibling: `blocked` /
+    `manifest-digest-unowned`, `next` "same-head adoption candidate <path>
+    no longer matches its journal digest". `bind` exits 2 with the cause
+    and the same text and publishes nothing. `decide` runs it after the
+    head checks, so a stale event stays `stale`. When neither adoption
+    dominates, the fallback blocks and the existing waive/stop menu
+    applies.
 
 Items 2, 4, 5 and 6 are behavioural refinements absent from the sealed plan;
 item 5 narrowly narrows the spec's "report or its ledger" attribution source,
@@ -451,6 +485,11 @@ shapes.
 - `current_unit: U3` with no brief: `missing` -> `record` -> `check` =
   `pass`, no `late_for` stamp. A Log `implement: U3 dispatched` line still
   yields `late`.
+- Two owned adoptions on one head, A (P1 and P0) and a rerun B (P0 only):
+  `bind` to B exits 2 naming A, nothing published; an event bound to B
+  before A existed: `decide` `blocked` / `manifest-shrink` naming A. Bound
+  to A: `local-fallback`. A on an earlier head does not affect B on the
+  fetched head: `local-fallback`.
 
 ## Necessity
 
@@ -495,6 +534,7 @@ that builds the binding only from `adopt`'s printed path and the journal):
 | ledger fingerprint spelling | `ledger-fingerprint-json-object-accepted`§, `ledger-fingerprint-yaml-block-rejected`‡, `ledger-fingerprint-yaml-flow-rejected`‡ |
 | rule identity | `same-line-findings-need-distinct-rule-ids`, `same-line-dropped-finding-{-0,-1}-still-blocks`, `adoption-rule-id-stable-across-adoptions`† |
 | PR #49 round 1 (red on `7e33303`) | `inline-json-over-name-limit` (run with `python3.9`), `adapter-timeout-keeps-raw-output`, `event-adoption-rebound-rejected`, `event-allocation-binding-missing-rejected` |
+| `final:branch:7` (red on `b2154cf`) | `allocation-subset-adoption-rejected`, `allocation-subset-adoption-rejected-at-decide`; controls `allocation-dominating-adoption-accepted`, `other-head-adoption-ignored` (pass on `b2154cf`) |
 | `final:branch:6` (red on `6335789`) | `bind-after-completion-refused`, `bind-after-result-path-cleared-refused`, `bind-without-row-refused`, `bind-wrong-kind-refused`, `bind-row-adoption-differs-refused`, `bind-second-adoption-refused`, and the new `next` asserted in `event-allocation-binding-missing-rejected` |
 
 Added to `scripts/test-probe-gate.sh`:
@@ -551,6 +591,9 @@ its allocation step, as shipping Step 7 step 5 does.
 - Review event `final:branch:6` (`6335789`), fingerprints
   `bind-accepts-completed-event-launders-rebind` (point 25, item 17) and
   `current-unit-before-gate-stamps-fresh-unit-late` (point 26, item 7)
+- Review event `final:branch:7` (`b2154cf`), fingerprints
+  `allocation-adoption-selection-drops-same-head-findings` (point 27,
+  item 18) and `addendum-004-crossrefs-and-bind-rerun-claim-inexact`
 - Seal precedent: plan self-review fixture 3 (`manifest-digest-unowned` before
   fingerprint comparison)
 - Implementation: `skills/shipping/scripts/external-review-state.py`,
