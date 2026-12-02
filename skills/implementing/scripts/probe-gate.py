@@ -393,12 +393,12 @@ class Context(object):
         return [key for key in self.owned if re.match(pattern, key)]
 
     def dispatched(self, unit):
+        # current_unit is not a signal: implement sets it on entering a unit,
+        # before Step 1a, so it would stamp a fresh unit's evidence late.
         number = unit[1:]
         if self.owns(r"^briefs/U%s-brief[^/]*\.md$" % number):
             return True
         if self.owns(r"^reports/U%s-report[^/]*\.md$" % number):
-            return True
-        if self.ledger_values.get("current_unit") == unit:
             return True
         if re.search(r"Unit %s: complete" % number, self.ledger_text):
             return True

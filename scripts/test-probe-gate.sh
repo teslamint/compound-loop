@@ -572,9 +572,39 @@ case_unbriefed() {
   local repo
   repo="$(fixture_default unbriefed)"
   record_both "$repo"
+  printf -- '- 2026-09-08T00:00:00Z implement: U3 dispatched prerequisites=[P1,P2] gate=pass\n' >>"$repo/$PROGRESS"
+  check_eq "unbriefed" "$(audit_field "$repo" U3 status)" "audit U3"
+  end
+}
+
+case_current_unit_not_dispatch() {
+  # Implement sets current_unit on entering a unit, before Step 1a. That alone
+  # must not mark the unit dispatched: missing -> record -> check = pass.
+  begin current-unit-before-gate-pass
+  local repo
+  repo="$(fixture_default current-unit-before-gate-pass)"
   sed -i.bak 's|^current_unit: null$|current_unit: U3|' "$repo/$PROGRESS"
   rm -f "$repo/$PROGRESS.bak"
-  check_eq "unbriefed" "$(audit_field "$repo" U3 status)" "audit U3"
+  check_eq "current_unit: U3" "$(grep '^current_unit:' "$repo/$PROGRESS")" "fixture current_unit"
+  check_eq "missing" "$(check_status "$repo" U3)" "check U3 before record"
+  record_both "$repo"
+  if grep -q 'late_for: \[U3\]' "$repo/$ARTIFACT_ROOT/evidence/U1/probe-P1-1.md"; then
+    fail "record stamped U3 late from current_unit alone"
+  fi
+  check_eq "pass" "$(check_status "$repo" U3)" "check U3 after record"
+  end
+}
+
+case_dispatch_line_with_current_unit_late() {
+  # A resumed unit whose dispatch line is already in the Log stays late.
+  begin dispatch-line-with-current-unit-late
+  local repo
+  repo="$(fixture_default dispatch-line-with-current-unit-late)"
+  sed -i.bak 's|^current_unit: null$|current_unit: U3|' "$repo/$PROGRESS"
+  rm -f "$repo/$PROGRESS.bak"
+  printf -- '- 2026-09-08T00:00:00Z implement: U3 dispatched prerequisites=[P1,P2] gate=pass\n' >>"$repo/$PROGRESS"
+  record_both "$repo"
+  check_eq "late" "$(check_status "$repo" U3)" "check U3"
   end
 }
 
@@ -1139,6 +1169,8 @@ case_dispatch_without_gate
 case_owner_stamped_not_late
 case_redispatch_keeps_late
 case_unbriefed
+case_current_unit_not_dispatch
+case_dispatch_line_with_current_unit_late
 case_brief_after_probe
 case_brief_after_gate
 case_split_unit_ids
