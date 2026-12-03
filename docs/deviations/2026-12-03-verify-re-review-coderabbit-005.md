@@ -74,13 +74,16 @@ sync. No new write path or outward action.
 
 Counts replace addendum 004:
 
-- Success criterion 2: 85 cases, 29 existing plus 56 new.
-  `bash scripts/test-run-artifact-integrity.sh reviews` prints 85 `ok:`.
-- Negative controls: 33 (the 31 above, plus removing the post-replace sync
-  handling and removing the unreadable-file block, each making its case fail).
+- Success criterion 2: 89 cases, 29 existing plus 60 new.
+  `bash scripts/test-run-artifact-integrity.sh reviews` prints 89 `ok:`.
+- Negative controls: 35 (the 31 above; removing the post-replace sync handling;
+  removing the unreadable-file block; restoring the old `is_file` pre-check,
+  which lets `vrr_unreadable_events_subdir` verify; removing the replay-path
+  directory sync, which lets `vrr_dir_fsync_failure` accept a failed sync).
 
-Evidence (orchestrator runs): at `5d1d3ce`, `cmp` of the twin modules 0 and
-`reviews` 85 `ok:` 0 `FAIL`; at `f8a45ec`, portability 331 passed 0 failed.
+Evidence (orchestrator runs): at `5d1d3ce`, `cmp` 0 and `reviews` 85 `ok:`;
+at `cafaeae`, `cmp` of the twin modules 0, `reviews` 89 `ok:` 0 `FAIL`, and
+portability 331 passed 0 failed.
 
 Not changed: CodeRabbit findings 1 (the approved plan's U0 rerun command; the
 baseline of record was produced in the detached worktree) and 6 (spec S5 names
