@@ -49,6 +49,8 @@ Before every phase dispatch, persist and send one invocation packet containing t
 
 Phase transitions fire only when the invoked skill's exit condition holds — read its terminal state (commit, `mode:agent` envelope, or terminal signal line per `schemas/headless-contract.md`), never assume success from silence. `enforces: P3`
 
+When `ai-orchestration-phase` is available and a fresh-context runtime dispatch is selected, read `references/ai-orchestration-runtime.md` and follow it before preparing the phase request.
+
 After Review is clean and before `shipping` starts, run the approved plan's `## Release-loop pre-merge verification V1:` contract from `references/transition-hooks.md`. Ship remains blocked until one complete generation digest is accepted and persisted. Resume never infers V1 completion from partial calls or an approval packet.
 
 Before every V1 preparation or resume, require the runner's closed `adapter_eligibility` result before reading or mutating an approval packet, receipt, nonce, or generation. An ineligible adapter blocks with its exact failure and preserves every authority artifact byte-for-byte.
