@@ -1584,6 +1584,8 @@ VRR_CASES = (
     "vrr_events_guarded_owned",
     "vrr_events_casefold_key",
     "vrr_events_nfd_key",
+    "vrr_events_symlink_alias",
+    "vrr_missing_events_dir",
     "vrr_twin_identical",
 )
 
@@ -2476,6 +2478,33 @@ def vrr_case_events_nfd_key(context):
         target.chmod(0o600)
 
 
+def vrr_case_events_symlink_alias(context):
+    first, second = vr_pair(context)
+    original = (context.repo / str(second["result_path"])).read_bytes()
+    relative = "reviews/alias/dup-unit-U1-2.md"
+    published = context.path.parent / relative
+    vr_publish_bytes(context.repo, context.path, relative, original, context.cli)
+    buried = context.path.parent / "reviews/events/dup-unit-U1-2.md"
+    buried.write_bytes(published.read_bytes())
+    published.unlink()
+    alias = published.parent
+    alias.rmdir()
+    alias.symlink_to("events", target_is_directory=True)
+    vrr_ledger(context.path, [first, second], [], vr_derived([first, second], VRR_ZERO))
+    vrr_expect_owned_block(context, relative, "owned result crosses the artifact boundary:")
+
+
+def vrr_case_missing_events_dir(context):
+    first, second = vr_pair(context)
+    vrr_ledger(context.path, [first, second], [], vr_derived([first, second], VRR_ZERO))
+    events = context.path.parent / "reviews/events"
+    events.rename(context.path.parent / "reviews/events-parked")
+    vr_expect(
+        context.repo, context.path, context.cli, "unit:U1:2", "review-event-integrity",
+        exact_message="review-event-integrity: completed review result missing: unit:U1:1",
+    )
+
+
 def vrr_case_unreadable_owned_result_outside_events(context):
     if os.geteuid() == 0:
         return
@@ -3043,6 +3072,8 @@ VRR_HANDLERS = {
     "vrr_events_guarded_owned": vrr_case_events_guarded_owned,
     "vrr_events_casefold_key": vrr_case_events_casefold_key,
     "vrr_events_nfd_key": vrr_case_events_nfd_key,
+    "vrr_events_symlink_alias": vrr_case_events_symlink_alias,
+    "vrr_missing_events_dir": vrr_case_missing_events_dir,
 }
 
 

@@ -44,7 +44,8 @@ change observable behavior or depart from the spec text.
    entry belongs to `reviews/events/` is decided by directory identity, not by
    spelling: the device/inode pair of the anchored `reviews/events` directory
    is read once per run, and the entry is in scope when that pair appears among
-   its ancestors. Case-, normalisation- and alias-distinguished spellings of
+   the ancestors of either its spelled path or the path the filesystem
+   resolves for it. Case-, normalisation- and alias-distinguished spellings of
    the same directory therefore remain in scope, and an ancestor that cannot
    be examined for a reason other than absence counts as inside, so the scan
    fails closed. An owned path under `reviews/events/` that the scan cannot
@@ -84,9 +85,19 @@ sync. No new write path or outward action.
 These counts reconcile the figures in addendum
 `2026-12-03-verify-re-review-final-review-symlink-004.md`, which they supersede.
 
-- `reviews` scope aggregates 91 cases and this change adds two of them;
-  `bash scripts/test-run-artifact-integrity.sh reviews` prints 91 `ok:`.
-- Negative controls: 32 (31 carried forward, 1 added here).
+- Success criterion 2 stands met: `reviews` scope aggregates 93 cases;
+  this change adds two of them,
+  `vrr_events_symlink_alias` and `vrr_missing_events_dir`, and
+  `bash scripts/test-run-artifact-integrity.sh reviews` prints 93 `ok:`
+  with 0 `FAIL`.
+- Negative controls: 37 (31 carried forward, the four earlier
+  controls in this document reinstated below, one string-compare restore, and
+  one added here).
+  The four earlier controls, formerly dropped from this list, are:
+  - the post-replace directory synchronization;
+  - the unreadable owned entry;
+  - the `is_file` precondition check;
+  - the replay directory synchronization.
   Reinstate the former lexical `reviews/events` prefix comparison and both
   new alias cases fail.
 

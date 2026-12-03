@@ -15,7 +15,7 @@ import re
 import stat
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from phase_artifact_core import (
     ArtifactBlocked,
@@ -698,16 +698,28 @@ def _events_anchor(artifact_root: Path):
 def _inherits_events_anchor(artifact_root: Path, target: Path, anchor) -> bool:
     """Say whether ``target`` physically lives in the anchored events directory.
 
-    Spelling is not consulted: the ancestors of the entry are walked and their
-    device/inode pairs are compared with the one recorded for
-    ``<root>/reviews/events``.  Aliases created by a case-insensitive or
-    normalising filesystem therefore still count as the same directory.  An
-    ancestor that cannot be examined for any reason other than absence is
-    treated as inside, so an unreadable path fails closed instead of slipping
-    past the scan.
+    Spelling is not consulted: the ancestors of the entry are walked twice —
+    first along the path the filesystem resolves for the entry, then along the
+    spelled path — and their device/inode pairs are compared with the one
+    recorded for ``<root>/reviews/events``.  Following the resolved path keeps
+    an alias implemented as a symbolic link in scope, alongside aliases created
+    by a case-insensitive or normalising filesystem.  An ancestor that cannot
+    be examined for any reason other than absence is treated as inside, so an
+    unreadable path fails closed instead of slipping past the scan.
     """
     if anchor is None:
         return False
+    resolved = Path(os.path.realpath(target.parent))
+    resolved_root = Path(os.path.realpath(artifact_root))
+    for ancestor in (resolved, *resolved.parents):
+        try:
+            if _stable_identity(os.lstat(ancestor)) == anchor:
+                return True
+        except OSError as exc:
+            if exc.errno != errno.ENOENT:
+                return True
+        if ancestor == resolved_root:
+            break
     current = target.parent
     while True:
         try:
@@ -739,7 +751,7 @@ class _Checker:
         target = self._artifact_root.joinpath(*PurePosixPath(relative).parts)
         return _inherits_events_anchor(self._artifact_root, target, self._events_identity)
 
-    def result_relative(self, value: str) -> str:
+    def result_relative(self, value: str, *, event_id: Optional[str] = None) -> str:
         path = PurePosixPath(value)
         if path.is_absolute() or ".." in path.parts:
             raise ReviewBlocked("review-event-integrity", f"result_path escapes: {value}")
@@ -750,6 +762,14 @@ class _Checker:
             raise ReviewBlocked("review-event-integrity", f"result_path outside reviews/events: {value}")
         target = self._artifact_root.joinpath(*path.parts)
         if not _inherits_events_anchor(self._artifact_root, target, self._events_identity):
+            # With no anchor the directory is missing or unreadable, so an
+            # unusable result path denotes a vanished result rather than one
+            # filed outside; the run still blocks, with the Check 4 detail.
+            if self._events_identity is None and event_id is not None:
+                raise ReviewBlocked(
+                    "review-event-integrity",
+                    f"completed review result missing: {event_id}",
+                )
             raise ReviewBlocked("review-event-integrity", f"result_path outside reviews/events: {value}")
         return path.as_posix()
 
@@ -764,7 +784,7 @@ class _Checker:
                 "review-event-integrity",
                 f"completed review result missing: {event_id}",
             )
-        relative = self.result_relative(result_path)
+        relative = self.result_relative(result_path, event_id=event_id)
         try:
             path = guard(self.repo, f"{self.root}/{relative}", self.root)
         except ReviewBlocked:
