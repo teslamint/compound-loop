@@ -1336,6 +1336,12 @@ if ! bash "$ROOT/scripts/test-external-review-fallback.sh"; then
   FAIL=1
 fi
 
+step "19 ai-orchestration runtime"
+# 19. Optional fresh-context runtime remains a path-only, fail-closed tier.
+if ! bash "$ROOT/scripts/test-ai-orchestration-integration.sh"; then
+  FAIL=1
+fi
+
 step "conformance static"
 # 16. Release-loop conformance corpus and semantic mutations (no model calls)
 if ! bash "$ROOT/scripts/test-release-loop-conformance.sh" static; then
