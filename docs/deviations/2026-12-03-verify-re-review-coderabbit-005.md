@@ -22,7 +22,7 @@ status: proposed
 ## Discovered contradiction
 
 CodeRabbit (PR 53, review at 2026-12-03T16:01Z) raised 12 Minor findings.
-Triage: `reviews/coderabbit-pr53-triage.md` in the run folder. Three of them
+Triage: `docs/reviews/2026-12-03-pr53-coderabbit-review.md`. Three of them
 change observable behavior or depart from the spec text.
 
 ## Necessity and observable behavior
@@ -69,8 +69,8 @@ Counts replace addendum 004:
 - Negative controls: 33 (the 31 above, plus removing the post-replace sync
   handling and removing the unreadable-file block, each making its case fail).
 
-Evidence at `5d1d3ce`: `cmp` of the twin modules 0; `reviews` 85 `ok:` 0
-`FAIL`; portability 331 passed 0 failed (orchestrator rerun).
+Evidence (orchestrator runs): at `5d1d3ce`, `cmp` of the twin modules 0 and
+`reviews` 85 `ok:` 0 `FAIL`; at `f8a45ec`, portability 331 passed 0 failed.
 
 Not changed: CodeRabbit findings 1 (the approved plan's U0 rerun command; the
 baseline of record was produced in the detached worktree) and 6 (spec S5 names
@@ -79,6 +79,7 @@ them). Approved documents are not edited.
 
 ## Traceability
 
-- CodeRabbit review of PR 53; raw text `reviews/coderabbit-pr53-review-1.md`.
+- CodeRabbit review of PR 53 (raw text) and its triage:
+  `docs/reviews/2026-12-03-pr53-coderabbit-review.md`.
 - Fix commit `5d1d3ce`.
 - Decision authority: user, at the PR.
