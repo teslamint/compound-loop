@@ -87,7 +87,9 @@ when the review never ran.
    python3 "$release_loop_skill_root/scripts/run-artifact-integrity.py" verify-re-review --repo . --progress-path <progress_path> --event <id>
    ```
 
-   The `implementing` mirror `phase-artifact-integrity.py verify-re-review` behaves the same. Trust rests only on a complete sealed chain of one kind and subject, both sealed inventories, and the absence of each finding from the re-review inventory. The operation judges each finding on its own, then writes the rows, the derived counters, and the Log line in one atomic edit. It never reconciles invented or repaired state. `external-cli` and legacy-adopted chains still have no packaged path to `fixed`, so the stop rule still applies to them.
+   The `implementing` mirror `phase-artifact-integrity.py verify-re-review` behaves the same. Trust rests only on a complete sealed chain of one kind and subject, both sealed inventories, and the absence of each finding from the re-review inventory. The operation judges each finding on its own, then writes the rows, the derived counters, and the Log line in one atomic edit. It never reconciles invented or repaired state.
+
+   **Stop rule.** `external-cli` and legacy-adopted chains still have no packaged path to `fixed`. For these chains, stop before marking any finding fixed or restoring the Ship gate. Preserve the source worktree and its ledger unchanged. Do not hand-author `fixed` or define an alternate transfer or verification procedure.
 5. Derive counters; never compute them. After the rebuilt chain, derived
    totals reflected the real state (`final_passes: 2`, `findings_fixed: 2`)
    without anyone incrementing a field.
@@ -104,11 +106,11 @@ when the review never ran.
    cannot be proven genuine.
 
 **Current status:** the packaged `verify-re-review` operation implements this
-recovery path for structured, review-body, and outside-diff sources. A genuine
-reconstructed chain therefore earns honest `fixed` rows. Discard any synthetic
-state and rebuild the chain through packaged allocations before marking
-findings fixed. `external-cli` and legacy-adopted chains still have no packaged
-path to `fixed`; for them the stop rule still governs.
+recovery path for sealed unit, final, and standalone chains (Format A or B
+wrappers). A genuine reconstructed chain therefore earns honest `fixed` rows.
+Discard any synthetic state and rebuild the chain through packaged allocations
+before marking findings fixed. `external-cli` and legacy-adopted chains still
+have no packaged path to `fixed`; for them the stop rule in §4 governs.
 
 ## Why This Matters
 
