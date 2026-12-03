@@ -40,8 +40,15 @@ change observable behavior or depart from the spec text.
    `state: unchanged` and syncs the directory before it returns. New case
    `vrr_dir_fsync_failure`, through the test-only hook value `fail-dir-fsync`,
    gated like `after-parse`.
-3. **Examining owned entries (CodeRabbit minor finding).** An owned path under
-   `reviews/events/` that the scan cannot positively recognize as a foreign
+3. **Examining owned entries (CodeRabbit minor finding).** Whether an owned
+   entry belongs to `reviews/events/` is decided by directory identity, not by
+   spelling: the device/inode pair of the anchored `reviews/events` directory
+   is read once per run, and the entry is in scope when that pair appears among
+   its ancestors. Case-, normalisation- and alias-distinguished spellings of
+   the same directory therefore remain in scope, and an ancestor that cannot
+   be examined for a reason other than absence counts as inside, so the scan
+   fails closed. An owned path under `reviews/events/` that the scan cannot
+   positively recognize as a foreign
    wrapper blocks with `review-event-integrity` and a reason that names the
    relative path, because it could conceal a second wrapper for a checked
    event. The blocked reasons are: the path fails the artifact guard
@@ -55,9 +62,11 @@ change observable behavior or depart from the spec text.
    keep the former skip-everything behaviour, so one unrelated bad file
    cannot block every run. New cases `vrr_unreadable_owned_result`,
    `vrr_unreadable_events_subdir`, `vrr_events_symlink_owned`,
-   `vrr_events_non_regular_owned`, `vrr_events_guarded_owned` and
-   `vrr_unreadable_owned_result_outside_events` (three are skipped when run as
-   root).
+   `vrr_events_non_regular_owned`, `vrr_events_guarded_owned`,
+   `vrr_events_casefold_key`, `vrr_events_nfd_key` and
+   `vrr_unreadable_owned_result_outside_events` (five are skipped when run as
+   root; each alias case also skips with an explicit `ok:` note when the
+   filesystem keeps the probed spelling as a distinct directory).
 
 Test-only tightening with no behavior change: blocked runs assert exit code 1;
 ledger comparisons read bytes; the symlink case asserts the write-stage detail;
@@ -72,14 +81,14 @@ sync. No new write path or outward action.
 
 ## Verification changes
 
-Counts replace addendum 004:
+These counts reconcile the figures in addendum
+`2026-12-03-verify-re-review-final-review-symlink-004.md`, which they supersede.
 
-- Success criterion 2: 89 cases, 29 existing plus 60 new.
-  `bash scripts/test-run-artifact-integrity.sh reviews` prints 89 `ok:`.
-- Negative controls: 35 (the 31 above; removing the post-replace sync handling;
-  removing the unreadable-file block; restoring the old `is_file` pre-check,
-  which lets `vrr_unreadable_events_subdir` verify; removing the replay-path
-  directory sync, which lets `vrr_dir_fsync_failure` accept a failed sync).
+- `reviews` scope aggregates 91 cases and this change adds two of them;
+  `bash scripts/test-run-artifact-integrity.sh reviews` prints 91 `ok:`.
+- Negative controls: 32 (31 carried forward, 1 added here).
+  Reinstate the former lexical `reviews/events` prefix comparison and both
+  new alias cases fail.
 
 Evidence (orchestrator runs): at `5d1d3ce`, `cmp` 0 and `reviews` 85 `ok:`;
 at `cafaeae`, `cmp` of the twin modules 0, `reviews` 89 `ok:` 0 `FAIL`, and

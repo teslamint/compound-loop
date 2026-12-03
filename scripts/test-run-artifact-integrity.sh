@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 
 
 CASE = sys.argv[1]
@@ -758,6 +759,10 @@ def populate_legacy_active_state(root: Path) -> None:
 
 
 class Blocked(RuntimeError):
+    pass
+
+
+class CaseSkipped(Exception):
     pass
 
 
@@ -1577,6 +1582,8 @@ VRR_CASES = (
     "vrr_events_symlink_owned",
     "vrr_events_non_regular_owned",
     "vrr_events_guarded_owned",
+    "vrr_events_casefold_key",
+    "vrr_events_nfd_key",
     "vrr_twin_identical",
 )
 
@@ -2405,6 +2412,70 @@ def vrr_case_events_guarded_owned(context):
     vrr_expect_owned_block(context, relative, "owned result crosses the artifact boundary:")
 
 
+def vrr_entries_alias(first, second):
+    try:
+        left = os.lstat(first)
+        right = os.lstat(second)
+    except OSError:
+        return False
+    return (left.st_dev, left.st_ino) == (right.st_dev, right.st_ino)
+
+
+def vrr_case_alias_available(context):
+    events = context.path.parent / "reviews" / "events"
+    events.mkdir(parents=True, exist_ok=True)
+    return vrr_entries_alias(events, events.with_name(events.name.upper()))
+
+
+def vrr_normalization_alias_available(directory):
+    composed = directory / "normalization-probe-caf\u00e9.md"
+    decomposed = directory / unicodedata.normalize("NFD", composed.name)
+    composed.parent.mkdir(parents=True, exist_ok=True)
+    composed.write_text("probe\n", encoding="utf-8")
+    try:
+        return vrr_entries_alias(composed, decomposed)
+    finally:
+        composed.unlink()
+
+
+def vrr_publish_competing_wrapper(context, relative):
+    vr_publish_bytes(context.repo, context.path, relative, VRR_COMPETING_WRAPPER, context.cli)
+    return context.path.parent / relative
+
+
+def vrr_case_events_casefold_key(context):
+    if os.geteuid() == 0:
+        raise CaseSkipped("cannot withhold read access as root")
+    if not vrr_case_alias_available(context):
+        raise CaseSkipped("this filesystem keeps differently-cased names as distinct directories")
+    vrr_competing_scaffold(context)
+    relative = "reviews/Events/unit-U1-1-casefold.md"
+    target = vrr_publish_competing_wrapper(context, relative)
+    target.chmod(0)
+    try:
+        vrr_expect_owned_block(context, relative, "owned result is unreadable:")
+    finally:
+        target.chmod(0o600)
+
+
+def vrr_case_events_nfd_key(context):
+    if os.geteuid() == 0:
+        raise CaseSkipped("cannot withhold read access as root")
+    if not vrr_case_alias_available(context):
+        raise CaseSkipped("this filesystem keeps differently-cased names as distinct directories")
+    if not vrr_normalization_alias_available(context.path.parent / "reviews"):
+        raise CaseSkipped("this filesystem keeps different Unicode normalisations as distinct names")
+    vrr_competing_scaffold(context)
+    filename = unicodedata.normalize("NFD", "unit-U1-1-caf\u00e9.md")
+    relative = "reviews/Events/" + filename
+    target = vrr_publish_competing_wrapper(context, relative)
+    target.chmod(0)
+    try:
+        vrr_expect_owned_block(context, relative, "owned result is unreadable:")
+    finally:
+        target.chmod(0o600)
+
+
 def vrr_case_unreadable_owned_result_outside_events(context):
     if os.geteuid() == 0:
         return
@@ -2970,6 +3041,8 @@ VRR_HANDLERS = {
     "vrr_events_symlink_owned": vrr_case_events_symlink_owned,
     "vrr_events_non_regular_owned": vrr_case_events_non_regular_owned,
     "vrr_events_guarded_owned": vrr_case_events_guarded_owned,
+    "vrr_events_casefold_key": vrr_case_events_casefold_key,
+    "vrr_events_nfd_key": vrr_case_events_nfd_key,
 }
 
 
@@ -10552,6 +10625,8 @@ failures = 0
 for name in selected:
     try:
         run_case(name)
+    except CaseSkipped as exc:
+        print(f"ok:   [run-artifact-integrity] {name} skipped: {exc}")
     except Exception as exc:
         failures += 1
         print(f"FAIL: [run-artifact-integrity] {name}: {exc}")

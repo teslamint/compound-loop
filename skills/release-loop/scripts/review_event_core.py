@@ -7,6 +7,7 @@ scripts`` and ``skills/implementing/scripts``.  Each copy imports
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -682,16 +683,44 @@ def _dedupe_fingerprints(rows: List[Tuple[object, ...]]) -> None:
         seen.add(row[0])
 
 
-def _result_relative(root: str, value: str) -> str:
-    path = PurePosixPath(value)
-    if path.is_absolute() or ".." in path.parts:
-        raise ReviewBlocked("review-event-integrity", f"result_path escapes: {value}")
-    root_path = PurePosixPath(root)
-    if root_path in path.parents:
-        path = path.relative_to(root_path)
-    if len(path.parts) < 3 or path.parts[:2] != ("reviews", "events"):
-        raise ReviewBlocked("review-event-integrity", f"result_path outside reviews/events: {value}")
-    return path.as_posix()
+def _stable_identity(info: os.stat_result) -> Tuple[int, int]:
+    return (info.st_dev, info.st_ino)
+
+
+def _events_anchor(artifact_root: Path):
+    try:
+        info = os.lstat(artifact_root.joinpath("reviews", "events"))
+    except OSError:
+        return None
+    return _stable_identity(info)
+
+
+def _inherits_events_anchor(artifact_root: Path, target: Path, anchor) -> bool:
+    """Say whether ``target`` physically lives in the anchored events directory.
+
+    Spelling is not consulted: the ancestors of the entry are walked and their
+    device/inode pairs are compared with the one recorded for
+    ``<root>/reviews/events``.  Aliases created by a case-insensitive or
+    normalising filesystem therefore still count as the same directory.  An
+    ancestor that cannot be examined for any reason other than absence is
+    treated as inside, so an unreadable path fails closed instead of slipping
+    past the scan.
+    """
+    if anchor is None:
+        return False
+    current = target.parent
+    while True:
+        try:
+            info = os.lstat(current)
+        except OSError as exc:
+            if exc.errno != errno.ENOENT:
+                return True
+        else:
+            if _stable_identity(info) == anchor:
+                return True
+        if current == artifact_root or artifact_root not in current.parents:
+            return False
+        current = current.parent
 
 
 class _Checker:
@@ -701,6 +730,28 @@ class _Checker:
         self.ledger = ledger
         self.journal = journal
         self._sealed_cache: Dict[str, Tuple[str, List[Dict[str, object]]]] = {}
+        self._artifact_root = Path(repo).joinpath(*PurePosixPath(root).parts)
+        # Observing the directory identity once per run keeps the decision
+        # independent of how any particular owned key spells its segments.
+        self._events_identity = _events_anchor(self._artifact_root)
+
+    def encloses(self, relative: str) -> bool:
+        target = self._artifact_root.joinpath(*PurePosixPath(relative).parts)
+        return _inherits_events_anchor(self._artifact_root, target, self._events_identity)
+
+    def result_relative(self, value: str) -> str:
+        path = PurePosixPath(value)
+        if path.is_absolute() or ".." in path.parts:
+            raise ReviewBlocked("review-event-integrity", f"result_path escapes: {value}")
+        root_path = PurePosixPath(self.root)
+        if root_path in path.parents:
+            path = path.relative_to(root_path)
+        if len(path.parts) < 3:
+            raise ReviewBlocked("review-event-integrity", f"result_path outside reviews/events: {value}")
+        target = self._artifact_root.joinpath(*path.parts)
+        if not _inherits_events_anchor(self._artifact_root, target, self._events_identity):
+            raise ReviewBlocked("review-event-integrity", f"result_path outside reviews/events: {value}")
+        return path.as_posix()
 
     def sealed(self, event: Dict[str, object]) -> Tuple[str, List[Dict[str, object]]]:
         event_id = str(event["id"])
@@ -713,7 +764,7 @@ class _Checker:
                 "review-event-integrity",
                 f"completed review result missing: {event_id}",
             )
-        relative = _result_relative(self.root, result_path)
+        relative = self.result_relative(result_path)
         try:
             path = guard(self.repo, f"{self.root}/{relative}", self.root)
         except ReviewBlocked:
@@ -1357,7 +1408,7 @@ def verify_re_review(repo, progress_relative: str, event_id: str) -> Dict[str, o
         candidate = PurePosixPath(relative)
         if candidate.is_absolute() or ".." in candidate.parts:
             continue
-        under_events = candidate.parts[:2] == ("reviews", "events")
+        under_events = checker.encloses(relative)
         # Inspect the leaf before guarding the path: guard() rejects any
         # symlink component, so classifying the entry first lets the reason
         # name the leaf type that hid a competing wrapper.
@@ -1412,7 +1463,7 @@ def verify_re_review(repo, progress_relative: str, event_id: str) -> Dict[str, o
         witness = header.get("event_id")
         if not isinstance(witness, str) or witness not in watched:
             continue
-        designated = _result_relative(root, str(checker.ledger.event(witness)["result_path"]))
+        designated = checker.result_relative(str(checker.ledger.event(witness)["result_path"]))
         if relative != designated:
             raise ReviewBlocked(
                 "review-event-conflict",
