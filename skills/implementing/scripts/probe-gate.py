@@ -184,6 +184,10 @@ def is_ancestor(repo, candidate, head):
     ).returncode == 0
 
 REQUIRED_FIELDS = ("command", "expected", "fallback", "evidence")
+# A fallback value's trailing comment ("none   # no fallback") is not part of
+# the declaration. Only a '#' at the start or after whitespace and followed by
+# whitespace or the end opens a comment, so "issue #36" stays intact.
+FALLBACK_COMMENT_RE = re.compile(r"(?:^|\s+)#(?:\s.*)?$")
 
 
 # --------------------------------------------------------------- plan parsing
@@ -346,9 +350,9 @@ def parse_plan(path):
         for field in REQUIRED_FIELDS:
             if field not in probe.fields:
                 errors.append("%s: missing %s" % (ident, field))
-            elif not probe.fields[field].strip():
-                # An empty value is not a declaration: an empty fallback
-                # would otherwise count as an allowed fallback in record.
+            elif not (declared_fallback(probe) if field == "fallback" else probe.fields[field].strip()):
+                # An empty value is not a declaration: an empty or comment-only
+                # fallback would otherwise count as an allowed fallback in record.
                 errors.append("%s: empty %s" % (ident, field))
         expected = probe.fields.get("expected", "")
         clauses, problem = parse_expected(expected)
@@ -615,11 +619,16 @@ def declaration_drift(probe, values):
     # narrower or rewritten fallback reopens the record. Any other outcome
     # stands on the observed command alone and ignores fallback edits.
     if values.get("outcome") == "unavailable" and values.get("fallback_used") == "true":
-        if values.get("fallback", "") != probe.fields.get("fallback", "none").strip():
+        if values.get("fallback", "") != declared_fallback(probe):
             drift.append("fallback")
     if probe.is_procedure and values.get("steps_sha256") != steps_digest(probe):
         drift.append("steps")
     return drift
+
+
+def declared_fallback(probe):
+    """The probe's fallback declaration without a trailing comment."""
+    return FALLBACK_COMMENT_RE.sub("", probe.fields.get("fallback", "none")).strip()
 
 
 def steps_digest(probe):
@@ -902,7 +911,7 @@ def command_record(args):
         raw_text = "--- stdout ---\n%s--- stderr ---\n%s" % (stdout, stderr)
         outcome = derive_outcome(clauses, exit_status, stdout, stderr, completed)
 
-    fallback = probe.fields.get("fallback", "none").strip()
+    fallback = declared_fallback(probe)
     fallback_used = outcome == "unavailable" and fallback.lower() != "none"
 
     attempt = ctx.next_attempt(probe.id)
@@ -935,7 +944,7 @@ def command_record(args):
         "host: %s" % host_string(),
         "command: %s" % ("procedure" if procedure else probe.fields["command"]),
         "expected: %s" % probe.fields["expected"],
-        "fallback: %s" % probe.fields.get("fallback", "none").strip(),
+        "fallback: %s" % fallback,
     ]
     if procedure:
         record_lines.append("steps_sha256: %s" % steps_digest(probe))

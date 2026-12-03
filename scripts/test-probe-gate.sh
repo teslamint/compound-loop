@@ -1004,6 +1004,31 @@ case_empty_fallback_rejected() {
   end
 }
 
+case_fallback_comment_is_not_a_declaration() {
+  # A trailing comment never turns "none" into an allowed fallback, and a
+  # comment-only value declares nothing. A '#' inside text is kept.
+  begin fallback-comment-is-not-a-declaration
+  local repo out rc
+  repo="$(fixture_probe fallback-comment-none "sh -c 'exit 127'" "stdout contains marker-ok" "none   # no fallback is allowed")"
+  record_p1 "$repo"
+  if ! grep -q '^fallback_used: false$' "$repo/$ARTIFACT_ROOT/evidence/U1/probe-P1-1.md"; then
+    fail "a commented none granted fallback_used"
+  fi
+  check_eq "unavailable" "$(owned_status "$repo" U1 P1)" "check U1 owned P1 with a commented none"
+  repo="$(fixture_probe fallback-comment-only "sh -c 'exit 127'" "stdout contains marker-ok" "# decide later")"
+  out="$(python3 "$GATE" validate --plan "$repo/$PLAN_REL" 2>&1)"
+  rc=$?
+  check_eq "2" "$rc" "validate exit status for a comment-only fallback"
+  check_contains "$out" "P1: empty fallback" "validate reason for a comment-only fallback"
+  repo="$(fixture_probe fallback-hash-in-text "sh -c 'exit 127'" "stdout contains marker-ok" "read the value from issue #36")"
+  record_p1 "$repo"
+  if ! grep -q '^fallback: read the value from issue #36$' "$repo/$ARTIFACT_ROOT/evidence/U1/probe-P1-1.md"; then
+    fail "a '#' inside the fallback text was cut"
+  fi
+  check_eq "pass" "$(owned_status "$repo" U1 P1)" "check U1 owned P1 with '#' in the fallback text"
+  end
+}
+
 case_outcome_derivation() {
   begin outcome-derivation
   local repo
@@ -1593,6 +1618,7 @@ case_record_without_output
 case_procedure_without_observed_file
 case_expected_unparseable
 case_empty_fallback_rejected
+case_fallback_comment_is_not_a_declaration
 case_outcome_derivation
 case_invalid
 case_check_late_forbids_dispatch
