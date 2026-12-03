@@ -27,7 +27,9 @@ CodeRabbit transitions through these states, each requiring a specific gate resp
 
 1. **Initial skip** (status: `skipped`, reviews: 0, threads: 0) — CodeRabbit did not run a review. Gate fires as `artifact-free-success`. Use `@coderabbitai review` as a PR comment to trigger a manual review.
 
-2. **Pending** (status: `pending`/`in_progress`) — CodeRabbit is running. Gate blocks. Re-fetch all four evidence classes after 60 seconds. Cap at 2 re-fetch attempts. On cap exhaustion, escalate to user with waive/stop options.
+   `ACTION_REQUIRED` now lands in bucket `fail` (formerly the `manual_required → Skipped` row); both fire the gate.
+
+2. **Pending** (bucket `pending`) — gate waits 60 s and re-fetches, at most 2 ledger-counted attempts; on the third evaluation the state is stuck and shipping runs the local CodeRabbit CLI fallback per `skills/shipping/references/local-review-adapters.md`; waive/stop is offered only after the fallback ends blocked.
 
 3. **CHANGES_REQUESTED** (reviews: >0, threads: >0) — CodeRabbit completed its review with feedback. Gate evaluates as `satisfied` (review artifacts exist). Process all review threads via shipping Step 6's 1:1 checklist discipline. After addressing all threads, post `@coderabbitai resolve` to request re-review.
 

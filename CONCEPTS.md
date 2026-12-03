@@ -97,6 +97,18 @@ Shared vocabulary for this repo. One canonical term per concept; definitions sta
 ## External review
 
 - **Artifact-free success** — a review-bot check-run status of success/passing accompanied by zero review artifacts (submitted reviews, review threads). The state that fires the external review verification gate; a green status alone does not prove a review happened. *Avoid: green status* as evidence of review completion.
+- **Stuck review** — an external review whose check is still pending with zero review artifacts after the bounded wait has been exhausted. Classified from the check's bucket and the artifact inventory, never from elapsed time alone; distinct from a skipped, failed, or completed review, each of which has its own transition. *Avoid: timed out* — a timeout is one input to the classification, not the state.
+- **Local review fallback** — the explicit transition from a stuck external review to a supported local reviewer bound to the exact reviewed revision. It produces its own immutable evidence (revision, command, completion result, findings, dispositions) and is invalidated when the revision changes. A fallback that fails, is unavailable, or returns an incomplete result is never a completed review and never a waiver.
+- **Incomplete review** — a local review run that exits without a completion marker, or with an empty findings block and no zero-findings marker. A gate-only outcome: it blocks, and is never promoted to clean.
+- **Evidence record** — one immutable artifact per observation attempt (a local review or a planned probe) that binds the observed subject revision, the command or procedure, the raw outcome, and the derived status. Written by the executing script, so a later reader cannot relabel what was observed.
+
+## Planned probes
+
+- **Planned probe** — an implementation-time observation that a plan requires before dependent code is written: a named owner, a command or procedure, an expected observation, and an evidence location. Its purpose is to replace an assumption with a recorded fact before code is built on it. *Avoid: spike* — a probe has a declared expected observation; a spike does not.
+- **Forced-failure probe** — the mutation-matrix injection that breaks a fixture to prove a recovery path handles the resulting partial state. Distinct from a planned probe: it tests the mechanism under failure rather than observing the environment before building.
+- **Prerequisite gate** — the check, run before a dependent unit is dispatched, that every planned probe the unit depends on has passing evidence. Missing or failed evidence blocks; unavailable evidence blocks unless the plan names a fallback; contradictory evidence routes to plan change before dependent code.
+- **Late evidence** — probe evidence recorded after its dependent unit was already dispatched. It is stamped as late at record time and stays late on re-dispatch; a later proof-phase run never becomes timely evidence for code that preceded it.
+- **Dispatched unit** — a unit that has left the pending state by any observable signal: an owned brief, an owned report, or a non-pending ledger status. The single definition shared by timeliness stamping and the final audit, so the two cannot disagree.
 
 ## Review independence
 

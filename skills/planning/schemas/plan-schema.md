@@ -275,6 +275,14 @@ Steps:                              # 2–5 minute literal steps; TDD baked in
   4. Run tests; confirm pass, no regressions
   5. Commit: "<message>"
 Acceptance: <verifiable check(s) — command or observable behavior>
+Probes:                             # optional; this unit owns each listed probe
+  P<N>:
+    command: <exact command> | procedure
+    steps: <numbered steps, procedure only>
+    expected: <clause>[; <clause>]   # each clause: exit <n> | stdout contains <literal> | stderr contains <literal> | stdout matches <ERE> | stderr matches <ERE>
+    fallback: <fallback the plan already allows when unavailable> | none
+    evidence: <artifact_root>/evidence/U<owning>/probe-P<N>-<attempt>.md   # literal <attempt>; record substitutes 1, 2, ...
+Prerequisites: P<N>, P<M>           # optional; probes whose pass evidence must exist before dispatch
 ```
 
 ### Non-code unit (`execution: non-code`)
@@ -288,7 +296,17 @@ Steps:
   2. Self-review against <spec section / checklist>
   3. Commit: "<message>"
 Acceptance: <verifiable check(s)>
+Probes:                             # optional; this unit owns each listed probe
+  P<N>:
+    command: <exact command> | procedure
+    steps: <numbered steps, procedure only>
+    expected: <clause>[; <clause>]   # each clause: exit <n> | stdout contains <literal> | stderr contains <literal> | stdout matches <ERE> | stderr matches <ERE>
+    fallback: <fallback the plan already allows when unavailable> | none
+    evidence: <artifact_root>/evidence/U<owning>/probe-P<N>-<attempt>.md   # literal <attempt>; record substitutes 1, 2, ...
+Prerequisites: P<N>, P<M>           # optional; probes whose pass evidence must exist before dispatch
 ```
+
+**Probe block rules.** `Probes:` and `Prerequisites:` both start at column 0 inside a unit. The `expected:` grammar is closed. Clauses join with `; `. Each clause is one of `exit <n>`, `stdout contains <literal>`, `stderr contains <literal>`, `stdout matches <ERE>`, or `stderr matches <ERE>`. A `procedure` probe runs no command, so an `exit <n>` clause on one is forbidden. The `validate` subcommand of the probe gate exits 2 on any other text. Five defects always fail `validate`: an `expected:` value the gate cannot parse; a `procedure` probe that carries an `exit <n>` clause; an `evidence:` path outside the shape shown above; a listed prerequisite no unit owns; and a listed prerequisite the same unit owns. The `record` subcommand runs the command itself and derives the outcome from the clauses. It records `unavailable` on exit 127 or on a command-not-found message on stderr. It records `failed` when the command could not complete. It records `match` when every clause holds, and `contradiction` otherwise. A command that exits 0 with empty stdout and empty stderr is refused: `record` exits 2 and publishes nothing. At the gate an unparseable block is status `invalid`, never `missing`.
 
 ## Rules
 

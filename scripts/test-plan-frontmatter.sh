@@ -1091,6 +1091,77 @@ EOF
   return $result
 }
 
+case_39_body_with_probes() {
+  local dir plan result=0
+  dir="$(setup_dir)" || return 1
+  plan="$dir/docs/plans/case-39.md"
+  cat >"$plan" <<'EOF'
+---
+schema: plan/v1
+title: Case 39 With Probes
+type: feat
+status: approved
+date: 2026-09-07
+execution: code
+---
+
+# Case 39
+
+## U1: Owner unit
+
+Acceptance: probe recorded
+
+Probes:
+  P1:
+    command: printf hello
+    expected: exit 0; stdout contains hello
+    fallback: none
+    evidence: .release-loop/runs/case-39/evidence/U1/probe-P1-<attempt>.md
+
+## U2: Dependent unit
+
+Prerequisites: P1
+
+Acceptance: gate passes
+EOF
+  run_validator "$plan"
+  [[ $RV_CODE -eq 0 ]] || { echo "  expected exit 0, got $RV_CODE"; result=1; }
+  assert_contains "$RV_STDOUT" "OK:" "stdout OK" || result=1
+  rm -rf "$dir"
+  return $result
+}
+
+case_40_body_without_probes() {
+  local dir plan result=0
+  dir="$(setup_dir)" || return 1
+  plan="$dir/docs/plans/case-40.md"
+  cat >"$plan" <<'EOF'
+---
+schema: plan/v1
+title: Case 40 Without Probes
+type: feat
+status: approved
+date: 2026-09-07
+execution: code
+---
+
+# Case 40
+
+## U1: Owner unit
+
+Acceptance: nothing observed
+
+## U2: Dependent unit
+
+Acceptance: nothing observed
+EOF
+  run_validator "$plan"
+  [[ $RV_CODE -eq 0 ]] || { echo "  expected exit 0, got $RV_CODE"; result=1; }
+  assert_contains "$RV_STDOUT" "OK:" "stdout OK" || result=1
+  rm -rf "$dir"
+  return $result
+}
+
 run_case 08 case_08_status_abandoned
 run_case 09 case_09_done_without_completed_by
 run_case 10 case_10_superseded_without_superseded_by
@@ -1122,6 +1193,8 @@ run_case 35 case_35_impossible_extraction_red
 run_case 36 case_36_missing_print_path
 run_case 37 case_37_extra_cli_argument
 run_case 38 case_38_cwd_print_seal_ambiguity_red
+run_case 39 case_39_body_with_probes
+run_case 40 case_40_body_without_probes
 
 echo
 if [[ $FAIL_COUNT -eq 0 ]]; then
