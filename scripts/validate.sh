@@ -1296,6 +1296,9 @@ fi
 if ! bash "$ROOT/scripts/test-run-artifact-integrity.sh" retro; then
   FAIL=1
 fi
+if ! bash "$ROOT/scripts/test-run-artifact-integrity.sh" reviews; then
+  FAIL=1
+fi
 
 # 17. Probe gate fixtures
 if ! bash "$ROOT/scripts/test-probe-gate.sh"; then
