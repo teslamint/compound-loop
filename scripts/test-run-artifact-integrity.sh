@@ -1553,6 +1553,21 @@ VRR_CASES = (
     "vrr_unknown_wrapper_keys",
     "vrr_duplicate_result_for_event",
     "vrr_counts_not_derived",
+    "vrr_unit_fixed",
+    "vrr_format_b_unit_fixed",
+    "vrr_format_b_mixed_chain",
+    "vrr_partial_fix",
+    "vrr_chain_introduced_by",
+    "vrr_deferred_becomes_fixed",
+    "vrr_regressed_finding",
+    "vrr_replay_unchanged",
+    "vrr_resume_leftover_tmp",
+    "vrr_none_fixed",
+    "vrr_still_present_deferred_kept",
+    "vrr_object_fingerprint_rows_kept",
+    "vrr_hand_row_rationale",
+    "vrr_terminal_fixed_other_event",
+    "vrr_progress_changed",
     "vrr_twin_identical",
 )
 
@@ -1832,6 +1847,394 @@ class VrrContext:
         self.path = path
         self.cli = cli
         self.head = git(repo, "rev-parse", "HEAD")
+VRR_RESULT_KEYS = frozenset(
+    ("event", "fixed", "progress_path", "source_event", "state", "still_present")
+)
+VRR_TOPPED_UPDATED = re.compile(r"(?m)^updated: (?P<stamp>\S+)$")
+
+
+def vrr_succeed(context, event_id, environment_overrides=None):
+    return run_cli(
+        "verify-re-review",
+        "--repo", str(context.repo),
+        "--progress-path", context.path.relative_to(context.repo).as_posix(),
+        "--event", event_id,
+        cli=context.cli,
+        environment_overrides=environment_overrides,
+    )
+
+
+def vrr_answer(payload, event_id, source_id, fixed, still_present, state="verified"):
+    assert set(payload) == VRR_RESULT_KEYS, payload
+    assert payload["event"] == event_id, payload
+    assert payload["source_event"] == source_id, payload
+    assert payload["fixed"] == list(fixed), payload
+    assert payload["still_present"] == list(still_present), payload
+    assert payload["state"] == state, payload
+    return payload
+
+
+def vrr_stamp(actual, event_id, source_id, fixed, still_present):
+    topped = VRR_TOPPED_UPDATED.search(actual)
+    assert topped is not None, "the written ledger has no updated stamp"
+    stamped = re.search(
+        r"(?m)^- (?P<stamp>\S+) review: verify-re-review "
+        + re.escape(event_id)
+        + r" \(re_review_of "
+        + re.escape(source_id)
+        + r"\) fixed "
+        + str(len(fixed))
+        + r" \["
+        + r"(?P<joined>[^\]]*)"
+        + r"\] still_present "
+        + str(len(still_present))
+        + r"$",
+        actual,
+    )
+    assert stamped is not None, "the appended review log line is malformed"
+    assert stamped.group("joined") == ", ".join(fixed), stamped.group("joined")
+    assert stamped.group("stamp") == topped.group("stamp"), "timestamps disagree"
+    return topped.group("stamp")
+
+
+def vrr_expected_ledger(
+    original,
+    totals,
+    *,
+    timestamp,
+    event_id,
+    source_id,
+    fixed,
+    still_present,
+    replacements=(),
+    appended=(),
+    append_after=None,
+    empty_block=False,
+):
+    text = original
+    for key in VRR_TOTAL_KEYS:
+        pattern = re.compile(r"(?m)^  " + key + r": [0-9]+$")
+        matches = pattern.findall(text)
+        assert len(matches) == 1, (key, matches)
+        text = pattern.sub("  " + key + ": " + str(totals[key]), text, count=1)
+    tops = VRR_TOPPED_UPDATED.findall(text)
+    assert len(tops) == 1, tops
+    text = VRR_TOPPED_UPDATED.sub("updated: " + timestamp, text, count=1)
+    for old, new in replacements:
+        assert text.count(old) == 1, old
+        text = text.replace(old, new, 1)
+    if appended:
+        rows = "".join(appended)
+        if empty_block:
+            needle = "finding_dispositions: []\n"
+            assert text.count(needle) == 1, needle
+            text = text.replace(needle, "finding_dispositions:\n" + rows, 1)
+        else:
+            assert append_after is not None, "block insertions need the final row"
+            anchor = append_after if append_after.endswith("\n") else append_after + "\n"
+            assert text.count(anchor) == 1, anchor
+            text = text.replace(anchor, anchor + rows, 1)
+    if not text.endswith("\n"):
+        text += "\n"
+    text += (
+        "- " + timestamp + " review: verify-re-review " + event_id
+        + " (re_review_of " + source_id + ") fixed " + str(len(fixed))
+        + " [" + ", ".join(fixed) + "] still_present " + str(len(still_present)) + "\n"
+    )
+    return text
+
+
+def vrr_verify_written(context, event_id, expected_arguments, **answer):
+    before = context.path.read_text(encoding="utf-8")
+    payload = vrr_succeed(context, event_id)
+    arguments = dict(expected_arguments)
+    fixed = arguments.pop("fixed")
+    still_present = arguments.pop("still_present")
+    totals = arguments.pop("totals")
+    vrr_answer(payload, event_id, arguments["source_id"], fixed, still_present, **answer)
+    actual = context.path.read_text(encoding="utf-8")
+    stamp = vrr_stamp(actual, event_id, arguments["source_id"], fixed, still_present)
+    expected = vrr_expected_ledger(
+        before, totals, timestamp=stamp,
+        fixed=fixed, still_present=still_present, **arguments
+    )
+    assert actual == expected, "written ledger differs from the contract:\n" + "".join(
+        list(__import__("difflib").unified_diff(
+            expected.splitlines(keepends=True), actual.splitlines(keepends=True),
+            "expected", "actual",
+        ))[:40]
+    )
+    assert (context.path.parent / ".tmp" / "verify-re-review.progress.tmp").exists() is False
+    return actual
+
+
+
+def vrr_series(context, stages):
+    previous = None
+    events = []
+    for index, stage in enumerate(stages, 1):
+        outcome, rows = stage[0], stage[1]
+        fmt = stage[2] if len(stage) > 2 else "A"
+        event_id = "unit:U1:" + str(index)
+        event = vr_event(context.head, event_id, outcome=outcome, re_review_of=previous)
+        vr_publish(context.repo, context.path, context.cli, event, fmt=fmt, outcome=outcome, inventory=rows)
+        events.append(event)
+        previous = event_id
+    return events
+
+
+def vrr_deferred(fingerprint, severity="P2", introduced="unit:U1:1", resolved="null", rationale="null"):
+    return (
+        "  - fingerprint: " + fingerprint + "\n"
+        "    severity: " + severity + "\n"
+        "    status: deferred\n"
+        "    introduced_by: " + introduced + "\n"
+        "    resolved_by: " + resolved + "\n"
+        "    rationale: " + rationale
+    )
+
+
+def vrr_fixed_row(fingerprint, severity="P2", introduced="unit:U1:1", resolved="unit:U1:2", rationale="null"):
+    return (
+        "  - fingerprint: " + fingerprint + "\n"
+        "    severity: " + severity + "\n"
+        "    status: fixed\n"
+        "    introduced_by: " + introduced + "\n"
+        "    resolved_by: " + resolved + "\n"
+        "    rationale: " + rationale + "\n"
+    )
+
+
+def vrr_case_unit_fixed(context):
+    events = vrr_series(context, [("actionable", VRR_STANDARD_ROWS), ("clean", ())])
+    vrr_ledger(context.path, events, [], vr_derived(events, VRR_ZERO))
+    expected = dict(
+        totals=vr_counts(unit_passes=2, findings_fixed=1),
+        event_id="unit:U1:2", source_id="unit:U1:1",
+        fixed=["fp-a"], still_present=[],
+        appended=[vrr_fixed_row("fp-a")], empty_block=True,
+    )
+    vrr_verify_written(context, "unit:U1:2", expected)
+
+
+def vrr_case_format_b_unit_fixed(context):
+    events = vrr_series(context, [("actionable", VRR_STANDARD_ROWS, "B"), ("clean", (), "B")])
+    vrr_ledger(context.path, events, [], vr_derived(events, VRR_ZERO))
+    expected = dict(
+        totals=vr_counts(unit_passes=2, findings_fixed=1),
+        event_id="unit:U1:2", source_id="unit:U1:1",
+        fixed=["fp-a"], still_present=[],
+        appended=[vrr_fixed_row("fp-a")], empty_block=True,
+    )
+    vrr_verify_written(context, "unit:U1:2", expected)
+
+
+def vrr_case_format_b_mixed_chain(context):
+    events = vrr_series(context, [("actionable", VRR_STANDARD_ROWS, "A"), ("clean", (), "B")])
+    vrr_ledger(context.path, events, [], vr_derived(events, VRR_ZERO))
+    expected = dict(
+        totals=vr_counts(unit_passes=2, findings_fixed=1),
+        event_id="unit:U1:2", source_id="unit:U1:1",
+        fixed=["fp-a"], still_present=[],
+        appended=[vrr_fixed_row("fp-a")], empty_block=True,
+    )
+    vrr_verify_written(context, "unit:U1:2", expected)
+
+
+def vrr_case_partial_fix(context):
+    source = (
+        {"fingerprint": "fp-a", "severity": "P2", "source": "structured"},
+        {"fingerprint": "fp-b", "severity": "P2", "source": "structured"},
+        {"fingerprint": "fp-c", "severity": "P2", "source": "structured"},
+    )
+    rereview = ({"fingerprint": "fp-c", "severity": "P2", "source": "structured"},)
+    events = vrr_series(context, [("actionable", source), ("actionable", rereview)])
+    vrr_ledger(context.path, events, [], vr_derived(events, VRR_ZERO))
+    expected = dict(
+        totals=vr_counts(unit_passes=2, findings_fixed=2),
+        event_id="unit:U1:2", source_id="unit:U1:1",
+        fixed=["fp-a", "fp-b"], still_present=["fp-c"],
+        appended=[vrr_fixed_row("fp-a"), vrr_fixed_row("fp-b")], empty_block=True,
+    )
+    vrr_verify_written(context, "unit:U1:2", expected)
+
+
+def vrr_case_chain_introduced_by(context):
+    stage_one = ({"fingerprint": "fp-a", "severity": "P2", "source": "structured"},)
+    stage_two = ({"fingerprint": "fp-a", "severity": "P2", "source": "structured"},)
+    events = vrr_series(context, [("actionable", stage_one), ("actionable", stage_two), ("clean", ())])
+    vrr_ledger(context.path, events, [], vr_derived(events, VRR_ZERO))
+    expected = dict(
+        totals=vr_counts(unit_passes=3, findings_fixed=1),
+        event_id="unit:U1:3", source_id="unit:U1:2",
+        fixed=["fp-a"], still_present=[],
+        appended=[vrr_fixed_row("fp-a", introduced="unit:U1:1", resolved="unit:U1:3")],
+        empty_block=True,
+    )
+    vrr_verify_written(context, "unit:U1:3", expected)
+
+
+def vrr_case_deferred_becomes_fixed(context):
+    events = vrr_series(context, [("actionable", VRR_STANDARD_ROWS), ("clean", ())])
+    deferred = vrr_deferred("fp-a", rationale='"watch", later.')
+    vrr_ledger(
+        context.path, events, [deferred],
+        vr_counts(unit_passes=2, findings_deferred=1),
+    )
+    expected = dict(
+        totals=vr_counts(unit_passes=2, findings_fixed=1),
+        event_id="unit:U1:2", source_id="unit:U1:1",
+        fixed=["fp-a"], still_present=[],
+        replacements=[(deferred + "\n", vrr_fixed_row("fp-a"))],
+    )
+    vrr_verify_written(context, "unit:U1:2", expected)
+
+
+def vrr_case_regressed_finding(context):
+    spotted = ({"fingerprint": "fp-a", "severity": "P2", "source": "structured"},)
+    events = vrr_series(context, [
+        ("actionable", spotted),
+        ("clean", ()),
+        ("actionable", spotted),
+        ("clean", ()),
+    ])
+    historical = vrr_fixed_row("fp-a", introduced="unit:U1:1", resolved="unit:U1:2")
+    vrr_ledger(
+        context.path, events, [historical.rstrip("\n")],
+        vr_counts(unit_passes=4, findings_fixed=1),
+    )
+    expected = dict(
+        totals=vr_counts(unit_passes=4, findings_fixed=1),
+        event_id="unit:U1:4", source_id="unit:U1:3",
+        fixed=["fp-a"], still_present=[],
+        replacements=[(historical, vrr_fixed_row("fp-a", introduced="unit:U1:1", resolved="unit:U1:4"))],
+    )
+    vrr_verify_written(context, "unit:U1:4", expected)
+
+
+def vrr_case_replay_unchanged(context):
+    events = vrr_series(context, [("actionable", VRR_STANDARD_ROWS), ("clean", ())])
+    vrr_ledger(context.path, events, [], vr_derived(events, VRR_ZERO))
+    vrr_succeed(context, "unit:U1:2")
+    settled = context.path.read_bytes()
+    payload = vrr_succeed(context, "unit:U1:2")
+    vrr_answer(payload, "unit:U1:2", "unit:U1:1", ["fp-a"], [], state="unchanged")
+    assert context.path.read_bytes() == settled, "a replay rewrote the ledger"
+
+
+def vrr_case_resume_leftover_tmp(context):
+    events = vrr_series(context, [("actionable", VRR_STANDARD_ROWS), ("clean", ())])
+    vrr_ledger(context.path, events, [], vr_derived(events, VRR_ZERO))
+    leftover = context.path.parent / ".tmp" / "verify-re-review.progress.tmp"
+    leftover.write_bytes(b"HOST LEFT BEHIND\n")
+    expected = dict(
+        totals=vr_counts(unit_passes=2, findings_fixed=1),
+        event_id="unit:U1:2", source_id="unit:U1:1",
+        fixed=["fp-a"], still_present=[],
+        appended=[vrr_fixed_row("fp-a")], empty_block=True,
+    )
+    vrr_verify_written(context, "unit:U1:2", expected)
+    assert not leftover.exists(), "the leftover temporary survived"
+
+
+def vrr_case_none_fixed(context):
+    events = vrr_series(context, [("actionable", ()), ("clean", ())])
+    vrr_ledger(context.path, events, [], vr_derived(events, VRR_ZERO))
+    before = context.path.read_bytes()
+    payload = vrr_succeed(context, "unit:U1:2")
+    vrr_answer(payload, "unit:U1:2", "unit:U1:1", [], [], state="none-fixed")
+    assert context.path.read_bytes() == before, "a none-fixed verification wrote the ledger"
+
+
+def vrr_case_still_present_deferred_kept(context):
+    source = (
+        {"fingerprint": "fp-a", "severity": "P2", "source": "structured"},
+        {"fingerprint": "fp-b", "severity": "P2", "source": "structured"},
+    )
+    rereview = ({"fingerprint": "fp-a", "severity": "P2", "source": "structured"},)
+    events = vrr_series(context, [("actionable", source), ("actionable", rereview)])
+    deferred = vrr_deferred("fp-a", rationale='"long-term", revisit.')
+    vrr_ledger(
+        context.path, events, [deferred],
+        vr_counts(unit_passes=2, findings_deferred=1),
+    )
+    expected = dict(
+        totals=vr_counts(unit_passes=2, findings_fixed=1, findings_deferred=1),
+        event_id="unit:U1:2", source_id="unit:U1:1",
+        fixed=["fp-b"], still_present=["fp-a"],
+        appended=[vrr_fixed_row("fp-b")], append_after=deferred,
+    )
+    vrr_verify_written(context, "unit:U1:2", expected)
+
+
+def vrr_case_object_fingerprint_rows_kept(context):
+    events = vrr_series(context, [("actionable", VRR_STANDARD_ROWS), ("clean", ())])
+    objective = (
+        '  - fingerprint: {"path": "src/calc.py", "line": 311, "rule_id": "aaa"}\n'
+        "    severity: P2\n"
+        "    status: deferred\n"
+        "    introduced_by: final:trip:1\n"
+        "    resolved_by: null\n"
+        "    rationale: filed"
+    )
+    vrr_ledger(
+        context.path, events, [objective],
+        vr_counts(unit_passes=2, findings_deferred=1),
+    )
+    expected = dict(
+        totals=vr_counts(unit_passes=2, findings_fixed=1, findings_deferred=1),
+        event_id="unit:U1:2", source_id="unit:U1:1",
+        fixed=["fp-a"], still_present=[],
+        appended=[vrr_fixed_row("fp-a")], append_after=objective,
+    )
+    vrr_verify_written(context, "unit:U1:2", expected)
+    assert objective + "\n" in context.path.read_text(encoding="utf-8")
+
+
+def vrr_case_hand_row_rationale(context):
+    events = vrr_series(context, [("actionable", VRR_STANDARD_ROWS), ("clean", ())])
+    hand = vrr_fixed_row("fp-a", rationale='"looks", repaired.')
+    vrr_ledger(
+        context.path, events, [hand.rstrip("\n")],
+        vr_counts(unit_passes=2, findings_fixed=1),
+    )
+    vr_expect(context.repo, context.path, context.cli, "unit:U1:2", "disposition-conflict")
+
+
+def vrr_case_terminal_fixed_other_event(context):
+    events = vrr_series(context, [("actionable", VRR_STANDARD_ROWS), ("clean", ())])
+    terminal = vrr_fixed_row("fp-a", introduced="unit:U1:1", resolved="unit:U1:1")
+    vrr_ledger(
+        context.path, events, [terminal.rstrip("\n")],
+        vr_counts(unit_passes=2, findings_fixed=1),
+    )
+    vr_expect(context.repo, context.path, context.cli, "unit:U1:2", "finding-fixed-terminal")
+
+
+def vrr_case_progress_changed(context):
+    events = vrr_series(context, [("actionable", VRR_STANDARD_ROWS), ("clean", ())])
+    vrr_ledger(context.path, events, [], vr_derived(events, VRR_ZERO))
+    before = context.path.read_bytes()
+    try:
+        run_cli(
+            "verify-re-review",
+            "--repo", str(context.repo),
+            "--progress-path", context.path.relative_to(context.repo).as_posix(),
+            "--event", "unit:U1:2",
+            cli=context.cli,
+            environment_overrides={"REVIEW_EVENT_TEST_FAIL": "after-parse"},
+        )
+    except Blocked as exc:
+        message = str(exc)
+    else:
+        raise AssertionError("an intercepted concurrent write was accepted")
+    assert message.startswith("progress-changed:"), message
+    after = context.path.read_bytes()
+    assert after != before, "the injected mutation was discarded"
+    assert len(after) == len(before), "the injected mutation changed the ledger size"
+    differences = sum(1 for old, new in zip(before, after) if old != new)
+    assert differences == 1, differences
+    assert b"status: fixed" not in after, "a blocked verification wrote fixed rows"
 
 
 def vrr_case_real_ledger_shapes(context):
@@ -2332,6 +2735,21 @@ VRR_HANDLERS = {
     "vrr_unknown_wrapper_keys": vrr_case_unknown_wrapper_keys,
     "vrr_duplicate_result_for_event": vrr_case_duplicate_result_for_event,
     "vrr_counts_not_derived": vrr_case_counts_not_derived,
+    "vrr_unit_fixed": vrr_case_unit_fixed,
+    "vrr_format_b_unit_fixed": vrr_case_format_b_unit_fixed,
+    "vrr_format_b_mixed_chain": vrr_case_format_b_mixed_chain,
+    "vrr_partial_fix": vrr_case_partial_fix,
+    "vrr_chain_introduced_by": vrr_case_chain_introduced_by,
+    "vrr_deferred_becomes_fixed": vrr_case_deferred_becomes_fixed,
+    "vrr_regressed_finding": vrr_case_regressed_finding,
+    "vrr_replay_unchanged": vrr_case_replay_unchanged,
+    "vrr_resume_leftover_tmp": vrr_case_resume_leftover_tmp,
+    "vrr_none_fixed": vrr_case_none_fixed,
+    "vrr_still_present_deferred_kept": vrr_case_still_present_deferred_kept,
+    "vrr_object_fingerprint_rows_kept": vrr_case_object_fingerprint_rows_kept,
+    "vrr_hand_row_rationale": vrr_case_hand_row_rationale,
+    "vrr_terminal_fixed_other_event": vrr_case_terminal_fixed_other_event,
+    "vrr_progress_changed": vrr_case_progress_changed,
 }
 
 

@@ -11,6 +11,8 @@ import hashlib
 import json
 import os
 import re
+import stat
+from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Dict, Iterator, List, Tuple
 
@@ -961,11 +963,257 @@ def _failure_env() -> None:
         raise ReviewBlocked("progress-invalid", f"unknown {TEST_FAILURE_ENV}={value}")
 
 
-def verify_re_review(repo, progress_relative: str, event_id: str) -> Dict[str, object]:
-    """Run the event, chain, sealed-result, conflict, and count checks.
+TEMPORARY_SUFFIX = ".tmp/verify-re-review.progress.tmp"
+_TIMESTAMP_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 
-    The write path lands in U1b; reaching it is a programming signal in U1a.
-    """
+
+def _timestamp() -> str:
+    return datetime.now(timezone.utc).strftime(_TIMESTAMP_FORMAT)
+
+
+def _cleared_temporary(repo: Path, root: str) -> Path:
+    relative = f"{root}/{TEMPORARY_SUFFIX}"
+    try:
+        temporary = guard(repo, relative, root)
+    except ReviewBlocked:
+        raise
+    except ArtifactBlocked as exc:
+        raise ReviewBlocked("progress-invalid", str(exc)) from exc
+    except (OSError, UnicodeError) as exc:
+        raise ReviewBlocked("progress-invalid", str(exc)) from exc
+    try:
+        if temporary.is_symlink() or (temporary.exists() and not temporary.is_file()):
+            raise ReviewBlocked(
+                "progress-invalid",
+                f"verify-re-review temporary path is occupied: {relative}",
+            )
+        if temporary.is_file():
+            temporary.unlink()
+    except ReviewBlocked:
+        raise
+    except (OSError, UnicodeError) as exc:
+        raise ReviewBlocked("progress-invalid", str(exc)) from exc
+    return temporary
+
+
+def _after_parse_hook(path: Path, raw: bytes) -> None:
+    if os.environ.get(TEST_FAILURE_ENV) != TEST_FAILURE_VALUE:
+        return
+    mutated = bytearray(raw)
+    if mutated:
+        mutated[len(mutated) // 2] ^= 1
+    try:
+        path.write_bytes(bytes(mutated))
+    except (OSError, UnicodeError) as exc:
+        raise ReviewBlocked("progress-invalid", str(exc)) from exc
+
+
+def _render_row(
+    fingerprint: str,
+    severity: str,
+    introduced_by: str,
+    resolved_by: str,
+) -> str:
+    return (
+        f"  - fingerprint: {fingerprint}\n"
+        f"    severity: {severity}\n"
+        "    status: fixed\n"
+        f"    introduced_by: {introduced_by}\n"
+        f"    resolved_by: {resolved_by}\n"
+        "    rationale: null\n"
+    )
+
+
+def _severities(inventory: List[Dict[str, object]]) -> Dict[str, str]:
+    severities: Dict[str, str] = {}
+    for row in inventory:
+        severities[str(row["fingerprint"])] = str(row["severity"])
+    return severities
+
+
+def _plan_fixed_rows(
+    ledger: Ledger,
+    chain: List[Dict[str, object]],
+    sealed: Dict[str, Tuple[str, List[Dict[str, object]]]],
+    event_id: str,
+    source_id: str,
+    source_inventory: List[Dict[str, object]],
+    rereview_inventory: List[Dict[str, object]],
+) -> Dict[str, object]:
+    source_severity = _severities(source_inventory)
+    rereview_keys = set(_severities(rereview_inventory))
+    fixed = sorted(fingerprint for fingerprint in source_severity if fingerprint not in rereview_keys)
+    still_present = sorted(fingerprint for fingerprint in source_severity if fingerprint in rereview_keys)
+
+    ordinal_by_id = {str(participant["id"]): int(participant["ordinal"]) for participant in chain}
+    listings = {
+        str(participant["id"]): set(_severities(sealed[str(participant["id"])][1]))
+        for participant in chain
+    }
+    reported_through: Dict[str, int] = {}
+    for participant in chain:
+        participant_id = str(participant["id"])
+        rank = int(participant["ordinal"])
+        for fingerprint in listings[participant_id]:
+            reported_through[fingerprint] = max(reported_through.get(fingerprint, 0), rank)
+
+    rows: Dict[str, str] = {}
+    replacements: List[Tuple[Row, str]] = []
+    insertions: List[str] = []
+    for fingerprint in fixed:
+        candidates = sorted(
+            (ordinal_by_id[member], member)
+            for member, memberships in listings.items()
+            if fingerprint in memberships
+        )
+        introduced_by = candidates[0][1]
+        rendered = _render_row(fingerprint, source_severity[fingerprint], introduced_by, event_id)
+        rows[fingerprint] = rendered
+        existing = ledger.dispositions.get(fingerprint)
+        if existing is None:
+            insertions.append(rendered)
+            continue
+        status = str(existing.values["status"])
+        if status == "deferred":
+            replacements.append((existing, rendered))
+            continue
+        resolved_by = existing.values["resolved_by"]
+        if resolved_by == event_id:
+            if existing.text == rendered:
+                continue
+            raise ReviewBlocked(
+                "disposition-conflict",
+                f"disposition row for {fingerprint} differs from the verified row",
+            )
+        resolved_rank = ordinal_by_id.get(str(resolved_by))
+        if resolved_rank is None:
+            if resolved_by in (None, "null", "") or not re.fullmatch(
+                r"[^:]+:[^:]+:[0-9]+", str(resolved_by)
+            ):
+                raise ReviewBlocked(
+                    "disposition-conflict",
+                    f"disposition row for {fingerprint} names no resolving event",
+                )
+        elif reported_through.get(fingerprint, 0) > resolved_rank:
+            replacements.append((existing, rendered))
+            continue
+        raise ReviewBlocked(
+            "finding-fixed-terminal",
+            f"disposition row for {fingerprint} is fixed by {resolved_by}",
+        )
+
+    return {
+        "fixed": fixed,
+        "still_present": still_present,
+        "rows": rows,
+        "replacements": replacements,
+        "insertions": insertions,
+    }
+
+
+def _anticipated_totals(ledger: Ledger, plan: Dict[str, object], derived: Dict[str, int]) -> Dict[str, int]:
+    statuses = {key: str(row.values["status"]) for key, row in ledger.dispositions.items()}
+    for fingerprint in plan["fixed"]:
+        statuses[fingerprint] = "fixed"
+    return {
+        "unit_passes": derived["unit_passes"],
+        "fix_rounds": derived["fix_rounds"],
+        "final_passes": derived["final_passes"],
+        "standalone_passes": derived["standalone_passes"],
+        "findings_fixed": sum(1 for status in statuses.values() if status == "fixed"),
+        "findings_deferred": sum(1 for status in statuses.values() if status == "deferred"),
+    }
+
+
+def _log_line(
+    timestamp: str,
+    event_id: str,
+    source_id: str,
+    fixed: List[str],
+    still_present: List[str],
+) -> str:
+    return (
+        f"- {timestamp} review: verify-re-review {event_id} (re_review_of {source_id}) "
+        f"fixed {len(fixed)} [{', '.join(fixed)}] still_present {len(still_present)}"
+    )
+
+
+def _edited_text(
+    ledger: Ledger,
+    text: str,
+    totals: Dict[str, int],
+    timestamp: str,
+    plan: Dict[str, object],
+    log_line: str,
+) -> str:
+    operations: List[Tuple[int, int, str]] = []
+    for key in COUNTS_TOTAL_KEYS:
+        start, end = ledger.count_spans[key]
+        operations.append((start, end, str(totals[key])))
+    if ledger.updated_span is None:
+        raise ReviewBlocked("progress-invalid", "top-level updated span is missing")
+    start, end = ledger.updated_span
+    operations.append((start, end, timestamp))
+    for row, rendered in plan["replacements"]:
+        operations.append((row.start, row.end, rendered))
+    insertions = plan["insertions"]
+    if insertions:
+        appended = "".join(insertions)
+        header = ledger.dispositions_header_span
+        if header is not None and ledger.dispositions_block_end == header[1]:
+            operations.append(
+                (header[0], header[1], "finding_dispositions:\n" + appended[:-1])
+            )
+        else:
+            position = ledger.dispositions_block_end
+            operations.append((position, position, appended))
+    for start, end, piece in sorted(operations, key=lambda operation: operation[0], reverse=True):
+        text = text[:start] + piece + text[end:]
+    if not text.endswith("\n"):
+        text += "\n"
+    return text + log_line + "\n"
+
+
+def _discard(temporary: Path) -> None:
+    try:
+        if temporary.is_file() or temporary.is_symlink():
+            temporary.unlink()
+    except OSError:
+        pass
+
+
+def _atomic_write(
+    path: Path,
+    temporary: Path,
+    raw: bytes,
+    text: str,
+) -> None:
+    try:
+        payload = text.encode("utf-8")
+        mode = stat.S_IMODE(path.stat().st_mode)
+        with open(temporary, "wb") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temporary, mode)
+        if path.read_bytes() != raw:
+            raise ReviewBlocked("progress-changed", "ledger changed after parsing")
+        os.replace(temporary, path)
+        descriptor = os.open(str(path.parent), os.O_RDONLY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+    except ReviewBlocked:
+        _discard(temporary)
+        raise
+    except (OSError, UnicodeError) as exc:
+        _discard(temporary)
+        raise ReviewBlocked("progress-invalid", str(exc)) from exc
+
+
+def verify_re_review(repo, progress_relative: str, event_id: str) -> Dict[str, object]:
+    """Verify one sealed re-review event and write its fixed dispositions."""
     _failure_env()
     try:
         repo = Path(repo).resolve(strict=True)
@@ -980,6 +1228,7 @@ def verify_re_review(repo, progress_relative: str, event_id: str) -> Dict[str, o
     except (OSError, UnicodeError) as exc:
         raise ReviewBlocked("progress-invalid", str(exc)) from exc
     root = values["artifact_root"]
+    temporary = _cleared_temporary(repo, root)
     try:
         raw = path.read_bytes()
         text = raw.decode("utf-8")
@@ -991,6 +1240,7 @@ def verify_re_review(repo, progress_relative: str, event_id: str) -> Dict[str, o
         raise
     except ArtifactBlocked as exc:
         raise ReviewBlocked("progress-invalid", str(exc)) from exc
+    _after_parse_hook(path, raw)
 
     event = ledger.event(event_id)
     if event is None:
@@ -1126,4 +1376,50 @@ def verify_re_review(repo, progress_relative: str, event_id: str) -> Dict[str, o
             + json.dumps(derived, sort_keys=True, separators=(",", ":")),
         )
 
-    raise ReviewBlocked("not-implemented", "write path")
+    source_id = str(event["re_review_of"])
+    source_inventory = sealed[source_id][1]
+    rereview_inventory = sealed[str(event["id"])][1]
+    plan = _plan_fixed_rows(
+        ledger,
+        chain,
+        sealed,
+        event_id,
+        source_id,
+        source_inventory,
+        rereview_inventory,
+    )
+    fixed = plan["fixed"]
+    still_present = plan["still_present"]
+
+    if not fixed:
+        return {
+            "event": event_id,
+            "fixed": fixed,
+            "progress_path": progress_relative,
+            "source_event": source_id,
+            "state": "none-fixed",
+            "still_present": still_present,
+        }
+    if not plan["replacements"] and not plan["insertions"]:
+        return {
+            "event": event_id,
+            "fixed": fixed,
+            "progress_path": progress_relative,
+            "source_event": source_id,
+            "state": "unchanged",
+            "still_present": still_present,
+        }
+
+    timestamp = _timestamp()
+    totals = _anticipated_totals(ledger, plan, derived)
+    log_line = _log_line(timestamp, event_id, source_id, fixed, still_present)
+    updated = _edited_text(ledger, text, totals, timestamp, plan, log_line)
+    _atomic_write(path, temporary, raw, updated)
+    return {
+        "event": event_id,
+        "fixed": fixed,
+        "progress_path": progress_relative,
+        "source_event": source_id,
+        "state": "verified",
+        "still_present": still_present,
+    }
