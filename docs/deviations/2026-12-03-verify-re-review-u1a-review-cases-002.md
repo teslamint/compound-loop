@@ -2,7 +2,7 @@
 schema: deviation/v1
 title: verify-re-review case counts after the U1a review fix round
 date: 2026-12-03
-status: proposed
+status: accepted
 ---
 
 # verify-re-review case counts after the U1a review fix round
