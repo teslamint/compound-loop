@@ -2,7 +2,7 @@
 schema: deviation/v1
 title: Units U5 and U6 implemented without published briefs
 date: 2026-12-01
-status: proposed
+status: accepted
 ---
 
 # Units U5 and U6 implemented without published briefs

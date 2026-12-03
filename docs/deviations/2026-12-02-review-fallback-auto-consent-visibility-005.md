@@ -2,7 +2,7 @@
 schema: deviation/v1
 title: Under --auto the local review adapter runs without consent only for a public repository
 date: 2026-12-02
-status: proposed
+status: accepted
 ---
 
 # Under --auto the local review adapter runs without consent only for a public repository
