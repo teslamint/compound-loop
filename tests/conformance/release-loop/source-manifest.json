@@ -7,7 +7,7 @@
       "path": "skills/release-loop/SKILL.md",
       "heading": "# Release Loop",
       "text": "| 1 | Design | `designing` | **USER** — always human, never auto-skip |",
-      "sha256": "b031b02447913c12291af6e2a26308dcb626d7de0ee3a55d759739dd32bea45e"
+      "sha256": "65cd88434239a2723cdd3d9d568c3f6443822ece75a9df30a13ccc7d6c447201"
     },
     {
       "id": "resume-after-merge",
