@@ -109,8 +109,10 @@ FORMAT_B_MANIFEST_KEYS = frozenset(("schema", "outcome", "findings"))
 TEST_FAILURE_ENV = "REVIEW_EVENT_TEST_FAIL"
 TEST_FAILURE_VALUE = "after-parse"
 TEST_PLANT_SYMLINK_VALUE = "plant-tmp-symlink"
+TEST_DIR_FSYNC_VALUE = "fail-dir-fsync"
 TEST_SYMLINK_ENV = "REVIEW_EVENT_TEST_LINK"
-TEST_FAILURE_VALUES = frozenset((TEST_FAILURE_VALUE, TEST_PLANT_SYMLINK_VALUE))
+TEST_FAILURE_VALUES = frozenset((TEST_FAILURE_VALUE, TEST_PLANT_SYMLINK_VALUE, TEST_DIR_FSYNC_VALUE))
+CHARSET_DETAIL = "sealed fingerprint is outside the ledger charset"
 
 
 class ReviewBlocked(ArtifactBlocked):
@@ -667,7 +669,7 @@ def _normalize_rows(rows: object, *, require_source: bool) -> List[Tuple[object,
             raise ReviewBlocked("review-event-integrity", f"invalid source {source!r}")
         fingerprint = row["fingerprint"]
         if not isinstance(fingerprint, str) or not FINGERPRINT_CHARSET.fullmatch(fingerprint):
-            raise ReviewBlocked("review-event-integrity", "sealed fingerprint is outside the ledger charset")
+            raise ReviewBlocked("review-event-integrity", CHARSET_DETAIL)
         normalized.append((fingerprint, severity, source))
     return normalized
 
@@ -880,7 +882,7 @@ class _Checker:
                 raise ReviewBlocked("review-event-integrity", f"Format B row source is not the event id: {event_id}")
             fingerprint = row["fingerprint"]
             if not isinstance(fingerprint, str) or not FINGERPRINT_CHARSET.fullmatch(fingerprint):
-                raise ReviewBlocked("review-event-integrity", "sealed fingerprint is outside the ledger charset")
+                raise ReviewBlocked("review-event-integrity", CHARSET_DETAIL)
             header_rows.append((fingerprint, severity, row["source"]))
         _dedupe_fingerprints(header_rows)
         findings = manifest.get("findings")
@@ -894,7 +896,7 @@ class _Checker:
                 raise ReviewBlocked("review-event-integrity", f"invalid severity {row['severity']!r}")
             fingerprint = row["fingerprint"]
             if not isinstance(fingerprint, str) or not FINGERPRINT_CHARSET.fullmatch(fingerprint):
-                raise ReviewBlocked("review-event-integrity", "sealed fingerprint is outside the ledger charset")
+                raise ReviewBlocked("review-event-integrity", CHARSET_DETAIL)
             manifest_rows.append((fingerprint, row["severity"]))
         projected = [(fingerprint, severity) for fingerprint, severity, _ in header_rows]
         if not _equivalent(projected, manifest_rows):
@@ -952,6 +954,16 @@ _TIMESTAMP_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 
 def _timestamp() -> str:
     return datetime.now(timezone.utc).strftime(_TIMESTAMP_FORMAT)
+
+
+def _sync_directory(directory: Path) -> None:
+    if os.environ.get(TEST_FAILURE_ENV) == TEST_DIR_FSYNC_VALUE:
+        raise OSError("injected directory sync failure")
+    descriptor = os.open(str(directory), os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
 
 
 def _cleared_temporary(repo: Path, root: str) -> Path:
@@ -1204,11 +1216,13 @@ def _atomic_write(
         if path.read_bytes() != raw:
             raise ReviewBlocked("progress-changed", "ledger changed after parsing")
         os.replace(temporary, path)
-        descriptor = os.open(str(path.parent), os.O_RDONLY)
         try:
-            os.fsync(descriptor)
-        finally:
-            os.close(descriptor)
+            _sync_directory(path.parent)
+        except (OSError, UnicodeError) as exc:
+            raise ReviewBlocked(
+                "progress-invalid",
+                f"ledger replaced; directory sync failed: {exc}",
+            ) from exc
     except ReviewBlocked:
         _discard(temporary)
         raise
@@ -1348,9 +1362,18 @@ def verify_re_review(repo, progress_relative: str, event_id: str) -> Dict[str, o
         if owned_path.is_symlink() or not owned_path.is_file():
             continue
         try:
-            first = owned_path.read_bytes().split(b"\n", 1)[0]
+            with owned_path.open("rb") as handle:
+                first = handle.readline()
+        except OSError as exc:
+            if PurePosixPath(relative).parts[:2] == ("reviews", "events"):
+                raise ReviewBlocked(
+                    "review-event-integrity",
+                    f"owned result is unreadable: {relative}",
+                ) from exc
+            continue
+        try:
             header = json.loads(first)
-        except (OSError, UnicodeError, json.JSONDecodeError):
+        except (UnicodeError, json.JSONDecodeError):
             continue
         if not isinstance(header, dict) or header.get("schema") != "review-result/v1":
             continue
@@ -1404,6 +1427,13 @@ def verify_re_review(repo, progress_relative: str, event_id: str) -> Dict[str, o
             "still_present": still_present,
         }
     if not plan["replacements"] and not plan["insertions"]:
+        try:
+            _sync_directory(path.parent)
+        except (OSError, UnicodeError) as exc:
+            raise ReviewBlocked(
+                "progress-invalid",
+                f"ledger unchanged; directory sync failed: {exc}",
+            ) from exc
         return {
             "event": event_id,
             "fixed": fixed,

@@ -865,6 +865,7 @@ def run_cli(
         "stderr": result.stderr[-1000:],
     })
     if result.returncode != 0:
+        assert result.returncode == 1, f"blocked CLI exited {result.returncode}: {result.stderr!r}"
         assert result.stdout == "", f"blocked CLI wrote stdout: {result.stdout!r}"
         diagnostic = result.stderr.rstrip("\n")
         assert diagnostic and "\n" not in diagnostic, f"diagnostic must be one line: {result.stderr!r}"
@@ -1569,6 +1570,9 @@ VRR_CASES = (
     "vrr_terminal_fixed_other_event",
     "vrr_progress_changed",
     "vrr_tmp_symlink_planted",
+    "vrr_dir_fsync_failure",
+    "vrr_unreadable_owned_result",
+    "vrr_unreadable_owned_result_outside_events",
     "vrr_twin_identical",
 )
 
@@ -1852,7 +1856,8 @@ class VrrContext:
 VRR_RESULT_KEYS = frozenset(
     ("event", "fixed", "progress_path", "source_event", "state", "still_present")
 )
-VRR_TOPPED_UPDATED = re.compile(r"(?m)^updated: (?P<stamp>\S+)$")
+VRR_TIMESTAMP = r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z"
+VRR_TOPPED_UPDATED = re.compile(r"(?m)^updated: (?P<stamp>" + VRR_TIMESTAMP + r")$")
 
 
 def vrr_succeed(context, event_id, environment_overrides=None):
@@ -1879,8 +1884,9 @@ def vrr_answer(payload, event_id, source_id, fixed, still_present, state="verifi
 def vrr_stamp(actual, event_id, source_id, fixed, still_present):
     topped = VRR_TOPPED_UPDATED.search(actual)
     assert topped is not None, "the written ledger has no updated stamp"
+    assert re.fullmatch(VRR_TIMESTAMP, topped.group("stamp")), topped.group("stamp")
     stamped = re.search(
-        r"(?m)^- (?P<stamp>\S+) review: verify-re-review "
+        r"(?m)^- (?P<stamp>" + VRR_TIMESTAMP + r") review: verify-re-review "
         + re.escape(event_id)
         + r" \(re_review_of "
         + re.escape(source_id)
@@ -1894,6 +1900,7 @@ def vrr_stamp(actual, event_id, source_id, fixed, still_present):
         actual,
     )
     assert stamped is not None, "the appended review log line is malformed"
+    assert re.fullmatch(VRR_TIMESTAMP, stamped.group("stamp")), stamped.group("stamp")
     assert stamped.group("joined") == ", ".join(fixed), stamped.group("joined")
     assert stamped.group("stamp") == topped.group("stamp"), "timestamps disagree"
     return topped.group("stamp")
@@ -1947,14 +1954,14 @@ def vrr_expected_ledger(
 
 
 def vrr_verify_written(context, event_id, expected_arguments, **answer):
-    before = context.path.read_text(encoding="utf-8")
+    before = context.path.read_bytes().decode("utf-8")
     payload = vrr_succeed(context, event_id)
     arguments = dict(expected_arguments)
     fixed = arguments.pop("fixed")
     still_present = arguments.pop("still_present")
     totals = arguments.pop("totals")
     vrr_answer(payload, event_id, arguments["source_id"], fixed, still_present, **answer)
-    actual = context.path.read_text(encoding="utf-8")
+    actual = context.path.read_bytes().decode("utf-8")
     stamp = vrr_stamp(actual, event_id, arguments["source_id"], fixed, still_present)
     expected = vrr_expected_ledger(
         before, totals, timestamp=stamp,
@@ -2254,9 +2261,104 @@ def vrr_case_tmp_symlink_planted(context):
         },
     )
     assert "\n" not in message.strip(), repr(message)
+    assert "Errno 17" in message and "File exists" in message, message
     assert victim.read_bytes() == original, "the planted symlink redirected the write"
     assert context.path.read_bytes() == before, "the planted symlink replaced the ledger"
     assert not context.path.is_symlink(), "the ledger path became a symlink"
+
+
+def vrr_case_dir_fsync_failure(context):
+    events = vrr_series(context, [("actionable", VRR_STANDARD_ROWS), ("clean", ())])
+    vrr_ledger(context.path, events, [], vr_derived(events, VRR_ZERO))
+    try:
+        vrr_succeed(
+            context, "unit:U1:2",
+            environment_overrides={"REVIEW_EVENT_TEST_FAIL": "fail-dir-fsync"},
+        )
+    except Blocked as exc:
+        message = str(exc)
+    else:
+        raise AssertionError("an injected directory sync failure was accepted")
+    assert message.startswith("progress-invalid: "), message
+    assert "ledger replaced; directory sync failed" in message, message
+    written = context.path.read_bytes().decode("utf-8")
+    assert "status: fixed" in written, "the replaced ledger does not hold the new rows"
+    payload = vrr_succeed(context, "unit:U1:2")
+    vrr_answer(payload, "unit:U1:2", "unit:U1:1", ["fp-a"], [], state="unchanged")
+
+
+def vrr_owned_unreadable(context, relative):
+    journal_path = context.path.parent / ".phase-artifact-ownership.json"
+    journal = json.loads(journal_path.read_text(encoding="utf-8"))
+    target = context.path.parent / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b'{"schema":"review-result/v1","event_id":"unit:U1:1"}\n')
+    journal["owned"][relative] = hashlib.sha256(target.read_bytes()).hexdigest()
+    journal_path.write_text(json.dumps(journal, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8")
+    target.chmod(0)
+    return target
+
+
+def vrr_case_unreadable_owned_result(context):
+    if os.geteuid() == 0:
+        return
+    first, second = vr_pair(context)
+    vrr_ledger(context.path, [first, second], [], vr_derived([first, second], VRR_ZERO))
+    relative = "reviews/events/unit-U1-extra.md"
+    target = vrr_owned_unreadable(context, relative)
+    before = context.path.read_bytes()
+    try:
+        result = vrr_run_direct(context, "unit:U1:2")
+    finally:
+        target.chmod(0o600)
+    assert result.returncode == 1, result.returncode
+    assert result.stdout == "", result.stdout
+    line = result.stderr.rstrip("\n")
+    assert line.startswith("review-event-integrity: "), line
+    assert "\n" not in line, line
+    assert relative in line, line
+    assert context.path.read_bytes() == before, "a blocked verification changed the ledger"
+
+
+def vrr_case_unreadable_owned_result_outside_events(context):
+    if os.geteuid() == 0:
+        return
+    events = vrr_series(context, [("actionable", VRR_STANDARD_ROWS), ("clean", ())])
+    vrr_ledger(context.path, events, [], vr_derived(events, VRR_ZERO))
+    before = context.path.read_bytes().decode("utf-8")
+    target = vrr_owned_unreadable(context, "reviews/facilitator/round-1.md")
+    try:
+        result = vrr_run_direct(context, "unit:U1:2")
+    finally:
+        target.chmod(0o600)
+    assert result.returncode == 0, (result.returncode, result.stderr)
+    payload = json.loads(result.stdout)
+    fixed, still_present = ["fp-a"], []
+    vrr_answer(payload, "unit:U1:2", "unit:U1:1", fixed, still_present, state="verified")
+    actual = context.path.read_bytes().decode("utf-8")
+    stamp = vrr_stamp(actual, "unit:U1:2", "unit:U1:1", fixed, still_present)
+    expected = vrr_expected_ledger(
+        before, vr_counts(unit_passes=2, findings_fixed=1), timestamp=stamp,
+        event_id="unit:U1:2", source_id="unit:U1:1",
+        fixed=fixed, still_present=still_present,
+        appended=[vrr_fixed_row("fp-a")], empty_block=True,
+    )
+    assert actual == expected, "written ledger differs from the contract"
+
+
+def vrr_run_direct(context, event_id):
+    return subprocess.run(
+        (
+            sys.executable, str(context.cli), "verify-re-review",
+            "--repo", str(context.repo),
+            "--progress-path", context.path.relative_to(context.repo).as_posix(),
+            "--event", event_id,
+        ),
+        cwd=ROOT,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
 
 
 def vrr_case_real_ledger_shapes(context):
@@ -2483,15 +2585,18 @@ def vrr_case_ledger_inventory_forged(context):
 
 
 def vrr_case_fingerprint_charset(context):
-    hostile_object = {"path": "calc.py", "line": None, "rule_id": "adoption-hostile"}
-    hostile = ({"fingerprint": hostile_object, "severity": "P2", "source": "structured"},)
+    hostile = ({"fingerprint": "fp: a", "severity": "P2", "source": "structured"},)
     first = vr_event(context.head, "unit:U1:1", outcome="actionable")
     second = vr_event(context.head, "unit:U1:2", outcome="clean", re_review_of="unit:U1:1")
     vr_publish(context.repo, context.path, context.cli, first, outcome="actionable", inventory=VRR_STANDARD_ROWS)
     vr_publish(context.repo, context.path, context.cli, second, outcome="clean", inventory=hostile)
-    second["finding_inventory"] = [dict(hostile[VRR_ZERO])]
+    second["finding_inventory"] = [{"fingerprint": "fp-a", "severity": "P2", "source": "structured"}]
     vrr_ledger(context.path, [first, second], [], vr_derived([first, second], VRR_ZERO))
-    vr_expect(context.repo, context.path, context.cli, "unit:U1:2", "review-event-integrity")
+    vr_expect(
+        context.repo, context.path, context.cli, "unit:U1:2",
+        "review-event-integrity",
+        "review-event-integrity: sealed fingerprint is outside the ledger charset",
+    )
 
 
 def vrr_case_wrapper_link_mismatch(context):
@@ -2773,6 +2878,9 @@ VRR_HANDLERS = {
     "vrr_terminal_fixed_other_event": vrr_case_terminal_fixed_other_event,
     "vrr_progress_changed": vrr_case_progress_changed,
     "vrr_tmp_symlink_planted": vrr_case_tmp_symlink_planted,
+    "vrr_dir_fsync_failure": vrr_case_dir_fsync_failure,
+    "vrr_unreadable_owned_result": vrr_case_unreadable_owned_result,
+    "vrr_unreadable_owned_result_outside_events": vrr_case_unreadable_owned_result_outside_events,
 }
 
 

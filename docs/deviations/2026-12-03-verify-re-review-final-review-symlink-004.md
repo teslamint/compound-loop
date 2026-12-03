@@ -35,9 +35,12 @@ Commit `c0f1fff`:
   `O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW`, mode `0o600`, sets the final mode
   with `fchmod`, and checks that the temporary is a regular file before
   `os.replace`.
-- If anything already exists at the temporary path, or the path is a link, the
-  command exits 1 with one `progress-invalid` line. The ledger and any link
-  target stay byte-identical.
+- At startup, `_cleared_temporary` removes a leftover regular file at the
+  temporary path and refuses a link or any other type.
+- After that cleanup, `O_EXCL` refuses any path that becomes occupied again
+  (for example a planted link). The command then exits 1 with one
+  `progress-invalid` line, and the ledger and any link target stay
+  byte-identical.
 - New test-only value `plant-tmp-symlink` for `REVIEW_EVENT_TEST_FAIL`, gated
   the same way as `after-parse`.
 - New case `vrr_tmp_symlink_planted` (both CLIs).
