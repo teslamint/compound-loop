@@ -346,6 +346,10 @@ def parse_plan(path):
         for field in REQUIRED_FIELDS:
             if field not in probe.fields:
                 errors.append("%s: missing %s" % (ident, field))
+            elif not probe.fields[field].strip():
+                # An empty value is not a declaration: an empty fallback
+                # would otherwise count as an allowed fallback in record.
+                errors.append("%s: empty %s" % (ident, field))
         expected = probe.fields.get("expected", "")
         clauses, problem = parse_expected(expected)
         if problem:

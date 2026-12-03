@@ -986,6 +986,24 @@ case_expected_unparseable() {
   end
 }
 
+case_empty_fallback_rejected() {
+  # An empty fallback is no declaration: without this, record treats "" as an
+  # allowed fallback and an unavailable probe passes on fallback_used: true.
+  begin empty-fallback-rejected
+  local repo out rc
+  repo="$(fixture_probe empty-fallback-rejected "sh -c 'exit 127'" "stdout contains marker-ok" "")"
+  out="$(python3 "$GATE" validate --plan "$repo/$PLAN_REL" 2>&1)"
+  rc=$?
+  check_eq "2" "$rc" "validate exit status"
+  check_contains "$out" "P1: empty fallback" "validate reason"
+  record_p1 "$repo"
+  if [ -e "$repo/$ARTIFACT_ROOT/evidence/U1/probe-P1-1.md" ]; then
+    fail "record published a record under an empty fallback"
+  fi
+  check_eq "invalid" "$(check_status "$repo" U3)" "check U3"
+  end
+}
+
 case_outcome_derivation() {
   begin outcome-derivation
   local repo
@@ -1574,6 +1592,7 @@ case_contradiction
 case_record_without_output
 case_procedure_without_observed_file
 case_expected_unparseable
+case_empty_fallback_rejected
 case_outcome_derivation
 case_invalid
 case_check_late_forbids_dispatch
