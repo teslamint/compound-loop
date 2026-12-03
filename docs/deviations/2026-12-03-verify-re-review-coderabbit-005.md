@@ -1,0 +1,84 @@
+---
+schema: deviation/v1
+title: verify-re-review changes after the CodeRabbit review of PR 53
+date: 2026-12-03
+status: proposed
+---
+
+# verify-re-review changes after the CodeRabbit review of PR 53
+
+## Original contract
+
+- Spec Ledger Grammar: "The command reads only the YAML frontmatter, delimited
+  by the first `---` line and the next line that is exactly `---`." The spec
+  sets no line-ending rule for the body.
+- Spec Check 6: a second owned wrapper for the same event blocks with
+  `review-event-conflict`. The spec does not say what happens when an owned
+  file cannot be read.
+- Spec data-flow step 7: replace, then sync the directory. The spec gives one
+  failure diagnostic for the whole step.
+- Addendum 004: success criterion 2 is 82 cases (53 new); 31 negative controls.
+
+## Discovered contradiction
+
+CodeRabbit (PR 53, review at 2026-12-03T16:01Z) raised 12 Minor findings.
+Triage: `reviews/coderabbit-pr53-triage.md` in the run folder. Three of them
+change observable behavior or depart from the spec text.
+
+## Necessity and observable behavior
+
+1. **Carriage returns (finding 5, kept as built).** The command rejects a
+   carriage return anywhere in the ledger with `progress-invalid`, not only in
+   the frontmatter. The command appends a Log line to the body, so a CRLF body
+   would end up with mixed line endings. The U1a review required whole-file
+   rejection, and `vrr_crlf_ledger_rejected` pins it. This is a deliberate
+   departure from the spec's frontmatter-only wording.
+2. **Directory sync after replace (finding 3).** If the directory `fsync`
+   fails after `os.replace` succeeded, the command exits 1 with
+   `progress-invalid: ledger replaced; directory sync failed: <reason>`. The
+   ledger already holds the new rows. A later run of the same event returns
+   `state: unchanged` and syncs the directory before it returns. New case
+   `vrr_dir_fsync_failure`, through the test-only hook value `fail-dir-fsync`,
+   gated like `after-parse`.
+3. **Unreadable owned file (finding 12).** An owned file under
+   `reviews/events/` that cannot be read blocks with
+   `review-event-integrity: owned result is unreadable: <relative path>`,
+   because it could be a second wrapper for a checked event. An unreadable
+   owned file anywhere else is still skipped, so one unrelated bad file cannot
+   block every run. New cases `vrr_unreadable_owned_result` and
+   `vrr_unreadable_owned_result_outside_events` (both skipped when run as
+   root).
+
+Test-only tightening with no behavior change: blocked runs assert exit code 1;
+ledger comparisons read bytes; the symlink case asserts the write-stage detail;
+the charset case seals a string with a forbidden character; `updated` and the
+Log timestamp are checked against `YYYY-MM-DDTHH:MM:SSZ`; the uniqueness scan
+reads only the first line of each owned file.
+
+## Safety and consent boundaries
+
+Finding 12 narrows what passes. Finding 3 only changes the diagnostic and adds a
+sync. No new write path or outward action.
+
+## Verification changes
+
+Counts replace addendum 004:
+
+- Success criterion 2: 85 cases, 29 existing plus 56 new.
+  `bash scripts/test-run-artifact-integrity.sh reviews` prints 85 `ok:`.
+- Negative controls: 33 (the 31 above, plus removing the post-replace sync
+  handling and removing the unreadable-file block, each making its case fail).
+
+Evidence at `5d1d3ce`: `cmp` of the twin modules 0; `reviews` 85 `ok:` 0
+`FAIL`; portability 331 passed 0 failed (orchestrator rerun).
+
+Not changed: CodeRabbit findings 1 (the approved plan's U0 rerun command; the
+baseline of record was produced in the detached worktree) and 6 (spec S5 names
+one diagnostic for two cases; Check 9 and the test table already separate
+them). Approved documents are not edited.
+
+## Traceability
+
+- CodeRabbit review of PR 53; raw text `reviews/coderabbit-pr53-review-1.md`.
+- Fix commit `5d1d3ce`.
+- Decision authority: user, at the PR.
