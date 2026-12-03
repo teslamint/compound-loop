@@ -14,7 +14,7 @@ import re
 import stat
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import Dict, Iterator, List, Tuple
+from typing import Dict, List, Tuple
 
 from phase_artifact_core import (
     ArtifactBlocked,
@@ -108,6 +108,9 @@ FORMAT_B_MANIFEST_KEYS = frozenset(("schema", "outcome", "findings"))
 
 TEST_FAILURE_ENV = "REVIEW_EVENT_TEST_FAIL"
 TEST_FAILURE_VALUE = "after-parse"
+TEST_PLANT_SYMLINK_VALUE = "plant-tmp-symlink"
+TEST_SYMLINK_ENV = "REVIEW_EVENT_TEST_LINK"
+TEST_FAILURE_VALUES = frozenset((TEST_FAILURE_VALUE, TEST_PLANT_SYMLINK_VALUE))
 
 
 class ReviewBlocked(ArtifactBlocked):
@@ -210,14 +213,6 @@ def _item_key(value: object) -> str:
     return fingerprint_key(value)
 
 
-def _sorted_multiset(values: Iterator[Tuple[object, ...]]) -> List[Tuple[object, ...]]:
-    return sorted(values, key=repr)
-
-
-def _multiset(rows: List[Tuple[object, ...]]) -> List[Tuple[object, ...]]:
-    return _sorted_multiset(iter(rows))
-
-
 def _counter(rows: List[Tuple[object, ...]]) -> Dict[object, int]:
     tally: Dict[object, int] = {}
     for row in rows:
@@ -292,9 +287,6 @@ class _Reader:
             raise ReviewBlocked("progress-invalid", "missing " + ", ".join(missing))
         if self.ledger.updated_span is None:
             raise ReviewBlocked("progress-invalid", "updated line is missing or duplicated")
-        if len(self.seen) != len(REGION_HEADERS) + (1 if self.seen.get("updated") else 0):
-            # Defensive: updated is tracked outside `seen`.
-            pass
         self.ledger.frontmatter_end = self.offset(self.end)
         self.ledger.log_offset = self.offset(self.end)
         self._attach_block_end()
@@ -701,19 +693,12 @@ def _result_relative(root: str, value: str) -> str:
 
 
 class _Checker:
-    def __init__(self, repo, root: str, ledger: Ledger) -> None:
+    def __init__(self, repo, root: str, ledger: Ledger, journal: Dict[str, object]) -> None:
         self.repo = repo
         self.root = root
         self.ledger = ledger
+        self.journal = journal
         self._sealed_cache: Dict[str, Tuple[str, List[Dict[str, object]]]] = {}
-        try:
-            self.journal_path, self.journal_temporary, self.journal = read_journal(repo, root)
-        except ReviewBlocked:
-            raise
-        except ArtifactBlocked as exc:
-            raise ReviewBlocked("review-event-integrity", str(exc)) from exc
-        except (OSError, UnicodeError) as exc:
-            raise ReviewBlocked("review-event-integrity", str(exc)) from exc
 
     def sealed(self, event: Dict[str, object]) -> Tuple[str, List[Dict[str, object]]]:
         event_id = str(event["id"])
@@ -948,8 +933,6 @@ def sealed_result(
     checker.repo = repo
     checker.root = root
     checker.ledger = Ledger("")
-    checker.journal_path = None
-    checker.journal_temporary = None
     checker.journal = journal
     checker._sealed_cache = {}
     return checker.sealed(event)
@@ -959,7 +942,7 @@ def _failure_env() -> None:
     value = os.environ.get(TEST_FAILURE_ENV)
     if value is None:
         return
-    if value != TEST_FAILURE_VALUE:
+    if value not in TEST_FAILURE_VALUES:
         raise ReviewBlocked("progress-invalid", f"unknown {TEST_FAILURE_ENV}={value}")
 
 
@@ -994,6 +977,18 @@ def _cleared_temporary(repo: Path, root: str) -> Path:
     except (OSError, UnicodeError) as exc:
         raise ReviewBlocked("progress-invalid", str(exc)) from exc
     return temporary
+
+
+def _planted_temporary(temporary: Path) -> None:
+    if os.environ.get(TEST_FAILURE_ENV) != TEST_PLANT_SYMLINK_VALUE:
+        return
+    victim = os.environ.get(TEST_SYMLINK_ENV)
+    if not victim:
+        raise ReviewBlocked("progress-invalid", f"{TEST_SYMLINK_ENV} is missing")
+    try:
+        os.symlink(victim, temporary)
+    except (OSError, UnicodeError) as exc:
+        raise ReviewBlocked("progress-invalid", str(exc)) from exc
 
 
 def _after_parse_hook(path: Path, raw: bytes) -> None:
@@ -1191,11 +1186,21 @@ def _atomic_write(
     try:
         payload = text.encode("utf-8")
         mode = stat.S_IMODE(path.stat().st_mode)
-        with open(temporary, "wb") as handle:
+        descriptor = os.open(
+            temporary,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+            0o600,
+        )
+        with os.fdopen(descriptor, "wb") as handle:
             handle.write(payload)
             handle.flush()
+            os.fchmod(handle.fileno(), mode)
             os.fsync(handle.fileno())
-        os.chmod(temporary, mode)
+        if not stat.S_ISREG(os.lstat(temporary).st_mode):
+            raise ReviewBlocked(
+                "progress-invalid",
+                f"verify-re-review temporary is not a regular file: {temporary.name}",
+            )
         if path.read_bytes() != raw:
             raise ReviewBlocked("progress-changed", "ledger changed after parsing")
         os.replace(temporary, path)
@@ -1229,6 +1234,7 @@ def verify_re_review(repo, progress_relative: str, event_id: str) -> Dict[str, o
         raise ReviewBlocked("progress-invalid", str(exc)) from exc
     root = values["artifact_root"]
     temporary = _cleared_temporary(repo, root)
+    _planted_temporary(temporary)
     try:
         raw = path.read_bytes()
         text = raw.decode("utf-8")
@@ -1312,17 +1318,14 @@ def verify_re_review(repo, progress_relative: str, event_id: str) -> Dict[str, o
             )
 
     try:
-        journal_path, journal_temporary, journal = read_journal(repo, root)
+        journal = read_journal(repo, root)[2]
     except ReviewBlocked:
         raise
     except ArtifactBlocked as exc:
         raise ReviewBlocked("review-event-integrity", str(exc)) from exc
     except (OSError, UnicodeError) as exc:
         raise ReviewBlocked("review-event-integrity", str(exc)) from exc
-    checker = _Checker(repo, root, ledger)
-    checker.journal_path = journal_path
-    checker.journal_temporary = journal_temporary
-    checker.journal = journal
+    checker = _Checker(repo, root, ledger, journal)
     sealed: Dict[str, Tuple[str, List[Dict[str, object]]]] = {}
     for participant in reversed(chain):
         sealed[str(participant["id"])] = checker.sealed(participant)

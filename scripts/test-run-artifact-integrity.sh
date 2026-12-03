@@ -1568,6 +1568,7 @@ VRR_CASES = (
     "vrr_hand_row_rationale",
     "vrr_terminal_fixed_other_event",
     "vrr_progress_changed",
+    "vrr_tmp_symlink_planted",
     "vrr_twin_identical",
 )
 
@@ -1804,7 +1805,7 @@ def vr_publish(
     return digest
 
 
-def vr_expect(repo, path, cli, event_id, diagnostic, exact_message=None):
+def vr_expect(repo, path, cli, event_id, diagnostic, exact_message=None, environment_overrides=None):
     before = path.read_bytes()
     try:
         run_cli(
@@ -1813,6 +1814,7 @@ def vr_expect(repo, path, cli, event_id, diagnostic, exact_message=None):
             "--progress-path", path.relative_to(repo).as_posix(),
             "--event", event_id,
             cli=cli,
+            environment_overrides=environment_overrides,
         )
     except Blocked as exc:
         message = str(exc)
@@ -2235,6 +2237,26 @@ def vrr_case_progress_changed(context):
     differences = sum(1 for old, new in zip(before, after) if old != new)
     assert differences == 1, differences
     assert b"status: fixed" not in after, "a blocked verification wrote fixed rows"
+
+
+def vrr_case_tmp_symlink_planted(context):
+    events = vrr_series(context, [("actionable", VRR_STANDARD_ROWS), ("clean", ())])
+    vrr_ledger(context.path, events, [], vr_derived(events, VRR_ZERO))
+    victim = context.repo.parent / (context.repo.name + "-victim.txt")
+    original = b"untouched victim bytes\n"
+    victim.write_bytes(original)
+    before = context.path.read_bytes()
+    message = vr_expect(
+        context.repo, context.path, context.cli, "unit:U1:2", "progress-invalid",
+        environment_overrides={
+            "REVIEW_EVENT_TEST_FAIL": "plant-tmp-symlink",
+            "REVIEW_EVENT_TEST_LINK": str(victim),
+        },
+    )
+    assert "\n" not in message.strip(), repr(message)
+    assert victim.read_bytes() == original, "the planted symlink redirected the write"
+    assert context.path.read_bytes() == before, "the planted symlink replaced the ledger"
+    assert not context.path.is_symlink(), "the ledger path became a symlink"
 
 
 def vrr_case_real_ledger_shapes(context):
@@ -2750,6 +2772,7 @@ VRR_HANDLERS = {
     "vrr_hand_row_rationale": vrr_case_hand_row_rationale,
     "vrr_terminal_fixed_other_event": vrr_case_terminal_fixed_other_event,
     "vrr_progress_changed": vrr_case_progress_changed,
+    "vrr_tmp_symlink_planted": vrr_case_tmp_symlink_planted,
 }
 
 
