@@ -472,6 +472,7 @@ for f in "$ROOT"/docs/plans/*.md; do
   else
     fail "[plan-frontmatter] $err"
   fi
+  if grep -q 'Probes:\|Prerequisites:' "$f"; then if ! python3 "$ROOT/skills/implementing/scripts/probe-gate.py" validate --plan "$f"; then fail "[probe-gate] $f"; fi; fi
 done
 if [ "$PLAN_TOTAL" -eq 0 ]; then
   fail "[plan-frontmatter] no plan files found"
@@ -1293,6 +1294,16 @@ if ! bash "$ROOT/scripts/test-run-artifact-integrity.sh" scope; then
   FAIL=1
 fi
 if ! bash "$ROOT/scripts/test-run-artifact-integrity.sh" retro; then
+  FAIL=1
+fi
+
+# 17. Probe gate fixtures
+if ! bash "$ROOT/scripts/test-probe-gate.sh"; then
+  FAIL=1
+fi
+
+# 18. External review fallback fixtures
+if ! bash "$ROOT/scripts/test-external-review-fallback.sh"; then
   FAIL=1
 fi
 
