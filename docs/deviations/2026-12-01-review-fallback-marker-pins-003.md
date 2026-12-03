@@ -2,7 +2,7 @@
 schema: deviation/v1
 title: Adapter completion and zero-findings markers pin substrings on the completion line
 date: 2026-12-01
-status: proposed
+status: accepted
 ---
 
 # Adapter completion and zero-findings markers pin substrings on the completion line

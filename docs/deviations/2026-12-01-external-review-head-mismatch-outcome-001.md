@@ -2,7 +2,7 @@
 schema: deviation/v1
 title: External review adopt head-mismatch outcome and T3 recovery path
 date: 2026-12-01
-status: proposed
+status: accepted
 ---
 
 # External review adopt head-mismatch outcome and T3 recovery path
