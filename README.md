@@ -51,7 +51,7 @@ Skills are invoked as `/name` in Claude Code and `$name` in Codex.
 
 - Skills communicate through files, never through harness-specific channels: review findings as JSON artifacts (`mode:agent`), knowledge capture with terminal signal strings (`mode:headless`), loop state in `.release-loop/progress.md`.
 - Every parallel dispatch degrades: native parallel subagents → sequential passes → single-call fallback.
-- When installed, `ai-orchestration-phase` is an optional fresh-context dispatch tier. It exchanges path-and-digest request/result envelopes; `.release-loop/progress.md` remains lifecycle authority and ordinary dispatch remains the correctness fallback.
+- When installed, `ai-orchestration-phase` is an optional fresh-context dispatch tier. It exchanges path-and-digest request/result envelopes; the run's selected `progress_path` remains lifecycle authority and ordinary dispatch remains the correctness fallback.
 - Plan documents follow a single schema (frontmatter + stable U-IDs + categorized test scenarios) shared by `planning`, `implementing`, and `reviewing`. See `schemas/`.
 
 ## Python compatibility gate
