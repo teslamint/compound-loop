@@ -292,19 +292,20 @@ def parser():
 def main():
     try:
         args = parser().parse_args()
-        repo = Path(args.repo).absolute()
-        physical_repo = repo.resolve(strict=True)
-        if args.command == "initialize":
-            progress, state = initialize(repo, args.plan)
-            payload = {"artifact_root": progress.parent.relative_to(physical_repo).as_posix(), "progress_path": progress.relative_to(physical_repo).as_posix(), "state": state}
-        elif args.command == "verify-re-review":
-            payload = verify_re_review_operation(physical_repo, args.progress_path, args.event)
-        elif args.command == "publish":
-            target, sha, state = publish_phase_artifact(repo, args.progress_path, args.source, args.target)
-            payload = {"progress_path": args.progress_path, "sha256": sha, "state": state, "target": target.relative_to(physical_repo).as_posix()}
+        if args.command == "verify-re-review":
+            payload = verify_re_review_operation(args.repo, args.progress_path, args.event)
         else:
-            state = compensate_phase_artifact(repo, args.progress_path)
-            payload = {"progress_path": args.progress_path, "state": state}
+            repo = Path(args.repo).absolute()
+            physical_repo = repo.resolve(strict=True)
+            if args.command == "initialize":
+                progress, state = initialize(repo, args.plan)
+                payload = {"artifact_root": progress.parent.relative_to(physical_repo).as_posix(), "progress_path": progress.relative_to(physical_repo).as_posix(), "state": state}
+            elif args.command == "publish":
+                target, sha, state = publish_phase_artifact(repo, args.progress_path, args.source, args.target)
+                payload = {"progress_path": args.progress_path, "sha256": sha, "state": state, "target": target.relative_to(physical_repo).as_posix()}
+            else:
+                state = compensate_phase_artifact(repo, args.progress_path)
+                payload = {"progress_path": args.progress_path, "state": state}
     except (Blocked, ArtifactBlocked, OSError, UnicodeError) as exc:
         print(str(exc), file=sys.stderr)
         return 1

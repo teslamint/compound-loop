@@ -1529,6 +1529,7 @@ VRR_CASES = (
     "vrr_blocked_rereview",
     "vrr_kind_subject_mismatch",
     "vrr_ordinal_gap",
+    "vrr_ordinal_skip",
     "vrr_legacy_source",
     "vrr_result_digest_changed",
     "vrr_result_not_owned",
@@ -1537,6 +1538,14 @@ VRR_CASES = (
     "vrr_duplicate_fingerprint",
     "vrr_fingerprint_charset",
     "vrr_wrapper_link_mismatch",
+    "vrr_wrapper_head_mismatch",
+    "vrr_wrapper_event_id_mismatch",
+    "vrr_ledger_outcome_mismatch",
+    "vrr_adoption_field_set",
+    "vrr_sealed_severity_not_string",
+    "vrr_crlf_ledger_rejected",
+    "vrr_complete_null_outcome",
+    "vrr_bad_repo",
     "vrr_format_b_source_mismatch",
     "vrr_format_b_identity_mismatch",
     "vrr_format_b_manifest_mismatch",
@@ -1853,7 +1862,20 @@ def vrr_case_real_ledger_shapes(context):
     text = context.path.read_text(encoding="utf-8")
     module = vr_module()
     ledger = module.parse_ledger(text)
-    assert ledger.text == text, "parse_ledger did not reproduce the input bytes"
+    assert ledger.updated_span is not None, "updated span is missing"
+    updated_start, updated_end = ledger.updated_span
+    assert text[updated_start:updated_end] == VRR_DATE
+    assert set(ledger.count_spans) == set(VRR_TOTAL_KEYS), "count spans are incomplete"
+    for key in VRR_TOTAL_KEYS:
+        span_start, span_end = ledger.count_spans[key]
+        assert text[span_start:span_end] == str(ledger.counts[key]), key
+        line_start = text.rfind("\n", VRR_ZERO, span_start) + VRR_ONE
+        assert text[line_start:span_start] == "  " + key + ": ", key
+    header_start, header_end = ledger.dispositions_header_span
+    assert text[header_start:header_end] == "finding_dispositions:"
+    block = text[header_end + VRR_ONE:ledger.dispositions_block_end]
+    assert block == "\n".join(dispositions) + "\n", block
+    assert "".join(row.text for row in ledger.row_order) == block, "row spans do not cover the block"
     assert ledger.events[VRR_ZERO]["finding_inventory"][VRR_ZERO]["source"] == "structured"
     assert ledger.events[VRR_ONE]["finding_inventory"][VRR_ZERO]["fingerprint"] == "fp-block-a"
     rationale = ledger.dispositions["fp-flow-a"].values["rationale"]
@@ -1928,7 +1950,8 @@ def vrr_case_fix_event_rejected(context):
 def vrr_case_null_source_rejected(context):
     verifier = vr_event(context.head, "unit:U1:1", outcome="clean")
     vrr_ledger(context.path, [verifier], [], vr_counts(unit_passes=VRR_ONE))
-    vr_expect(context.repo, context.path, context.cli, "unit:U1:1", "re-review-source-mismatch")
+    message = vr_expect(context.repo, context.path, context.cli, "unit:U1:1", "re-review-source-mismatch")
+    assert message == "re-review-source-mismatch: event unit:U1:1 does not name a re-review source", message
 
 
 def vrr_case_external_cli_rejected(context):
@@ -1944,10 +1967,30 @@ def vrr_case_blocked_rereview(context):
 
 
 def vrr_case_kind_subject_mismatch(context):
-    source = vr_event(context.head, "unit:U2:1", outcome="actionable")
+    first = vr_event(context.head, "unit:U1:1", outcome="actionable")
     verifier = vr_event(context.head, "unit:U1:2", re_review_of="unit:U2:1", outcome="clean")
-    vrr_ledger(context.path, [source, verifier], [], vr_counts(unit_passes=VRR_TWO))
-    vr_expect(context.repo, context.path, context.cli, "unit:U1:2", "re-review-source-mismatch")
+    source = vr_event(context.head, "unit:U2:1", outcome="actionable")
+    vr_publish(context.repo, context.path, context.cli, first, outcome="actionable", inventory=VRR_STANDARD_ROWS)
+    vr_publish(context.repo, context.path, context.cli, source, outcome="actionable", inventory=VRR_STANDARD_ROWS)
+    vr_publish(context.repo, context.path, context.cli, verifier, outcome="clean", inventory=())
+    vrr_ledger(context.path, [first, verifier, source], [], vr_derived([first, verifier, source], VRR_ZERO))
+    message = vr_expect(context.repo, context.path, context.cli, "unit:U1:2", "re-review-source-mismatch")
+    assert "differs in kind or subject" in message, message
+
+
+def vrr_case_ordinal_skip(context):
+    first = vr_event(context.head, "unit:U1:1", outcome="actionable")
+    second = vr_event(context.head, "unit:U1:2", outcome="actionable")
+    verifier = vr_event(context.head, "unit:U1:3", re_review_of="unit:U1:1", outcome="clean")
+    for event, outcome, inventory in (
+        (first, "actionable", VRR_STANDARD_ROWS),
+        (second, "actionable", VRR_STANDARD_ROWS),
+        (verifier, "clean", ()),
+    ):
+        vr_publish(context.repo, context.path, context.cli, event, outcome=outcome, inventory=inventory)
+    vrr_ledger(context.path, [first, second, verifier], [], vr_derived([first, second, verifier], VRR_ZERO))
+    message = vr_expect(context.repo, context.path, context.cli, "unit:U1:3", "re-review-source-mismatch")
+    assert "ordinal does not precede" in message, message
 
 
 def vrr_case_ordinal_gap(context):
@@ -2037,6 +2080,100 @@ def vrr_case_wrapper_link_mismatch(context):
     second["re_review_of"] = "unit:U1:1"
     vrr_ledger(context.path, [first, second], [], vr_derived([first, second], VRR_ZERO))
     vr_expect(context.repo, context.path, context.cli, "unit:U1:2", "review-event-integrity")
+
+
+def vrr_case_wrapper_head_mismatch(context):
+    first = vr_event(context.head, "unit:U1:1", outcome="actionable")
+    second = vr_event(context.head, "unit:U1:2", outcome="clean", re_review_of="unit:U1:1")
+    vr_publish(context.repo, context.path, context.cli, first, outcome="actionable", inventory=VRR_STANDARD_ROWS)
+    vr_publish(
+        context.repo, context.path, context.cli, second, outcome="clean", inventory=(),
+        header_mod=lambda header: header.__setitem__("reviewed_head", "0" * len(str(context.head))),
+    )
+    vrr_ledger(context.path, [first, second], [], vr_derived([first, second], VRR_ZERO))
+    vr_expect(context.repo, context.path, context.cli, "unit:U1:2", "review-event-integrity")
+
+
+def vrr_case_wrapper_event_id_mismatch(context):
+    first = vr_event(context.head, "unit:U1:1", outcome="actionable")
+    second = vr_event(context.head, "unit:U1:2", outcome="clean", re_review_of="unit:U1:1")
+    vr_publish(context.repo, context.path, context.cli, first, outcome="actionable", inventory=VRR_STANDARD_ROWS)
+    vr_publish(
+        context.repo, context.path, context.cli, second, outcome="clean", inventory=(),
+        header_mod=lambda header: header.__setitem__("event_id", "unit:U1:3"),
+    )
+    vrr_ledger(context.path, [first, second], [], vr_derived([first, second], VRR_ZERO))
+    vr_expect(context.repo, context.path, context.cli, "unit:U1:2", "review-event-integrity")
+
+
+def vrr_case_ledger_outcome_mismatch(context):
+    first, second = vr_pair(context)
+    second["outcome"] = "actionable"
+    vrr_ledger(context.path, [first, second], [], vr_derived([first, second], VRR_ZERO))
+    message = vr_expect(context.repo, context.path, context.cli, "unit:U1:2", "review-event-integrity")
+    assert "ledger outcome disagrees" in message, message
+
+
+def vrr_case_adoption_field_set(context):
+    first, second = vr_pair(context)
+    first["source_adoption_path"] = ".release-loop/reviews/adoptions/adopted.json"
+    first["source_adoption_sha256"] = "0" * 64
+    vrr_ledger(context.path, [first, second], [], vr_derived([first, second], VRR_ZERO))
+    message = vr_expect(context.repo, context.path, context.cli, "unit:U1:2", "legacy-source-unsupported")
+    assert "unit:U1:1" in message, message
+
+
+def vrr_case_sealed_severity_not_string(context):
+    first = vr_event(context.head, "unit:U1:1", outcome="actionable")
+    second = vr_event(context.head, "unit:U1:2", outcome="clean", re_review_of="unit:U1:1")
+    hostile = ({"fingerprint": "fp-a", "severity": ["P1"], "source": "structured"},)
+    vr_publish(context.repo, context.path, context.cli, first, outcome="actionable", inventory=VRR_STANDARD_ROWS)
+    vr_publish(context.repo, context.path, context.cli, second, outcome="clean", inventory=hostile)
+    vrr_ledger(context.path, [first, second], [], vr_derived([first, second], VRR_ZERO))
+    vr_expect(context.repo, context.path, context.cli, "unit:U1:2", "review-event-integrity")
+
+
+def vrr_case_crlf_ledger_rejected(context):
+    first, second = vr_pair(context)
+    vrr_ledger(context.path, [first, second], [], vr_derived([first, second], VRR_ZERO))
+    raw = context.path.read_bytes()
+    opener = b"---\n"
+    assert raw.startswith(opener), raw[:8]
+    context.path.write_bytes(opener + raw[len(opener):].replace(b"\n", b"\r\n"))
+    message = vr_expect(context.repo, context.path, context.cli, "unit:U1:2", "progress-invalid")
+    assert "carriage returns" in message, message
+
+
+def vrr_case_complete_null_outcome(context):
+    event = vr_event(context.head, "unit:U1:1", outcome=None)
+    vrr_ledger(context.path, [event], [], vr_counts(unit_passes=VRR_ONE))
+    message = vr_expect(context.repo, context.path, context.cli, "unit:U1:1", "progress-invalid")
+    assert "outcome" in message, message
+
+
+def vrr_case_bad_repo(context):
+    missing = str(context.repo / "missing-repo")
+    messages = []
+    for cli in (CLI, IMPLEMENTING_CLI):
+        result = subprocess.run(
+            (
+                sys.executable, str(cli), "verify-re-review",
+                "--repo", missing,
+                "--progress-path", "progress.md",
+                "--event", "unit:U1:1",
+            ),
+            cwd=ROOT,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        assert result.returncode == VRR_ONE, result.returncode
+        assert result.stdout == "", result.stdout
+        line = result.stderr.rstrip("\n")
+        assert line and "\n" not in line, result.stderr
+        messages.append(line)
+    assert messages[VRR_ZERO] == messages[VRR_ONE], messages
+    assert messages[VRR_ZERO].startswith("progress-invalid: "), messages[VRR_ZERO]
 
 
 def vrr_case_format_b_source_mismatch(context):
@@ -2171,6 +2308,7 @@ VRR_HANDLERS = {
     "vrr_blocked_rereview": vrr_case_blocked_rereview,
     "vrr_kind_subject_mismatch": vrr_case_kind_subject_mismatch,
     "vrr_ordinal_gap": vrr_case_ordinal_gap,
+    "vrr_ordinal_skip": vrr_case_ordinal_skip,
     "vrr_legacy_source": vrr_case_legacy_source,
     "vrr_result_digest_changed": vrr_case_result_digest_changed,
     "vrr_result_not_owned": vrr_case_result_not_owned,
@@ -2179,6 +2317,14 @@ VRR_HANDLERS = {
     "vrr_duplicate_fingerprint": vrr_case_duplicate_fingerprint,
     "vrr_fingerprint_charset": vrr_case_fingerprint_charset,
     "vrr_wrapper_link_mismatch": vrr_case_wrapper_link_mismatch,
+    "vrr_wrapper_head_mismatch": vrr_case_wrapper_head_mismatch,
+    "vrr_wrapper_event_id_mismatch": vrr_case_wrapper_event_id_mismatch,
+    "vrr_ledger_outcome_mismatch": vrr_case_ledger_outcome_mismatch,
+    "vrr_adoption_field_set": vrr_case_adoption_field_set,
+    "vrr_sealed_severity_not_string": vrr_case_sealed_severity_not_string,
+    "vrr_crlf_ledger_rejected": vrr_case_crlf_ledger_rejected,
+    "vrr_complete_null_outcome": vrr_case_complete_null_outcome,
+    "vrr_bad_repo": vrr_case_bad_repo,
     "vrr_format_b_source_mismatch": vrr_case_format_b_source_mismatch,
     "vrr_format_b_identity_mismatch": vrr_case_format_b_identity_mismatch,
     "vrr_format_b_manifest_mismatch": vrr_case_format_b_manifest_mismatch,

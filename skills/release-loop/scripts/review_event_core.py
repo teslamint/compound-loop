@@ -11,7 +11,7 @@ import hashlib
 import json
 import os
 import re
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Dict, Iterator, List, Tuple
 
 from phase_artifact_core import (
@@ -563,6 +563,8 @@ class _Reader:
             if key == "outcome" and token != "null" and token not in EVENT_OUTCOMES:
                 raise self.invalid(index, f"event outcome {token!r} is not recognised")
             shaped[key] = _coerce_nullable(token, index, key)
+        if shaped["state"] == "complete" and shaped["outcome"] is None:
+            raise self.invalid(index, "complete event outcome must not be null")
         if shaped["result_sha256"] is not None and not re.fullmatch(r"[0-9a-f]{64}", str(shaped["result_sha256"])):
             raise self.invalid(index, "result_sha256 must be 64 lowercase hex characters")
         return shaped
@@ -665,9 +667,9 @@ def _normalize_rows(rows: object, *, require_source: bool) -> List[Tuple[object,
             raise ReviewBlocked("review-event-integrity", "finding_inventory row key set mismatch")
         severity = row["severity"]
         source = row["source"]
-        if severity not in SEVERITIES:
+        if not isinstance(severity, str) or severity not in SEVERITIES:
             raise ReviewBlocked("review-event-integrity", f"invalid severity {severity!r}")
-        if require_source and source not in SOURCES:
+        if not isinstance(source, str) or (require_source and source not in SOURCES):
             raise ReviewBlocked("review-event-integrity", f"invalid source {source!r}")
         fingerprint = row["fingerprint"]
         if not isinstance(fingerprint, str) or not FINGERPRINT_CHARSET.fullmatch(fingerprint):
@@ -885,7 +887,7 @@ class _Checker:
             if not isinstance(row, dict) or set(row) != {"fingerprint", "severity", "source"}:
                 raise ReviewBlocked("review-event-integrity", "finding_inventory row key set mismatch")
             severity = row["severity"]
-            if severity not in SEVERITIES:
+            if not isinstance(severity, str) or severity not in SEVERITIES:
                 raise ReviewBlocked("review-event-integrity", f"invalid severity {severity!r}")
             if row["source"] != event_id:
                 raise ReviewBlocked("review-event-integrity", f"Format B row source is not the event id: {event_id}")
@@ -901,7 +903,7 @@ class _Checker:
         for row in findings:
             if not isinstance(row, dict) or not {"fingerprint", "severity"} <= set(row):
                 raise ReviewBlocked("review-event-integrity", "review body finding row is invalid")
-            if row["severity"] not in SEVERITIES:
+            if not isinstance(row["severity"], str) or row["severity"] not in SEVERITIES:
                 raise ReviewBlocked("review-event-integrity", f"invalid severity {row['severity']!r}")
             fingerprint = row["fingerprint"]
             if not isinstance(fingerprint, str) or not FINGERPRINT_CHARSET.fullmatch(fingerprint):
@@ -966,6 +968,10 @@ def verify_re_review(repo, progress_relative: str, event_id: str) -> Dict[str, o
     """
     _failure_env()
     try:
+        repo = Path(repo).resolve(strict=True)
+    except (OSError, UnicodeError) as exc:
+        raise ReviewBlocked("progress-invalid", str(exc)) from exc
+    try:
         path, values = validate_progress(repo, progress_relative)
     except ReviewBlocked:
         raise
@@ -975,7 +981,8 @@ def verify_re_review(repo, progress_relative: str, event_id: str) -> Dict[str, o
         raise ReviewBlocked("progress-invalid", str(exc)) from exc
     root = values["artifact_root"]
     try:
-        text = path.read_text(encoding="utf-8")
+        raw = path.read_bytes()
+        text = raw.decode("utf-8")
     except (OSError, UnicodeError) as exc:
         raise ReviewBlocked("progress-invalid", str(exc)) from exc
     try:

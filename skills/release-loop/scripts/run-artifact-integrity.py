@@ -5185,6 +5185,8 @@ def parser() -> Parser:
 
 
 def execute(arguments: argparse.Namespace) -> dict[str, object]:
+    if arguments.command == "verify-re-review":
+        return verify_re_review_operation(arguments.repo, arguments.progress_path, arguments.event)
     repo = Path(arguments.repo).resolve(strict=True)
     if arguments.command == "initialize":
         progress, state = initialize(repo, arguments.feature, arguments.progress_path)
@@ -5239,8 +5241,6 @@ def execute(arguments: argparse.Namespace) -> dict[str, object]:
             "state": state,
             "target": target.relative_to(repo).as_posix(),
         }
-    if arguments.command == "verify-re-review":
-        return verify_re_review_operation(repo, arguments.progress_path, arguments.event)
     if arguments.command == "compensate":
         state = compensate_phase_artifact(repo, arguments.progress_path)
         return {"progress_path": arguments.progress_path, "state": state}
