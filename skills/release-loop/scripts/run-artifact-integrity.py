@@ -29,6 +29,7 @@ from phase_artifact_core import (
     validate_pending_files as validate_phase_artifact_pending,
 )
 from phase_artifact_core import write_journal as write_phase_artifact_journal
+from review_event_core import verify_re_review as verify_re_review_operation
 
 SCHEMA_VERSION = "release-loop/v1"
 ARCHIVE_MANIFEST_NAME = ".archive-source-manifest.json"
@@ -5153,6 +5154,10 @@ def parser() -> Parser:
     publish_parser.add_argument("--source", required=True)
     publish_parser.add_argument("--target", required=True)
 
+    verify_re_review_parser = subparsers.add_parser("verify-re-review")
+    verify_re_review_parser.add_argument("--repo", required=True)
+    verify_re_review_parser.add_argument("--progress-path", required=True)
+    verify_re_review_parser.add_argument("--event", required=True)
     compensate_parser = subparsers.add_parser("compensate")
     compensate_parser.add_argument("--repo", required=True)
     compensate_parser.add_argument("--progress-path", required=True)
@@ -5234,6 +5239,8 @@ def execute(arguments: argparse.Namespace) -> dict[str, object]:
             "state": state,
             "target": target.relative_to(repo).as_posix(),
         }
+    if arguments.command == "verify-re-review":
+        return verify_re_review_operation(repo, arguments.progress_path, arguments.event)
     if arguments.command == "compensate":
         state = compensate_phase_artifact(repo, arguments.progress_path)
         return {"progress_path": arguments.progress_path, "state": state}

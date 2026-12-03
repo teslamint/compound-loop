@@ -1,0 +1,1122 @@
+"""Ledger grammar and sealed-result checks for the verifying re-review operation.
+
+The module is packaged as two byte-identical copies: ``skills/release-loop/
+scripts`` and ``skills/implementing/scripts``.  Each copy imports
+``phase_artifact_core`` from its own directory, exactly as the packaged CLIs do.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+from pathlib import PurePosixPath
+from typing import Dict, Iterator, List, Tuple
+
+from phase_artifact_core import (
+    ArtifactBlocked,
+    guard,
+    read_journal,
+    validate_progress,
+)
+
+JOINER = "\u241f"
+FINGERPRINT_CHARSET = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
+ORDINAL_PATTERN = re.compile(r"^[0-9]+$")
+OBJECT_FIELDS = frozenset(("path", "line", "rule_id"))
+
+SOURCE_KINDS = frozenset(("unit", "final", "standalone"))
+EVENT_STATES = frozenset(("started", "complete"))
+EVENT_OUTCOMES = frozenset(("clean", "actionable", "blocked"))
+STATUSES = frozenset(("fixed", "deferred"))
+SEVERITIES = frozenset(("P0", "P1", "P2", "P3"))
+SOURCES = frozenset(("structured", "review-body", "outside-diff"))
+
+COUNTS_TOTAL_KEYS = (
+    "unit_passes",
+    "fix_rounds",
+    "final_passes",
+    "standalone_passes",
+    "findings_fixed",
+    "findings_deferred",
+)
+COUNTS_ALL_KEYS = frozenset(("completeness", "counting_started_at", *COUNTS_TOTAL_KEYS))
+
+EVENT_KEYS = (
+    "id",
+    "kind",
+    "subject",
+    "ordinal",
+    "state",
+    "reviewed_head",
+    "result_path",
+    "result_sha256",
+    "outcome",
+    "finding_inventory",
+    "source_review_event",
+    "re_review_of",
+    "source_adoption_path",
+    "source_adoption_sha256",
+)
+
+NULLABLE_STRING_KEYS = (
+    "result_path",
+    "result_sha256",
+    "outcome",
+    "source_review_event",
+    "re_review_of",
+    "source_adoption_path",
+    "source_adoption_sha256",
+)
+
+COUNT_ROW_INDENT = len("  ")
+REGION_HEADERS = {
+    "review_counts": "review_counts",
+    "review_events": "review_events",
+    "finding_dispositions": "finding_dispositions",
+}
+
+FORMAT_A_HEADER_KEYS = frozenset((
+    "body_length",
+    "body_sha256",
+    "event_id",
+    "finding_inventory",
+    "outcome",
+    "re_review_of",
+    "reviewed_head",
+    "schema",
+))
+FORMAT_A_MANIFEST_KEYS = frozenset(("schema", "outcome", "finding_inventory"))
+
+FORMAT_B_HEADER_KEYS = frozenset((
+    "body_bytes",
+    "body_sha256",
+    "event_id",
+    "finding_inventory",
+    "kind",
+    "ordinal",
+    "outcome",
+    "re_review_of",
+    "reviewed_head",
+    "schema",
+    "subject",
+))
+FORMAT_B_MANIFEST_KEYS = frozenset(("schema", "outcome", "findings"))
+
+TEST_FAILURE_ENV = "REVIEW_EVENT_TEST_FAIL"
+TEST_FAILURE_VALUE = "after-parse"
+
+
+class ReviewBlocked(ArtifactBlocked):
+    """Fail-closed result carrying the closed diagnostic vocabulary."""
+
+    def __init__(self, diagnostic: str, detail: str) -> None:
+        self.diagnostic = diagnostic
+        self.detail = detail
+        super().__init__(f"{diagnostic}: {detail}")
+
+
+class Row:
+    """One parsed finding_dispositions row and its exact source bytes."""
+
+    __slots__ = ("values", "text", "start", "end", "property_spans", "fingerprint_key")
+
+    def __init__(
+        self,
+        values: Dict[str, object],
+        text: str,
+        start: int,
+        end: int,
+        property_spans: Dict[str, Tuple[int, int]],
+        fingerprint: str,
+    ) -> None:
+        self.values = values
+        self.text = text
+        self.start = start
+        self.end = end
+        self.property_spans = property_spans
+        self.fingerprint_key = fingerprint
+
+
+class Ledger:
+    """Parsed review registries plus the byte spans a writer may replace."""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.events: List[Dict[str, object]] = []
+        self.event_meta: Dict[str, Dict[str, object]] = {}
+        self.dispositions: Dict[str, Row] = {}
+        self.row_order: List[Row] = []
+        self.counts: Dict[str, int] = {}
+        self.count_spans: Dict[str, Tuple[int, int]] = {}
+        self.updated_span: Tuple[int, int] | None = None
+        self.frontmatter_end = 0
+        self.dispositions_header_span: Tuple[int, int] | None = None
+        self.dispositions_block_end = 0
+        self.log_offset = 0
+        self.line_numbers: Dict[str, int] = {}
+
+    def event(self, event_id: str) -> Dict[str, object] | None:
+        for event in self.events:
+            if event["id"] == event_id:
+                return event
+        return None
+
+
+def _reject_detail(index: int, message: str) -> ReviewBlocked:
+    return ReviewBlocked("progress-invalid", f"line {index + 1}: {message}")
+
+
+def _coerce_nullable(token: str, index: int, key: str) -> str | None:
+    if token == "null":
+        return None
+    if token == "":
+        raise _reject_detail(index, f"empty value for {key}")
+    return token
+
+
+def _fingerprint_value(token: str, index: int, *, allow_object: bool) -> object:
+    if token.startswith("{"):
+        if not allow_object:
+            raise _reject_detail(index, "flow inventory rows accept only charset fingerprints")
+        try:
+            payload = json.loads(token)
+        except json.JSONDecodeError as exc:
+            raise _reject_detail(index, f"malformed object fingerprint: {exc}") from exc
+        if not isinstance(payload, dict) or set(payload) != OBJECT_FIELDS:
+            raise _reject_detail(index, "object fingerprint must hold exactly path, line, rule_id")
+        return payload
+    if not FINGERPRINT_CHARSET.fullmatch(token):
+        raise _reject_detail(index, f"invalid fingerprint {token!r}")
+    return token
+
+
+def fingerprint_key(value):
+    if isinstance(value, dict):
+        return JOINER.join((
+            "<none>" if value.get("path") is None else str(value.get("path")),
+            "<none>" if value.get("line") is None else str(value.get("line")),
+            "<none>" if value.get("rule_id") is None else str(value.get("rule_id")),
+        ))
+    if isinstance(value, str):
+        return value
+    return json.dumps(value, sort_keys=True, separators=(",", ":"))
+
+
+def _item_key(value: object) -> str:
+    return fingerprint_key(value)
+
+
+def _sorted_multiset(values: Iterator[Tuple[object, ...]]) -> List[Tuple[object, ...]]:
+    return sorted(values, key=repr)
+
+
+def _multiset(rows: List[Tuple[object, ...]]) -> List[Tuple[object, ...]]:
+    return _sorted_multiset(iter(rows))
+
+
+def _counter(rows: List[Tuple[object, ...]]) -> Dict[object, int]:
+    tally: Dict[object, int] = {}
+    for row in rows:
+        tally[row] = tally.get(row, 0) + 1
+    return tally
+
+
+def _equivalent(left: List[Tuple[object, ...]], right: List[Tuple[object, ...]]) -> bool:
+    return _counter(left) == _counter(right)
+
+
+class _Reader:
+    def __init__(self, text: str) -> None:
+        if not text.startswith("---\n"):
+            raise ReviewBlocked("progress-invalid", "frontmatter opener is missing")
+        if "\r" in text:
+            raise ReviewBlocked("progress-invalid", "carriage returns are not accepted")
+        self.text = text
+        self.lines = text.split("\n")
+        starts = [0]
+        for line in self.lines[:-1]:
+            starts.append(starts[-1] + len(line) + 1)
+        self.starts = starts
+        end = None
+        for index in range(1, len(self.lines)):
+            if self.lines[index] == "---":
+                end = index
+                break
+        if end is None:
+            raise ReviewBlocked("progress-invalid", "frontmatter closer is missing")
+        self.end = end
+        self.ledger = Ledger(text)
+        self.seen: Dict[str, int] = {}
+
+    def offset(self, index: int, column: int = 0) -> int:
+        return self.starts[index] + column
+
+    def is_top(self, index: int) -> bool:
+        line = self.lines[index]
+        return bool(line) and not line[0].isspace()
+
+    def invalid(self, index: int, message: str) -> ReviewBlocked:
+        return _reject_detail(index, message)
+
+    def parse(self) -> Ledger:
+        index = 1
+        while index < self.end:
+            line = self.lines[index]
+            if line.startswith("updated:"):
+                self._parse_updated(index)
+                index += 1
+                continue
+            matched = None
+            for key in REGION_HEADERS:
+                if line.startswith(key + ":"):
+                    matched = key
+                    break
+            if matched is None:
+                index += 1
+                continue
+            if matched in self.seen:
+                raise self.invalid(index, f"duplicate {matched} block")
+            self.seen[matched] = index
+            if matched == "review_counts":
+                index = self._parse_counts(index)
+            elif matched == "review_events":
+                index = self._parse_events(index)
+            else:
+                index = self._parse_dispositions(index)
+        missing = [key for key in REGION_HEADERS if key not in self.seen]
+        if missing:
+            raise ReviewBlocked("progress-invalid", "missing " + ", ".join(missing))
+        if self.ledger.updated_span is None:
+            raise ReviewBlocked("progress-invalid", "updated line is missing or duplicated")
+        if len(self.seen) != len(REGION_HEADERS) + (1 if self.seen.get("updated") else 0):
+            # Defensive: updated is tracked outside `seen`.
+            pass
+        self.ledger.frontmatter_end = self.offset(self.end)
+        self.ledger.log_offset = self.offset(self.end)
+        self._attach_block_end()
+        return self.ledger
+
+    def _parse_updated(self, index: int) -> None:
+        line = self.lines[index]
+        if not line.startswith("updated: "):
+            raise self.invalid(index, "updated must be one `updated: <value>` line")
+        if self.ledger.updated_span is not None:
+            raise self.invalid(index, "duplicate updated line")
+        value_column = len("updated: ")
+        if not line[value_column:].strip():
+            raise self.invalid(index, "updated value is empty")
+        self.ledger.updated_span = (
+            self.offset(index, value_column),
+            self.offset(index, len(line)),
+        )
+        self.ledger.line_numbers["updated"] = index
+
+    def _continuation(self, index: int, minimum: int, maximum: int | None = None) -> bool:
+        if index >= self.end:
+            return False
+        line = self.lines[index]
+        if not line:
+            raise self.invalid(index, "blank line inside a review registry block")
+        if line.lstrip().startswith("#"):
+            raise self.invalid(index, "comment line inside a review registry block")
+        if not line.startswith(" "):
+            return False
+        indent = len(line) - len(line.lstrip(" "))
+        upper = maximum if maximum is not None else indent
+        if indent < minimum or indent > upper:
+            raise self.invalid(index, f"unexpected indentation {indent}")
+        return True
+
+    def _parse_counts(self, index: int) -> int:
+        tail = self.lines[index][len("review_counts:"):].strip()
+        if tail:
+            raise self.invalid(index, "review_counts takes no inline value")
+        cursor = index + 1
+        values: Dict[str, str] = {}
+        while self._continuation(cursor, COUNT_ROW_INDENT):
+            line = self.lines[cursor]
+            match = re.fullmatch(r"^  ([a-z0-9_]+): (.+)$", line)
+            if match is None:
+                raise self.invalid(cursor, "review_counts entries are `  key: value`")
+            key, value = match.groups()
+            if key in values:
+                raise self.invalid(cursor, f"duplicate review_counts key {key}")
+            if key not in COUNTS_ALL_KEYS:
+                raise self.invalid(cursor, f"unknown review_counts key {key}")
+            values[key] = value
+            cursor += 1
+        if set(values) != COUNTS_ALL_KEYS:
+            missing = sorted(COUNTS_ALL_KEYS - set(values))
+            extra = sorted(set(values) - COUNTS_ALL_KEYS)
+            raise self.invalid(index, f"review_counts keys mismatch missing={missing} extra={extra}")
+        if values["completeness"] not in ("exact", "partial"):
+            raise self.invalid(index, "review_counts completeness must be exact or partial")
+        if not values["counting_started_at"].strip():
+            raise self.invalid(index, "counting_started_at is empty")
+        for key in COUNTS_TOTAL_KEYS:
+            token = values[key]
+            if not ORDINAL_PATTERN.fullmatch(token):
+                raise self.invalid(index, f"{key} must be a non-negative integer")
+            self.ledger.counts[key] = int(token)
+            line_index = index
+            for candidate in range(index + 1, cursor):
+                if self.lines[candidate].startswith(f"  {key}: "):
+                    line_index = candidate
+                    column = len(f"  {key}: ")
+                    self.ledger.count_spans[key] = (
+                        self.offset(line_index, column),
+                        self.offset(line_index, len(self.lines[line_index])),
+                    )
+                    break
+            else:  # pragma: no cover - unreachable after set check
+                raise self.invalid(index, f"{key} span not found")
+        self.ledger.line_numbers["review_counts"] = index
+        return cursor
+
+    def _parse_events(self, index: int) -> int:
+        tail = self.lines[index][len("review_events:"):].strip()
+        cursor = index + 1
+        if tail == "[]":
+            self.ledger.line_numbers["review_events"] = index
+            return cursor
+        if tail:
+            raise self.invalid(index, "review_events accepts only an inline empty list")
+        identifiers = set()
+        while cursor < self.end:
+            line = self.lines[cursor]
+            if not line:
+                raise self.invalid(cursor, "blank line inside review_events")
+            if line.lstrip().startswith("#"):
+                raise self.invalid(cursor, "comment line inside review_events")
+            if not line.startswith(" "):
+                break
+            if not line.startswith("  - id: "):
+                raise self.invalid(cursor, f"event rows begin with `  - id: `: {line!r}")
+            event, cursor = self._parse_event(cursor)
+            identifier = str(event["id"])
+            if identifier in identifiers:
+                raise self.invalid(cursor - 1, f"duplicate event id {identifier}")
+            identifiers.add(identifier)
+            self.ledger.events.append(event)
+        self.ledger.line_numbers["review_events"] = index
+        return cursor
+
+    def _parse_event(self, index: int) -> Tuple[Dict[str, object], int]:
+        line = self.lines[index]
+        event_start = index
+        event_id = line[len("  - id: "):].strip()
+        if not event_id:
+            raise self.invalid(index, "event id is empty")
+        values: Dict[str, object] = {"id": event_id}
+        spans: Dict[str, Tuple[int, int, str]] = {}
+        inventory: List[Dict[str, object]] | None = None
+        cursor = index + 1
+        while cursor < self.end:
+            candidate = self.lines[cursor]
+            if not candidate.startswith("    ") or candidate.startswith("      "):
+                break
+            match = re.fullmatch(r"^    ([a-z0-9_]+):(?: (.*))?$", candidate)
+            if match is None:
+                raise self.invalid(cursor, f"event entries are `    key: value`: {candidate!r}")
+            key = match.group(1)
+            token = match.group(2) if match.group(2) is not None else ""
+            if key not in EVENT_KEYS or key == "id":
+                raise self.invalid(cursor, f"unknown event key {key}")
+            if key in spans or key in values:
+                raise self.invalid(cursor, f"duplicate event key {key}")
+            column = len(f"    {key}: ") if match.group(2) is not None else len(f"    {key}:")
+            spans[key] = (self.offset(cursor, column), self.offset(cursor, len(candidate)), token)
+            if key == "finding_inventory":
+                if token.strip() == "[]":
+                    inventory = []
+                    cursor += 1
+                elif token.strip() == "":
+                    inventory, cursor = self._parse_inventory(cursor + 1)
+                else:
+                    raise self.invalid(cursor, "finding_inventory accepts only `[]` or a row block")
+            else:
+                values[key] = token
+                cursor += 1
+        missing = [key for key in EVENT_KEYS if key != "finding_inventory" and key not in values]
+        if inventory is None:
+            missing.append("finding_inventory")
+        if missing:
+            raise self.invalid(index, f"event {event_id} is missing {', '.join(missing)}")
+        values["finding_inventory"] = inventory
+        values = self._shape_event(values, index, spans)
+        meta = {
+            "props": spans,
+            "start": self.offset(event_start),
+            "end": self.offset(cursor) if cursor <= self.end else self.offset(self.end),
+        }
+        self.ledger.event_meta[event_id] = meta
+        return values, cursor
+
+    def _parse_inventory(self, cursor: int) -> Tuple[List[Dict[str, object]], int]:
+        items: List[Dict[str, object]] = []
+        while cursor < self.end:
+            line = self.lines[cursor]
+            if not line.startswith("      "):
+                break
+            if line.startswith("        "):
+                raise self.invalid(cursor, "inventory row overflow")
+            if not line.startswith("      - "):
+                raise self.invalid(cursor, "inventory rows begin with `      - `")
+            body = line[len("      - "):]
+            if body.startswith("{"):
+                if not body.endswith("}"):
+                    raise self.invalid(cursor, "flow inventory row is unterminated")
+                segments = body[1:-1].split(", ")
+                if len(segments) != 3:
+                    raise self.invalid(cursor, "flow inventory row needs exactly three keys")
+                row: Dict[str, object] = {}
+                for segment in segments:
+                    if ": " not in segment:
+                        raise self.invalid(cursor, "flow inventory entry is `key: value`")
+                    key, value = segment.split(": ", 1)
+                    if key not in ("fingerprint", "severity", "source"):
+                        raise self.invalid(cursor, f"unknown flow inventory key {key}")
+                    if key in row:
+                        raise self.invalid(cursor, f"duplicate flow inventory key {key}")
+                    row[key] = value
+                if set(row) != {"fingerprint", "severity", "source"}:
+                    raise self.invalid(cursor, "flow inventory row needs exactly three keys")
+                fingerprint = _fingerprint_value(str(row["fingerprint"]), cursor, allow_object=False)
+                items.append({
+                    "fingerprint": fingerprint,
+                    "fingerprint_key": _item_key(fingerprint),
+                    "severity": str(row["severity"]),
+                    "source": str(row["source"]),
+                })
+                cursor += 1
+                continue
+            if not body.startswith("fingerprint: "):
+                raise self.invalid(cursor, "block inventory row begins with `fingerprint: `")
+            fingerprint = _fingerprint_value(body[len("fingerprint: "):].strip(), cursor, allow_object=True)
+            severity = None
+            source = None
+            cursor += 1
+            while cursor < self.end and self.lines[cursor].startswith("        "):
+                if self.lines[cursor].startswith("          "):
+                    raise self.invalid(cursor, "inventory row overflow")
+                match = re.fullmatch(r"^        ([a-z0-9_]+): (.+)$", self.lines[cursor])
+                if match is None:
+                    raise self.invalid(cursor, "inventory attributes are `        key: value`")
+                key, value = match.groups()
+                if key == "severity" and severity is None:
+                    severity = value
+                elif key == "source" and source is None:
+                    source = value
+                else:
+                    raise self.invalid(cursor, f"duplicate or unknown inventory key {key}")
+                cursor += 1
+            if severity is None or source is None:
+                raise self.invalid(cursor - 1, "block inventory row is missing severity or source")
+            items.append({
+                "fingerprint": fingerprint,
+                "fingerprint_key": _item_key(fingerprint),
+                "severity": severity,
+                "source": source,
+            })
+        if not items:
+            raise self.invalid(cursor, "finding_inventory row block is empty")
+        return items, cursor
+
+    def _shape_event(
+        self,
+        values: Dict[str, object],
+        index: int,
+        spans: Dict[str, Tuple[int, int, str]],
+    ) -> Dict[str, object]:
+        event_id = str(values["id"])
+        kind = str(values["kind"])
+        subject = str(values["subject"])
+        ordinal_token = str(values["ordinal"])
+        if kind not in {"unit", "fix", "final", "standalone"}:
+            raise self.invalid(index, f"unknown event kind {kind}")
+        if not subject:
+            raise self.invalid(index, "event subject is empty")
+        if not ORDINAL_PATTERN.fullmatch(ordinal_token) or int(ordinal_token) < 1:
+            raise self.invalid(index, "event ordinal must be a positive integer")
+        ordinal = int(ordinal_token)
+        if event_id != f"{kind}:{subject}:{ordinal}":
+            raise self.invalid(index, f"event id {event_id} does not match its parts")
+        if str(values["state"]) not in EVENT_STATES:
+            raise self.invalid(index, "event state must be started or complete")
+        if not str(values["reviewed_head"]).strip():
+            raise self.invalid(index, "reviewed_head is empty")
+        inventory = values["finding_inventory"]
+        assert isinstance(inventory, list)
+        shaped: Dict[str, object] = {
+            "id": event_id,
+            "kind": kind,
+            "subject": subject,
+            "ordinal": ordinal,
+            "state": str(values["state"]),
+            "reviewed_head": str(values["reviewed_head"]),
+            "finding_inventory": inventory,
+        }
+        for key in NULLABLE_STRING_KEYS:
+            token = str(values[key])
+            if key == "outcome" and token != "null" and token not in EVENT_OUTCOMES:
+                raise self.invalid(index, f"event outcome {token!r} is not recognised")
+            shaped[key] = _coerce_nullable(token, index, key)
+        if shaped["result_sha256"] is not None and not re.fullmatch(r"[0-9a-f]{64}", str(shaped["result_sha256"])):
+            raise self.invalid(index, "result_sha256 must be 64 lowercase hex characters")
+        return shaped
+
+    def _parse_dispositions(self, index: int) -> int:
+        tail = self.lines[index][len("finding_dispositions:"):].strip()
+        self.ledger.line_numbers["finding_dispositions"] = index
+        self.ledger.dispositions_header_span = (
+            self.offset(index),
+            self.offset(index, len(self.lines[index])),
+        )
+        if tail == "[]":
+            self.ledger.dispositions_block_end = self.offset(index, len(self.lines[index]))
+            return index + 1
+        if tail:
+            raise self.invalid(index, "finding_dispositions accepts only an inline empty list")
+        cursor = index + 1
+        while cursor < self.end:
+            line = self.lines[cursor]
+            if not line:
+                raise self.invalid(cursor, "blank line inside finding_dispositions")
+            if line.lstrip().startswith("#"):
+                raise self.invalid(cursor, "comment line inside finding_dispositions")
+            if not line.startswith(" "):
+                break
+            if not line.startswith("  - fingerprint: "):
+                raise self.invalid(cursor, f"disposition rows begin with `  - fingerprint: `: {line!r}")
+            row, cursor = self._parse_disposition(cursor)
+            if row.fingerprint_key in self.ledger.dispositions:
+                raise self.invalid(index, f"duplicate disposition {row.fingerprint_key}")
+            self.ledger.dispositions[row.fingerprint_key] = row
+            self.ledger.row_order.append(row)
+        if not self.ledger.row_order:
+            raise self.invalid(index, "finding_dispositions row block is empty")
+        self.ledger.dispositions_block_end = self.offset(cursor) if cursor <= self.end else self.offset(self.end)
+        return cursor
+
+    def _parse_disposition(self, index: int) -> Tuple[Row, int]:
+        line = self.lines[index]
+        start = self.offset(index)
+        fingerprint = _fingerprint_value(
+            line[len("  - fingerprint: "):].strip(), index, allow_object=True
+        )
+        values: Dict[str, object] = {"fingerprint": fingerprint}
+        spans: Dict[str, Tuple[int, int]] = {}
+        cursor = index + 1
+        while cursor < self.end and self.lines[cursor].startswith("    "):
+            candidate = self.lines[cursor]
+            if candidate.startswith("      "):
+                raise self.invalid(cursor, "disposition row overflow")
+            match = re.fullmatch(r"^    ([a-z0-9_]+):(?: (.*))?$", candidate)
+            if match is None:
+                raise self.invalid(cursor, f"disposition entries are `    key: value`: {candidate!r}")
+            key = match.group(1)
+            token = match.group(2) if match.group(2) is not None else ""
+            if key not in {"severity", "status", "introduced_by", "resolved_by", "rationale"}:
+                raise self.invalid(cursor, f"unknown disposition key {key}")
+            if key in values:
+                raise self.invalid(cursor, f"duplicate disposition key {key}")
+            column = len(f"    {key}: ") if match.group(2) is not None else len(f"    {key}:")
+            spans[key] = (self.offset(cursor, column), self.offset(cursor, len(candidate)))
+            values[key] = token
+            cursor += 1
+        missing = [key for key in ("severity", "status", "introduced_by", "resolved_by", "rationale") if key not in values]
+        if missing:
+            raise self.invalid(index, f"disposition is missing {', '.join(missing)}")
+        if str(values["status"]) not in STATUSES:
+            raise self.invalid(index, "disposition status must be fixed or deferred")
+        if str(values["severity"]) not in SEVERITIES:
+            raise self.invalid(index, "disposition severity must be P0-P3")
+        values["rationale"] = None if values["rationale"] == "null" else str(values["rationale"])
+        end = self.offset(cursor) if cursor <= self.end else self.offset(self.end)
+        text = self.text[start:end]
+        return Row(values, text, start, end, spans, _item_key(fingerprint)), cursor
+
+    def _attach_block_end(self) -> None:
+        block = self.ledger.dispositions_block_end
+        if not block:
+            header = self.ledger.dispositions_header_span
+            if header is None:
+                block = self.offset(self.end)
+            else:
+                block = header[1]
+        self.ledger.dispositions_block_end = block
+
+
+def parse_ledger(text: str) -> Ledger:
+    """Parse the ledger grammars in the approved spec plus addendum item 1."""
+    return _Reader(text).parse()
+
+
+def _normalize_rows(rows: object, *, require_source: bool) -> List[Tuple[object, ...]]:
+    if not isinstance(rows, list):
+        raise ReviewBlocked("review-event-integrity", "finding_inventory is not a list")
+    normalized = []
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ReviewBlocked("review-event-integrity", "finding_inventory row is not an object")
+        if set(row) != {"fingerprint", "severity", "source"}:
+            raise ReviewBlocked("review-event-integrity", "finding_inventory row key set mismatch")
+        severity = row["severity"]
+        source = row["source"]
+        if severity not in SEVERITIES:
+            raise ReviewBlocked("review-event-integrity", f"invalid severity {severity!r}")
+        if require_source and source not in SOURCES:
+            raise ReviewBlocked("review-event-integrity", f"invalid source {source!r}")
+        fingerprint = row["fingerprint"]
+        if not isinstance(fingerprint, str) or not FINGERPRINT_CHARSET.fullmatch(fingerprint):
+            raise ReviewBlocked("review-event-integrity", "sealed fingerprint is outside the ledger charset")
+        normalized.append((fingerprint, severity, source))
+    return normalized
+
+
+def _dedupe_fingerprints(rows: List[Tuple[object, ...]]) -> None:
+    seen = set()
+    for row in rows:
+        if row[0] in seen:
+            raise ReviewBlocked("review-event-integrity", "sealed inventory repeats a fingerprint")
+        seen.add(row[0])
+
+
+def _result_relative(root: str, value: str) -> str:
+    path = PurePosixPath(value)
+    if path.is_absolute() or ".." in path.parts:
+        raise ReviewBlocked("review-event-integrity", f"result_path escapes: {value}")
+    root_path = PurePosixPath(root)
+    if root_path in path.parents:
+        path = path.relative_to(root_path)
+    if len(path.parts) < 3 or path.parts[:2] != ("reviews", "events"):
+        raise ReviewBlocked("review-event-integrity", f"result_path outside reviews/events: {value}")
+    return path.as_posix()
+
+
+class _Checker:
+    def __init__(self, repo, root: str, ledger: Ledger) -> None:
+        self.repo = repo
+        self.root = root
+        self.ledger = ledger
+        self._sealed_cache: Dict[str, Tuple[str, List[Dict[str, object]]]] = {}
+        try:
+            self.journal_path, self.journal_temporary, self.journal = read_journal(repo, root)
+        except ReviewBlocked:
+            raise
+        except ArtifactBlocked as exc:
+            raise ReviewBlocked("review-event-integrity", str(exc)) from exc
+        except (OSError, UnicodeError) as exc:
+            raise ReviewBlocked("review-event-integrity", str(exc)) from exc
+
+    def sealed(self, event: Dict[str, object]) -> Tuple[str, List[Dict[str, object]]]:
+        event_id = str(event["id"])
+        if event_id in self._sealed_cache:
+            return self._sealed_cache[event_id]
+        result_path = event["result_path"]
+        declared = event["result_sha256"]
+        if not isinstance(result_path, str) or not isinstance(declared, str):
+            raise ReviewBlocked(
+                "review-event-integrity",
+                f"completed review result missing: {event_id}",
+            )
+        relative = _result_relative(self.root, result_path)
+        try:
+            path = guard(self.repo, f"{self.root}/{relative}", self.root)
+        except ReviewBlocked:
+            raise
+        except ArtifactBlocked as exc:
+            raise ReviewBlocked("review-event-integrity", str(exc)) from exc
+        except (OSError, UnicodeError) as exc:
+            raise ReviewBlocked("review-event-integrity", str(exc)) from exc
+        if path.is_symlink() or not path.is_file():
+            raise ReviewBlocked(
+                "review-event-integrity",
+                f"completed review result missing: {event_id}",
+            )
+        try:
+            payload = path.read_bytes()
+        except (OSError, UnicodeError) as exc:
+            raise ReviewBlocked("review-event-integrity", str(exc)) from exc
+        digest = hashlib.sha256(payload).hexdigest()
+        if digest != declared:
+            raise ReviewBlocked(
+                "review-event-integrity",
+                f"completed review digest mismatch: {event_id}",
+            )
+        owned = self.journal.get("owned", {})
+        assert isinstance(owned, dict)
+        if owned.get(relative) != declared:
+            raise ReviewBlocked(
+                "review-event-integrity",
+                f"completed review result is not publisher-owned: {event_id}",
+            )
+        outcome, inventory = self._unwrap(event, payload)
+        result = (outcome, inventory)
+        self._sealed_cache[event_id] = result
+        return result
+
+    def _unwrap(
+        self,
+        event: Dict[str, object],
+        payload: bytes,
+    ) -> Tuple[str, List[Dict[str, object]]]:
+        event_id = str(event["id"])
+        header_bytes, separator, body = payload.partition(b"\n")
+        if not separator:
+            raise ReviewBlocked(
+                "legacy-source-unsupported",
+                f"pre-wrapper source result: {event_id}",
+            )
+        try:
+            header = json.loads(header_bytes)
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ReviewBlocked(
+                "legacy-source-unsupported",
+                f"pre-wrapper source result: {event_id}",
+            ) from exc
+        if not isinstance(header, dict) or header.get("schema") != "review-result/v1":
+            raise ReviewBlocked(
+                "legacy-source-unsupported",
+                f"pre-wrapper source result: {event_id}",
+            )
+        self._identity(event, header)
+        keys = frozenset(header)
+        if keys == FORMAT_A_HEADER_KEYS:
+            return self._format_a(event, header, body)
+        if keys == FORMAT_B_HEADER_KEYS:
+            return self._format_b(event, header, body)
+        raise ReviewBlocked("review-event-integrity", f"unknown wrapper key set: {event_id}")
+
+    def _identity(self, event: Dict[str, object], header: Dict[str, object]) -> None:
+        event_id = str(event["id"])
+        if (
+            header.get("event_id") != event["id"]
+            or header.get("reviewed_head") != event["reviewed_head"]
+            or header.get("re_review_of") != event["re_review_of"]
+        ):
+            raise ReviewBlocked(
+                "review-event-integrity",
+                f"wrapper identity disagrees with ledger row: {event_id}",
+            )
+
+    @staticmethod
+    def _manifest(body: bytes, event_id: str, *, kind: str) -> Dict[str, object]:
+        first = body.split(b"\n", 1)[0]
+        try:
+            manifest = json.loads(first)
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ReviewBlocked(
+                "review-event-integrity",
+                f"review body manifest is invalid: {event_id}",
+            ) from exc
+        if not isinstance(manifest, dict) or manifest.get("schema") != "review-body/v1":
+            raise ReviewBlocked(
+                "review-event-integrity",
+                f"review body manifest is invalid: {event_id}",
+            )
+        if kind == "a":
+            if set(manifest) != FORMAT_A_MANIFEST_KEYS:
+                raise ReviewBlocked(
+                    "review-event-integrity",
+                    f"review body manifest key set mismatch: {event_id}",
+                )
+        else:
+            if set(manifest) != FORMAT_B_MANIFEST_KEYS:
+                raise ReviewBlocked(
+                    "review-event-integrity",
+                    f"review body manifest key set mismatch: {event_id}",
+                )
+        return manifest
+
+    def _format_a(
+        self,
+        event: Dict[str, object],
+        header: Dict[str, object],
+        body: bytes,
+    ) -> Tuple[str, List[Dict[str, object]]]:
+        event_id = str(event["id"])
+        length = header.get("body_length")
+        digest = header.get("body_sha256")
+        if not isinstance(length, int) or isinstance(length, bool) or length != len(body):
+            raise ReviewBlocked("review-event-integrity", f"wrapper body length mismatch: {event_id}")
+        if digest != hashlib.sha256(body).hexdigest():
+            raise ReviewBlocked("review-event-integrity", f"wrapper body digest mismatch: {event_id}")
+        manifest = self._manifest(body, event_id, kind="a")
+        inventory = header.get("finding_inventory")
+        manifest_inventory = manifest.get("finding_inventory")
+        header_rows = _normalize_rows(inventory, require_source=True)
+        manifest_rows = _normalize_rows(manifest_inventory, require_source=True)
+        _dedupe_fingerprints(header_rows)
+        if not _equivalent(header_rows, manifest_rows):
+            raise ReviewBlocked("review-event-integrity", f"wrapper manifest inventory mismatch: {event_id}")
+        if header.get("outcome") != manifest.get("outcome"):
+            raise ReviewBlocked("review-event-integrity", f"wrapper outcome mismatch: {event_id}")
+        self._ledger_match(event, header.get("outcome"), header_rows)
+        return str(header.get("outcome")), self._records(header_rows)
+
+    def _format_b(
+        self,
+        event: Dict[str, object],
+        header: Dict[str, object],
+        body: bytes,
+    ) -> Tuple[str, List[Dict[str, object]]]:
+        event_id = str(event["id"])
+        length = header.get("body_bytes")
+        if not isinstance(length, int) or isinstance(length, bool) or length != len(body):
+            raise ReviewBlocked("review-event-integrity", f"wrapper body length mismatch: {event_id}")
+        if header.get("body_sha256") != hashlib.sha256(body).hexdigest():
+            raise ReviewBlocked("review-event-integrity", f"wrapper body digest mismatch: {event_id}")
+        if header.get("kind") != event["kind"] or header.get("subject") != event["subject"]:
+            raise ReviewBlocked("review-event-integrity", f"wrapper identity disagrees with ledger row: {event_id}")
+        ordinal = header.get("ordinal")
+        if not isinstance(ordinal, int) or isinstance(ordinal, bool) or ordinal != event["ordinal"]:
+            raise ReviewBlocked("review-event-integrity", f"wrapper identity disagrees with ledger row: {event_id}")
+        manifest = self._manifest(body, event_id, kind="b")
+        if header.get("outcome") != manifest.get("outcome"):
+            raise ReviewBlocked("review-event-integrity", f"wrapper outcome mismatch: {event_id}")
+        inventory = header.get("finding_inventory")
+        if not isinstance(inventory, list):
+            raise ReviewBlocked("review-event-integrity", "finding_inventory is not a list")
+        header_rows: List[Tuple[object, ...]] = []
+        for row in inventory:
+            if not isinstance(row, dict) or set(row) != {"fingerprint", "severity", "source"}:
+                raise ReviewBlocked("review-event-integrity", "finding_inventory row key set mismatch")
+            severity = row["severity"]
+            if severity not in SEVERITIES:
+                raise ReviewBlocked("review-event-integrity", f"invalid severity {severity!r}")
+            if row["source"] != event_id:
+                raise ReviewBlocked("review-event-integrity", f"Format B row source is not the event id: {event_id}")
+            fingerprint = row["fingerprint"]
+            if not isinstance(fingerprint, str) or not FINGERPRINT_CHARSET.fullmatch(fingerprint):
+                raise ReviewBlocked("review-event-integrity", "sealed fingerprint is outside the ledger charset")
+            header_rows.append((fingerprint, severity, row["source"]))
+        _dedupe_fingerprints(header_rows)
+        findings = manifest.get("findings")
+        if not isinstance(findings, list):
+            raise ReviewBlocked("review-event-integrity", "review body findings is not a list")
+        manifest_rows: List[Tuple[object, ...]] = []
+        for row in findings:
+            if not isinstance(row, dict) or not {"fingerprint", "severity"} <= set(row):
+                raise ReviewBlocked("review-event-integrity", "review body finding row is invalid")
+            if row["severity"] not in SEVERITIES:
+                raise ReviewBlocked("review-event-integrity", f"invalid severity {row['severity']!r}")
+            fingerprint = row["fingerprint"]
+            if not isinstance(fingerprint, str) or not FINGERPRINT_CHARSET.fullmatch(fingerprint):
+                raise ReviewBlocked("review-event-integrity", "sealed fingerprint is outside the ledger charset")
+            manifest_rows.append((fingerprint, row["severity"]))
+        projected = [(fingerprint, severity) for fingerprint, severity, _ in header_rows]
+        if not _equivalent(projected, manifest_rows):
+            raise ReviewBlocked("review-event-integrity", f"wrapper manifest inventory mismatch: {event_id}")
+        self._ledger_match(event, header.get("outcome"), header_rows)
+        return str(header.get("outcome")), self._records(header_rows)
+
+    @staticmethod
+    def _records(rows: List[Tuple[object, ...]]) -> List[Dict[str, object]]:
+        return [
+            {"fingerprint": fingerprint, "fingerprint_key": fingerprint_key(fingerprint), "severity": severity, "source": source}
+            for fingerprint, severity, source in rows
+        ]
+
+    def _ledger_match(self, event: Dict[str, object], outcome: object, rows: List[Tuple[object, ...]]) -> None:
+        event_id = str(event["id"])
+        inventory = event["finding_inventory"]
+        assert isinstance(inventory, list)
+        recorded = []
+        for row in inventory:
+            recorded.append((str(row["fingerprint_key"]), str(row["severity"]), str(row["source"])))
+        if event["outcome"] != outcome:
+            raise ReviewBlocked("review-event-integrity", f"ledger outcome disagrees with the sealed result: {event_id}")
+        if not _equivalent(recorded, [(str(fp), str(sev), str(src)) for fp, sev, src in rows]):
+            raise ReviewBlocked("review-event-integrity", f"ledger inventory disagrees with the sealed result: {event_id}")
+
+
+def sealed_result(
+    repo,
+    root: str,
+    journal: Dict[str, object],
+    event: Dict[str, object],
+) -> Tuple[str, List[Dict[str, object]]]:
+    """Validate one completed event's sealed result and return (outcome, inventory)."""
+    checker = _Checker.__new__(_Checker)
+    checker.repo = repo
+    checker.root = root
+    checker.ledger = Ledger("")
+    checker.journal_path = None
+    checker.journal_temporary = None
+    checker.journal = journal
+    checker._sealed_cache = {}
+    return checker.sealed(event)
+
+
+def _failure_env() -> None:
+    value = os.environ.get(TEST_FAILURE_ENV)
+    if value is None:
+        return
+    if value != TEST_FAILURE_VALUE:
+        raise ReviewBlocked("progress-invalid", f"unknown {TEST_FAILURE_ENV}={value}")
+
+
+def verify_re_review(repo, progress_relative: str, event_id: str) -> Dict[str, object]:
+    """Run the event, chain, sealed-result, conflict, and count checks.
+
+    The write path lands in U1b; reaching it is a programming signal in U1a.
+    """
+    _failure_env()
+    try:
+        path, values = validate_progress(repo, progress_relative)
+    except ReviewBlocked:
+        raise
+    except ArtifactBlocked as exc:
+        raise ReviewBlocked("progress-invalid", str(exc)) from exc
+    except (OSError, UnicodeError) as exc:
+        raise ReviewBlocked("progress-invalid", str(exc)) from exc
+    root = values["artifact_root"]
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        raise ReviewBlocked("progress-invalid", str(exc)) from exc
+    try:
+        ledger = parse_ledger(text)
+    except ReviewBlocked:
+        raise
+    except ArtifactBlocked as exc:
+        raise ReviewBlocked("progress-invalid", str(exc)) from exc
+
+    event = ledger.event(event_id)
+    if event is None:
+        raise ReviewBlocked("event-unknown", event_id)
+
+    if event["subject"] == "external-cli":
+        raise ReviewBlocked(
+            "external-cli-unsupported",
+            f"standalone:external-cli chains need a packaged verifier: {event_id}",
+        )
+    if event["kind"] not in SOURCE_KINDS:
+        raise ReviewBlocked(
+            "re-review-source-mismatch",
+            f"event {event_id} is not a verifying re-review kind",
+        )
+    if event["re_review_of"] is None:
+        raise ReviewBlocked(
+            "re-review-source-mismatch",
+            f"event {event_id} does not name a re-review source",
+        )
+    if event["state"] != "complete":
+        raise ReviewBlocked("event-not-complete", event_id)
+
+    chain: List[Dict[str, object]] = [event]
+    source_id = str(event["re_review_of"])
+    current = event
+    seen = {str(event["id"])}
+    while True:
+        parent = ledger.event(source_id)
+        if parent is None:
+            raise ReviewBlocked("re-review-source-mismatch", f"source event is absent: {source_id}")
+        if str(parent["id"]) in seen:
+            raise ReviewBlocked("re-review-source-mismatch", "re-review chain repeats an event")
+        seen.add(str(parent["id"]))
+        chain.append(parent)
+        if parent["state"] != "complete":
+            raise ReviewBlocked("event-not-complete", str(parent["id"]))
+        if parent["kind"] != event["kind"] or parent["subject"] != event["subject"]:
+            raise ReviewBlocked(
+                "re-review-source-mismatch",
+                f"source {parent['id']} differs in kind or subject",
+            )
+        if int(parent["ordinal"]) != int(current["ordinal"]) - 1:
+            raise ReviewBlocked(
+                "re-review-source-mismatch",
+                f"source {parent['id']} ordinal does not precede {current['id']}",
+            )
+        current = parent
+        if parent["re_review_of"] is None:
+            break
+        source_id = str(parent["re_review_of"])
+
+    siblings = [
+        int(candidate["ordinal"])
+        for candidate in ledger.events
+        if candidate["kind"] == event["kind"] and candidate["subject"] == event["subject"]
+    ]
+    if sorted(siblings) != list(range(1, len(siblings) + 1)):
+        raise ReviewBlocked(
+            "re-review-source-mismatch",
+            f"ordinals for {event['kind']}:{event['subject']} are not contiguous",
+        )
+
+    for participant in reversed(chain):
+        if participant["source_adoption_path"] is not None or participant["source_adoption_sha256"] is not None:
+            raise ReviewBlocked(
+                "legacy-source-unsupported",
+                f"legacy-adopted source result: {participant['id']}",
+            )
+
+    try:
+        journal_path, journal_temporary, journal = read_journal(repo, root)
+    except ReviewBlocked:
+        raise
+    except ArtifactBlocked as exc:
+        raise ReviewBlocked("review-event-integrity", str(exc)) from exc
+    except (OSError, UnicodeError) as exc:
+        raise ReviewBlocked("review-event-integrity", str(exc)) from exc
+    checker = _Checker(repo, root, ledger)
+    checker.journal_path = journal_path
+    checker.journal_temporary = journal_temporary
+    checker.journal = journal
+    sealed: Dict[str, Tuple[str, List[Dict[str, object]]]] = {}
+    for participant in reversed(chain):
+        sealed[str(participant["id"])] = checker.sealed(participant)
+
+    outcome = sealed[str(event["id"])][0]
+    if outcome not in {"clean", "actionable"}:
+        raise ReviewBlocked("re-review-blocked", f"{event_id} sealed outcome is {outcome}")
+
+    watched = {str(participant["id"]): str(participant["id"]) for participant in chain}
+    owned = journal.get("owned", {})
+    assert isinstance(owned, dict)
+    for relative, digest in owned.items():
+        candidate = PurePosixPath(relative)
+        if candidate.is_absolute() or ".." in candidate.parts:
+            continue
+        try:
+            owned_path = guard(repo, f"{root}/{relative}", root)
+        except ArtifactBlocked:
+            continue
+        if owned_path.is_symlink() or not owned_path.is_file():
+            continue
+        try:
+            first = owned_path.read_bytes().split(b"\n", 1)[0]
+            header = json.loads(first)
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            continue
+        if not isinstance(header, dict) or header.get("schema") != "review-result/v1":
+            continue
+        witness = header.get("event_id")
+        if not isinstance(witness, str) or witness not in watched:
+            continue
+        designated = _result_relative(root, str(checker.ledger.event(witness)["result_path"]))
+        if relative != designated:
+            raise ReviewBlocked(
+                "review-event-conflict",
+                f"more than one owned result for {witness}",
+            )
+
+    derived = {
+        "unit_passes": sum(1 for candidate in ledger.events if candidate["state"] == "complete" and candidate["kind"] == "unit"),
+        "fix_rounds": sum(1 for candidate in ledger.events if candidate["state"] == "complete" and candidate["kind"] == "fix"),
+        "final_passes": sum(1 for candidate in ledger.events if candidate["state"] == "complete" and candidate["kind"] == "final"),
+        "standalone_passes": sum(1 for candidate in ledger.events if candidate["state"] == "complete" and candidate["kind"] == "standalone"),
+        "findings_fixed": sum(1 for row in ledger.dispositions.values() if row.values["status"] == "fixed"),
+        "findings_deferred": sum(1 for row in ledger.dispositions.values() if row.values["status"] == "deferred"),
+    }
+    if any(ledger.counts.get(key) != value for key, value in derived.items()):
+        raise ReviewBlocked(
+            "counts-not-derived",
+            "stored review_counts disagree with derived totals "
+            + json.dumps(derived, sort_keys=True, separators=(",", ":")),
+        )
+
+    raise ReviewBlocked("not-implemented", "write path")

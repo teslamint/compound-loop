@@ -544,8 +544,10 @@ make_fixture_repo() {
   cp "$ROOT/skills/release-loop/scripts/regenerate-matrix-evidence.py" "$destination/skills/release-loop/scripts/regenerate-matrix-evidence.py"
   cp "$ROOT/skills/release-loop/scripts/validate-fix-event-migration.py" "$destination/skills/release-loop/scripts/validate-fix-event-migration.py"
   cp "$ROOT/skills/release-loop/scripts/phase_artifact_core.py" "$destination/skills/release-loop/scripts/phase_artifact_core.py"
+  cp "$ROOT/skills/release-loop/scripts/review_event_core.py" "$destination/skills/release-loop/scripts/review_event_core.py"
   cp "$ROOT/skills/implementing/scripts/phase-artifact-integrity.py" "$destination/skills/implementing/scripts/phase-artifact-integrity.py"
   cp "$ROOT/skills/implementing/scripts/phase_artifact_core.py" "$destination/skills/implementing/scripts/phase_artifact_core.py"
+  cp "$ROOT/skills/implementing/scripts/review_event_core.py" "$destination/skills/implementing/scripts/review_event_core.py"
   cp "$ROOT/scripts/release-publication.sh" "$destination/scripts/release-publication.sh"
 }
 
@@ -559,9 +561,11 @@ make_validation_fixture_repo() {
   mkdir -p "$destination/skills/release-loop/scripts"
   cp "$ROOT/skills/release-loop/scripts/run-artifact-integrity.py" "$destination/skills/release-loop/scripts/run-artifact-integrity.py"
   cp "$ROOT/skills/release-loop/scripts/phase_artifact_core.py" "$destination/skills/release-loop/scripts/phase_artifact_core.py"
+  cp "$ROOT/skills/release-loop/scripts/review_event_core.py" "$destination/skills/release-loop/scripts/review_event_core.py"
   mkdir -p "$destination/skills/implementing/scripts"
   cp "$ROOT/skills/implementing/scripts/phase-artifact-integrity.py" "$destination/skills/implementing/scripts/phase-artifact-integrity.py"
   cp "$ROOT/skills/implementing/scripts/phase_artifact_core.py" "$destination/skills/implementing/scripts/phase_artifact_core.py"
+  cp "$ROOT/skills/implementing/scripts/review_event_core.py" "$destination/skills/implementing/scripts/review_event_core.py"
 }
 
 invoke_validation_fixture_repo() {

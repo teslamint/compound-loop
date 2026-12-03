@@ -1515,6 +1515,690 @@ def reviewer_output(
     return json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode() + b"\n" + tail
 
 
+
+VRR_CASES = (
+    "vrr_real_ledger_shapes",
+    "vrr_object_fingerprint_key",
+    "vrr_unsupported_ledger_shape",
+    "vrr_event_unknown",
+    "vrr_event_started",
+    "vrr_chain_event_started",
+    "vrr_fix_event_rejected",
+    "vrr_null_source_rejected",
+    "vrr_external_cli_rejected",
+    "vrr_blocked_rereview",
+    "vrr_kind_subject_mismatch",
+    "vrr_ordinal_gap",
+    "vrr_legacy_source",
+    "vrr_result_digest_changed",
+    "vrr_result_not_owned",
+    "vrr_result_outside_events",
+    "vrr_ledger_inventory_forged",
+    "vrr_duplicate_fingerprint",
+    "vrr_fingerprint_charset",
+    "vrr_wrapper_link_mismatch",
+    "vrr_format_b_source_mismatch",
+    "vrr_format_b_identity_mismatch",
+    "vrr_format_b_manifest_mismatch",
+    "vrr_format_b_outcome_mismatch",
+    "vrr_unknown_wrapper_keys",
+    "vrr_duplicate_result_for_event",
+    "vrr_counts_not_derived",
+    "vrr_twin_identical",
+)
+
+VRR_DATE = "2026-08-23T00:00:00Z"
+VRR_TOTAL_KEYS = ("unit_passes", "fix_rounds", "final_passes", "standalone_passes", "findings_fixed", "findings_deferred")
+VRR_ZERO = len([])
+VRR_ONE = len(("x",))
+VRR_TWO = len(("x", "y"))
+VRR_STANDARD_ROWS = ({"fingerprint": "fp-a", "severity": "P2", "source": "structured"},)
+
+_VRR_MODULE = None
+
+
+def vr_module():
+    global _VRR_MODULE
+    if _VRR_MODULE is None:
+        spec = importlib.util.spec_from_file_location(
+            "vrr_review_event_core",
+            ROOT / "skills/release-loop/scripts/review_event_core.py",
+        )
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _VRR_MODULE = module
+    return _VRR_MODULE
+
+
+def vr_scalar(value):
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, dict):
+        return json.dumps(value, sort_keys=True, separators=(",", ":"))
+    return str(value)
+
+
+def vr_counts(**overrides):
+    counts = dict.fromkeys(VRR_TOTAL_KEYS, VRR_ZERO)
+    counts.update(overrides)
+    return counts
+
+
+def vr_derived(events, dispositions=VRR_ZERO):
+    counts = dict.fromkeys(VRR_TOTAL_KEYS, VRR_ZERO)
+    for event in events:
+        if event["state"] != "complete":
+            continue
+        key = {"unit": "unit_passes", "fix": "fix_rounds", "final": "final_passes", "standalone": "standalone_passes"}[str(event["kind"])]
+        counts[key] += VRR_ONE
+    counts["findings_fixed"] = dispositions
+    return counts
+
+
+def vr_event(head, event_id, **overrides):
+    kind, subject, ordinal = event_id.split(":")
+    event = {
+        "id": event_id,
+        "kind": kind,
+        "subject": subject,
+        "ordinal": int(ordinal),
+        "state": "complete",
+        "reviewed_head": head,
+        "result_path": None,
+        "result_sha256": None,
+        "outcome": None,
+        "finding_inventory": [],
+        "source_review_event": None,
+        "re_review_of": None,
+        "source_adoption_path": None,
+        "source_adoption_sha256": None,
+    }
+    event.update(overrides)
+    return event
+
+
+def vr_event_lines(event):
+    styles = event.get("_styles")
+    lines = ["  - id: " + str(event["id"])]
+    for key in (
+        "kind", "subject", "ordinal", "state", "reviewed_head", "result_path",
+        "result_sha256", "outcome",
+    ):
+        lines.append("    " + key + ": " + vr_scalar(event[key]))
+    inventory = list(event["finding_inventory"])
+    if not inventory:
+        lines.append("    finding_inventory: []")
+    else:
+        lines.append("    finding_inventory:")
+        for index, row in enumerate(inventory):
+            style = "block"
+            if isinstance(styles, list):
+                style = styles[min(index, len(styles) - VRR_ONE)]
+            elif styles:
+                style = str(styles)
+            if style == "flow":
+                assert isinstance(row["fingerprint"], str)
+                parts = [
+                    "fingerprint: " + vr_scalar(row["fingerprint"]),
+                    "severity: " + str(row["severity"]),
+                    "source: " + str(row["source"]),
+                ]
+                lines.append("      - {" + ", ".join(parts) + "}")
+            else:
+                lines.append("      - fingerprint: " + vr_scalar(row["fingerprint"]))
+                lines.append("        severity: " + str(row["severity"]))
+                lines.append("        source: " + str(row["source"]))
+    for key in ("source_review_event", "re_review_of", "source_adoption_path", "source_adoption_sha256"):
+        lines.append("    " + key + ": " + vr_scalar(event[key]))
+    return lines
+
+
+def vrr_ledger(path, events, dispositions, counts):
+    text = path.read_text(encoding="utf-8")
+    lines = text.split("\n")
+    closers = [index for index, line in enumerate(lines) if line == "---"]
+    if len(closers) < VRR_TWO:
+        raise AssertionError("progress frontmatter has no closing delimiter")
+    insertion = closers[VRR_ONE]
+    blocks = [
+        "review_counts:",
+        "  completeness: exact",
+        "  counting_started_at: " + VRR_DATE,
+    ]
+    blocks.extend("  %s: %s" % (key, counts[key]) for key in VRR_TOTAL_KEYS)
+    if not events:
+        blocks.append("review_events: []")
+    else:
+        blocks.append("review_events:")
+        for event in events:
+            blocks.extend(vr_event_lines(event))
+    if not dispositions:
+        blocks.append("finding_dispositions: []")
+    else:
+        blocks.append("finding_dispositions:")
+        for raw in dispositions:
+            blocks.extend(str(raw).split("\n"))
+    lines[insertion:insertion] = blocks
+    path.write_text("\n".join(lines), encoding="utf-8")
+
+
+def vr_publish_bytes(repo, path, relative, payload, cli):
+    source = path.parent / ".tmp" / (relative.replace("/", "-") + ".tmp")
+    source.parent.mkdir(parents=True, exist_ok=True)
+    if not source.exists():
+        source.write_bytes(payload)
+    result = publish_from_cli(repo, path, relative, payload, cli)
+    return str(result["sha256"]), str(result["target"])
+
+
+def vr_publish(
+    repo,
+    path,
+    cli,
+    event,
+    *,
+    fmt="A",
+    outcome="clean",
+    inventory=(),
+    header_rows=None,
+    manifest_rows=None,
+    manifest_mod=None,
+    header_mod=None,
+    relative=None,
+):
+    event_id = str(event["id"])
+    kind, subject, ordinal = event_id.split(":")
+    slug = "%s-%s-%s" % (kind, subject, ordinal)
+    if relative is None:
+        relative = "reviews/events/%s.md" % slug
+    manifest = {"schema": "review-body/v1", "outcome": outcome}
+    if fmt == "A":
+        manifest["finding_inventory"] = [dict(row) for row in inventory]
+        if manifest_rows is not None:
+            manifest["finding_inventory"] = [dict(row) for row in manifest_rows]
+    else:
+        manifest["findings"] = [
+            {"fingerprint": row["fingerprint"], "severity": row["severity"]}
+            for row in inventory
+        ]
+        if manifest_rows is not None:
+            manifest["findings"] = [dict(row) for row in manifest_rows]
+    if manifest_mod is not None:
+        manifest_mod(manifest)
+    body = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode() + b"\n"
+    if fmt == "A":
+        effective_header_rows = [dict(row) for row in inventory] if header_rows is None else [dict(row) for row in header_rows]
+        header = {
+            "schema": "review-result/v1",
+            "event_id": event_id,
+            "reviewed_head": event["reviewed_head"],
+            "outcome": outcome,
+            "finding_inventory": effective_header_rows,
+            "re_review_of": event["re_review_of"],
+            "body_length": len(body),
+            "body_sha256": hashlib.sha256(body).hexdigest(),
+        }
+    else:
+        if header_rows is None:
+            effective_header_rows = [
+                {
+                    "fingerprint": row["fingerprint"],
+                    "severity": row["severity"],
+                    "source": event_id,
+                }
+                for row in inventory
+            ]
+        else:
+            effective_header_rows = [dict(row) for row in header_rows]
+        header = {
+            "schema": "review-result/v1",
+            "event_id": event_id,
+            "reviewed_head": event["reviewed_head"],
+            "outcome": outcome,
+            "finding_inventory": effective_header_rows,
+            "re_review_of": event["re_review_of"],
+            "kind": kind,
+            "subject": subject,
+            "ordinal": int(ordinal),
+            "body_bytes": len(body),
+            "body_sha256": hashlib.sha256(body).hexdigest(),
+        }
+    if header_mod is not None:
+        header_mod(header)
+    wrapper = json.dumps(header, sort_keys=True, separators=(",", ":")).encode() + b"\n" + body
+    digest, target = vr_publish_bytes(repo, path, relative, wrapper, cli)
+    event["state"] = "complete"
+    event["result_path"] = target
+    event["result_sha256"] = digest
+    event["outcome"] = header.get("outcome")
+    event["finding_inventory"] = [dict(row) for row in header.get("finding_inventory", [])]
+    return digest
+
+
+def vr_expect(repo, path, cli, event_id, diagnostic, exact_message=None):
+    before = path.read_bytes()
+    try:
+        run_cli(
+            "verify-re-review",
+            "--repo", str(repo),
+            "--progress-path", path.relative_to(repo).as_posix(),
+            "--event", event_id,
+            cli=cli,
+        )
+    except Blocked as exc:
+        message = str(exc)
+    else:
+        raise AssertionError(f"{event_id} was not blocked")
+    assert message.startswith(diagnostic + ":"), message
+    if exact_message is not None:
+        assert message == exact_message, message
+    assert path.read_bytes() == before, "a blocked verification changed the ledger"
+    return message
+
+
+def vr_pair(context, **options):
+    fmt1 = options.pop("fmt1", "A")
+    fmt2 = options.pop("fmt2", "A")
+    inv1 = options.pop("inv1", VRR_STANDARD_ROWS)
+    inv2 = options.pop("inv2", ())
+    outcome1 = options.pop("outcome1", "actionable")
+    outcome2 = options.pop("outcome2", "clean")
+    publish1 = options.pop("publish1", None) or {}
+    publish2 = options.pop("publish2", None) or {}
+    first = vr_event(context.head, "unit:U1:1", outcome=outcome1)
+    second = vr_event(context.head, "unit:U1:2", outcome=outcome2, re_review_of="unit:U1:1")
+    vr_publish(context.repo, context.path, context.cli, first, fmt=fmt1, outcome=outcome1, inventory=inv1, **publish1)
+    vr_publish(context.repo, context.path, context.cli, second, fmt=fmt2, outcome=outcome2, inventory=inv2, **publish2)
+    return first, second
+
+
+class VrrContext:
+    def __init__(self, repo, path, cli):
+        self.repo = repo
+        self.path = path
+        self.cli = cli
+        self.head = git(repo, "rev-parse", "HEAD")
+
+
+def vrr_case_real_ledger_shapes(context):
+    first = vr_event(
+        context.head, "unit:U1:1", outcome="actionable",
+        finding_inventory=[
+            {"fingerprint": "fp-flow-a", "severity": "P2", "source": "structured"},
+            {"fingerprint": "fp-flow-b", "severity": "P3", "source": "outside-diff"},
+        ],
+        _styles=["flow", "flow"],
+    )
+    second = vr_event(
+        context.head, "unit:U1:2", outcome="actionable", re_review_of="unit:U1:1",
+        finding_inventory=[
+            {"fingerprint": "fp-block-a", "severity": "P1", "source": "review-body"},
+        ],
+        _styles=["block"],
+    )
+    dispositions = [
+        "  - fingerprint: fp-flow-a",
+        "    severity: P2",
+        "    status: deferred",
+        "    introduced_by: unit:U1:1",
+        "    resolved_by: unit:U1:2",
+        "    rationale: waited: for \"later\" review, 2026-Q4.",
+    ]
+    vrr_ledger(context.path, [first, second], dispositions, vr_derived([first, second], VRR_ONE))
+    text = context.path.read_text(encoding="utf-8")
+    module = vr_module()
+    ledger = module.parse_ledger(text)
+    assert ledger.text == text, "parse_ledger did not reproduce the input bytes"
+    assert ledger.events[VRR_ZERO]["finding_inventory"][VRR_ZERO]["source"] == "structured"
+    assert ledger.events[VRR_ONE]["finding_inventory"][VRR_ZERO]["fingerprint"] == "fp-block-a"
+    rationale = ledger.dispositions["fp-flow-a"].values["rationale"]
+    assert rationale == 'waited: for "later" review, 2026-Q4.', rationale
+
+
+def vrr_case_object_fingerprint_key(context):
+    module = vr_module()
+    spec = importlib.util.spec_from_file_location(
+        "vrr_external_review_state",
+        ROOT / "skills/shipping/scripts/external-review-state.py",
+    )
+    assert spec is not None and spec.loader is not None
+    external = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(external)
+    for payload in (
+        {"path": None, "line": None, "rule_id": None},
+        {"path": "src/calc.py", "line": 7, "rule_id": "adoption-aa"},
+    ):
+        assert module.JOINER == external.JOINER
+        assert module.fingerprint_key(payload) == external.fingerprint_key(payload), payload
+
+
+def vrr_case_unsupported_ledger_shape(context):
+    vrr_ledger(
+        context.path,
+        [],
+        [
+            "  - fingerprint: fp-a",
+            "    severity: P2",
+            "    status: deferred",
+            "    introduced_by: unit:U1:1",
+            "    resolved_by: unit:U1:1",
+            "    rationale: null",
+            "  # handwritten remark",
+        ],
+        vr_counts(findings_deferred=VRR_ONE),
+    )
+    message = vr_expect(context.repo, context.path, context.cli, "unit:U1:1", "progress-invalid")
+    assert "line " in message and ("#" in message or "comment" in message.lower()), message
+
+
+def vrr_case_event_unknown(context):
+    vrr_ledger(context.path, [], [], vr_counts())
+    vr_expect(context.repo, context.path, context.cli, "unit:U1:9", "event-unknown")
+
+
+def vrr_case_event_started(context):
+    first = vr_event(context.head, "unit:U1:1", outcome="actionable")
+    second = vr_event(context.head, "unit:U1:2", outcome="clean", re_review_of="unit:U1:1")
+    vr_publish(context.repo, context.path, context.cli, first, outcome="actionable", inventory=VRR_STANDARD_ROWS)
+    vr_publish(context.repo, context.path, context.cli, second, outcome="clean", inventory=())
+    second["state"] = "started"
+    vrr_ledger(context.path, [first, second], [], vr_derived([first], VRR_ZERO))
+    vr_expect(context.repo, context.path, context.cli, "unit:U1:2", "event-not-complete")
+
+
+def vrr_case_chain_event_started(context):
+    first, second = vr_pair(context)
+    first["state"] = "started"
+    vrr_ledger(context.path, [first, second], [], vr_derived([second], VRR_ZERO))
+    vr_expect(context.repo, context.path, context.cli, "unit:U1:2", "event-not-complete")
+
+
+def vrr_case_fix_event_rejected(context):
+    source = vr_event(context.head, "fix:U1:1", outcome="actionable")
+    verifier = vr_event(context.head, "fix:U1:2", re_review_of="fix:U1:1", outcome="clean")
+    vrr_ledger(context.path, [source, verifier], [], vr_counts(fix_rounds=VRR_TWO))
+    vr_expect(context.repo, context.path, context.cli, "fix:U1:2", "re-review-source-mismatch")
+
+
+def vrr_case_null_source_rejected(context):
+    verifier = vr_event(context.head, "unit:U1:1", outcome="clean")
+    vrr_ledger(context.path, [verifier], [], vr_counts(unit_passes=VRR_ONE))
+    vr_expect(context.repo, context.path, context.cli, "unit:U1:1", "re-review-source-mismatch")
+
+
+def vrr_case_external_cli_rejected(context):
+    verifier = vr_event(context.head, "standalone:external-cli:1", outcome="clean")
+    vrr_ledger(context.path, [verifier], [], vr_counts(standalone_passes=VRR_ONE))
+    vr_expect(context.repo, context.path, context.cli, "standalone:external-cli:1", "external-cli-unsupported")
+
+
+def vrr_case_blocked_rereview(context):
+    first, second = vr_pair(context, outcome2="blocked")
+    vrr_ledger(context.path, [first, second], [], vr_derived([first, second], VRR_ZERO))
+    vr_expect(context.repo, context.path, context.cli, "unit:U1:2", "re-review-blocked")
+
+
+def vrr_case_kind_subject_mismatch(context):
+    source = vr_event(context.head, "unit:U2:1", outcome="actionable")
+    verifier = vr_event(context.head, "unit:U1:2", re_review_of="unit:U2:1", outcome="clean")
+    vrr_ledger(context.path, [source, verifier], [], vr_counts(unit_passes=VRR_TWO))
+    vr_expect(context.repo, context.path, context.cli, "unit:U1:2", "re-review-source-mismatch")
+
+
+def vrr_case_ordinal_gap(context):
+    source = vr_event(context.head, "unit:U1:1", outcome="actionable")
+    verifier = vr_event(context.head, "unit:U1:2", re_review_of="unit:U1:1", outcome="clean")
+    phantom = vr_event(context.head, "unit:U1:4", outcome="clean")
+    vrr_ledger(
+        context.path, [source, verifier, phantom], [],
+        vr_derived([source, verifier, phantom], VRR_ZERO),
+    )
+    vr_expect(context.repo, context.path, context.cli, "unit:U1:2", "re-review-source-mismatch")
+
+
+def vrr_case_legacy_source(context):
+    first = vr_event(context.head, "unit:U1:1", outcome="actionable")
+    second = vr_event(context.head, "unit:U1:2", outcome="clean", re_review_of="unit:U1:1")
+    relative = "reviews/events/unit-U1-1.md"
+    legacy = json.dumps({"schema": "review-legacy-source-adoption/v1", "source_event": "unit:U1:1"}, sort_keys=True, separators=(",", ":")).encode() + b"\n"
+    digest, target = vr_publish_bytes(context.repo, context.path, relative, legacy, context.cli)
+    first["result_path"] = target
+    first["result_sha256"] = digest
+    vr_publish(context.repo, context.path, context.cli, second, outcome="clean", inventory=())
+    vrr_ledger(context.path, [first, second], [], vr_derived([first, second], VRR_ZERO))
+    vr_expect(context.repo, context.path, context.cli, "unit:U1:2", "legacy-source-unsupported")
+
+
+def vrr_case_result_digest_changed(context):
+    first, second = vr_pair(context)
+    target = context.repo / str(second["result_path"])
+    target.write_bytes(target.read_bytes() + b"tamper\n")
+    vrr_ledger(context.path, [first, second], [], vr_derived([first, second], VRR_ZERO))
+    vr_expect(
+        context.repo, context.path, context.cli, "unit:U1:2",
+        "review-event-integrity",
+        "review-event-integrity: completed review digest mismatch: unit:U1:2",
+    )
+
+
+def vrr_case_result_not_owned(context):
+    first, second = vr_pair(context)
+    journal_path = context.path.parent / ".phase-artifact-ownership.json"
+    journal = json.loads(journal_path.read_text(encoding="utf-8"))
+    root = context.path.parent.relative_to(context.repo)
+    relative = (context.repo / str(second["result_path"])).relative_to(context.repo / root).as_posix()
+    del journal["owned"][relative]
+    journal_path.write_text(json.dumps(journal, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8")
+    vrr_ledger(context.path, [first, second], [], vr_derived([first, second], VRR_ZERO))
+    vr_expect(context.repo, context.path, context.cli, "unit:U1:2", "review-event-integrity")
+
+
+def vrr_case_result_outside_events(context):
+    first = vr_event(context.head, "unit:U1:1", outcome="actionable")
+    second = vr_event(context.head, "unit:U1:2", outcome="clean", re_review_of="unit:U1:1")
+    vr_publish(context.repo, context.path, context.cli, first, outcome="actionable", inventory=VRR_STANDARD_ROWS)
+    vr_publish(context.repo, context.path, context.cli, second, outcome="clean", inventory=(), relative="evidence/rogue.md")
+    vrr_ledger(context.path, [first, second], [], vr_derived([first, second], VRR_ZERO))
+    vr_expect(context.repo, context.path, context.cli, "unit:U1:2", "review-event-integrity")
+
+
+def vrr_case_ledger_inventory_forged(context):
+    first, second = vr_pair(context)
+    second["finding_inventory"] = [{"fingerprint": "fp-forged", "severity": "P0", "source": "structured"}]
+    vrr_ledger(context.path, [first, second], [], vr_derived([first, second], VRR_ZERO))
+    vr_expect(context.repo, context.path, context.cli, "unit:U1:2", "review-event-integrity")
+
+
+def vrr_case_fingerprint_charset(context):
+    hostile_object = {"path": "calc.py", "line": None, "rule_id": "adoption-hostile"}
+    hostile = ({"fingerprint": hostile_object, "severity": "P2", "source": "structured"},)
+    first = vr_event(context.head, "unit:U1:1", outcome="actionable")
+    second = vr_event(context.head, "unit:U1:2", outcome="clean", re_review_of="unit:U1:1")
+    vr_publish(context.repo, context.path, context.cli, first, outcome="actionable", inventory=VRR_STANDARD_ROWS)
+    vr_publish(context.repo, context.path, context.cli, second, outcome="clean", inventory=hostile)
+    second["finding_inventory"] = [dict(hostile[VRR_ZERO])]
+    vrr_ledger(context.path, [first, second], [], vr_derived([first, second], VRR_ZERO))
+    vr_expect(context.repo, context.path, context.cli, "unit:U1:2", "review-event-integrity")
+
+
+def vrr_case_wrapper_link_mismatch(context):
+    first = vr_event(context.head, "unit:U1:1", outcome="actionable")
+    second = vr_event(context.head, "unit:U1:2", outcome="clean", re_review_of="unit:U1:1")
+    vr_publish(context.repo, context.path, context.cli, first, outcome="actionable", inventory=VRR_STANDARD_ROWS)
+    vr_publish(
+        context.repo, context.path, context.cli, second, outcome="clean", inventory=(),
+        header_mod=lambda header: header.__setitem__("re_review_of", None),
+    )
+    second["re_review_of"] = "unit:U1:1"
+    vrr_ledger(context.path, [first, second], [], vr_derived([first, second], VRR_ZERO))
+    vr_expect(context.repo, context.path, context.cli, "unit:U1:2", "review-event-integrity")
+
+
+def vrr_case_format_b_source_mismatch(context):
+    first = vr_event(context.head, "unit:U1:1", outcome="actionable")
+    second = vr_event(context.head, "unit:U1:2", outcome="clean", re_review_of="unit:U1:1")
+    vr_publish(context.repo, context.path, context.cli, first, outcome="actionable", inventory=VRR_STANDARD_ROWS)
+    hostile = [{"fingerprint": "fp-a", "severity": "P2", "source": "unit:U1:1"}]
+    vr_publish(
+        context.repo, context.path, context.cli, second, fmt="B", outcome="clean",
+        inventory=VRR_STANDARD_ROWS, header_rows=hostile,
+    )
+    vrr_ledger(context.path, [first, second], [], vr_derived([first, second], VRR_ZERO))
+    vr_expect(context.repo, context.path, context.cli, "unit:U1:2", "review-event-integrity")
+
+
+def vrr_case_format_b_identity_mismatch(context):
+    first = vr_event(context.head, "unit:U1:1", outcome="actionable")
+    second = vr_event(context.head, "unit:U1:2", outcome="clean", re_review_of="unit:U1:1")
+    vr_publish(context.repo, context.path, context.cli, first, outcome="actionable", inventory=VRR_STANDARD_ROWS)
+    vr_publish(
+        context.repo, context.path, context.cli, second, fmt="B", outcome="clean",
+        inventory=(), header_mod=lambda header: header.__setitem__("subject", "OTHER"),
+    )
+    vrr_ledger(context.path, [first, second], [], vr_derived([first, second], VRR_ZERO))
+    vr_expect(context.repo, context.path, context.cli, "unit:U1:2", "review-event-integrity")
+
+
+def vrr_case_format_b_manifest_mismatch(context):
+    first = vr_event(context.head, "unit:U1:1", outcome="actionable")
+    second = vr_event(context.head, "unit:U1:2", outcome="clean", re_review_of="unit:U1:1")
+    vr_publish(context.repo, context.path, context.cli, first, outcome="actionable", inventory=VRR_STANDARD_ROWS)
+    vr_publish(
+        context.repo, context.path, context.cli, second, fmt="B", outcome="clean",
+        inventory=VRR_STANDARD_ROWS, manifest_rows=[],
+    )
+    vrr_ledger(context.path, [first, second], [], vr_derived([first, second], VRR_ZERO))
+    vr_expect(context.repo, context.path, context.cli, "unit:U1:2", "review-event-integrity")
+
+
+def vrr_case_format_b_outcome_mismatch(context):
+    first = vr_event(context.head, "unit:U1:1", outcome="actionable")
+    second = vr_event(context.head, "unit:U1:2", outcome="clean", re_review_of="unit:U1:1")
+    vr_publish(context.repo, context.path, context.cli, first, outcome="actionable", inventory=VRR_STANDARD_ROWS)
+    vr_publish(
+        context.repo, context.path, context.cli, second, fmt="B", outcome="clean", inventory=(),
+        manifest_mod=lambda manifest: manifest.__setitem__("outcome", "blocked"),
+    )
+    vrr_ledger(context.path, [first, second], [], vr_derived([first, second], VRR_ZERO))
+    vr_expect(context.repo, context.path, context.cli, "unit:U1:2", "review-event-integrity")
+
+
+def vrr_case_unknown_wrapper_keys(context):
+    first = vr_event(context.head, "unit:U1:1", outcome="actionable")
+    second = vr_event(context.head, "unit:U1:2", outcome="clean", re_review_of="unit:U1:1")
+    vr_publish(context.repo, context.path, context.cli, first, outcome="actionable", inventory=VRR_STANDARD_ROWS)
+    vr_publish(
+        context.repo, context.path, context.cli, second, outcome="clean", inventory=(),
+        header_mod=lambda header: header.__setitem__("surprise", VRR_ONE),
+    )
+    vrr_ledger(context.path, [first, second], [], vr_derived([first, second], VRR_ZERO))
+    vr_expect(context.repo, context.path, context.cli, "unit:U1:2", "review-event-integrity")
+
+
+def vrr_case_duplicate_result_for_event(context):
+    first, second = vr_pair(context)
+    original = (context.repo / str(second["result_path"])).read_bytes()
+    vr_publish_bytes(context.repo, context.path, "reviews/duplicate-unit-U1-2.md", original, context.cli)
+    vrr_ledger(context.path, [first, second], [], vr_derived([first, second], VRR_ZERO))
+    vr_expect(context.repo, context.path, context.cli, "unit:U1:2", "review-event-conflict")
+
+
+def vrr_case_counts_not_derived(context):
+    first, second = vr_pair(context)
+    vrr_ledger(
+        context.path, [first, second], [],
+        vr_counts(unit_passes=VRR_ONE, fix_rounds=VRR_ONE),
+    )
+    message = vr_expect(context.repo, context.path, context.cli, "unit:U1:2", "counts-not-derived")
+    assert "unit_passes" in message, message
+
+
+def vrr_case_duplicate_fingerprint(context):
+    module_free_repo = new_repo(context.repo.parent, context.repo.name + "-dupa")
+    path_a = initialize(module_free_repo, "alpha")
+    ctx_a = VrrContext(module_free_repo, path_a, context.cli)
+    doubled = (
+        {"fingerprint": "fp-dup", "severity": "P2", "source": "structured"},
+        {"fingerprint": "fp-dup", "severity": "P3", "source": "structured"},
+    )
+    first = vr_event(ctx_a.head, "unit:U1:1", outcome="actionable")
+    second = vr_event(ctx_a.head, "unit:U1:2", outcome="clean", re_review_of="unit:U1:1")
+    vr_publish(ctx_a.repo, ctx_a.path, ctx_a.cli, first, outcome="actionable", inventory=VRR_STANDARD_ROWS)
+    vr_publish(ctx_a.repo, ctx_a.path, ctx_a.cli, second, outcome="clean", inventory=doubled)
+    vrr_ledger(ctx_a.path, [first, second], [], vr_derived([first, second], VRR_ZERO))
+    vr_expect(ctx_a.repo, ctx_a.path, ctx_a.cli, "unit:U1:2", "review-event-integrity")
+
+    repo_b = new_repo(context.repo.parent, context.repo.name + "-dupb")
+    path_b = initialize(repo_b, "alpha")
+    ctx_b = VrrContext(repo_b, path_b, context.cli)
+    first_b = vr_event(ctx_b.head, "unit:U1:1", outcome="actionable")
+    second_b = vr_event(ctx_b.head, "unit:U1:2", outcome="clean", re_review_of="unit:U1:1")
+    vr_publish(ctx_b.repo, ctx_b.path, ctx_b.cli, first_b, outcome="actionable", inventory=VRR_STANDARD_ROWS)
+    vr_publish(ctx_b.repo, ctx_b.path, ctx_b.cli, second_b, fmt="B", outcome="clean", inventory=doubled)
+    vrr_ledger(ctx_b.path, [first_b, second_b], [], vr_derived([first_b, second_b], VRR_ZERO))
+    vr_expect(ctx_b.repo, ctx_b.path, ctx_b.cli, "unit:U1:2", "review-event-integrity")
+
+
+def vrr_case_twin_identical():
+    release = (ROOT / "skills/release-loop/scripts/review_event_core.py").read_bytes()
+    implementing = (ROOT / "skills/implementing/scripts/review_event_core.py").read_bytes()
+    assert release == implementing, "review_event_core.py copies drifted"
+    result = subprocess.run(
+        ("bash", "scripts/test-plan-consumer-portability.sh"),
+        cwd=ROOT,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    assert result.returncode == VRR_ZERO, result.stdout + result.stderr
+
+
+VRR_HANDLERS = {
+    "vrr_real_ledger_shapes": vrr_case_real_ledger_shapes,
+    "vrr_object_fingerprint_key": vrr_case_object_fingerprint_key,
+    "vrr_unsupported_ledger_shape": vrr_case_unsupported_ledger_shape,
+    "vrr_event_unknown": vrr_case_event_unknown,
+    "vrr_event_started": vrr_case_event_started,
+    "vrr_chain_event_started": vrr_case_chain_event_started,
+    "vrr_fix_event_rejected": vrr_case_fix_event_rejected,
+    "vrr_null_source_rejected": vrr_case_null_source_rejected,
+    "vrr_external_cli_rejected": vrr_case_external_cli_rejected,
+    "vrr_blocked_rereview": vrr_case_blocked_rereview,
+    "vrr_kind_subject_mismatch": vrr_case_kind_subject_mismatch,
+    "vrr_ordinal_gap": vrr_case_ordinal_gap,
+    "vrr_legacy_source": vrr_case_legacy_source,
+    "vrr_result_digest_changed": vrr_case_result_digest_changed,
+    "vrr_result_not_owned": vrr_case_result_not_owned,
+    "vrr_result_outside_events": vrr_case_result_outside_events,
+    "vrr_ledger_inventory_forged": vrr_case_ledger_inventory_forged,
+    "vrr_duplicate_fingerprint": vrr_case_duplicate_fingerprint,
+    "vrr_fingerprint_charset": vrr_case_fingerprint_charset,
+    "vrr_wrapper_link_mismatch": vrr_case_wrapper_link_mismatch,
+    "vrr_format_b_source_mismatch": vrr_case_format_b_source_mismatch,
+    "vrr_format_b_identity_mismatch": vrr_case_format_b_identity_mismatch,
+    "vrr_format_b_manifest_mismatch": vrr_case_format_b_manifest_mismatch,
+    "vrr_format_b_outcome_mismatch": vrr_case_format_b_outcome_mismatch,
+    "vrr_unknown_wrapper_keys": vrr_case_unknown_wrapper_keys,
+    "vrr_duplicate_result_for_event": vrr_case_duplicate_result_for_event,
+    "vrr_counts_not_derived": vrr_case_counts_not_derived,
+}
+
+
+def run_vrr_case(name, tmp):
+    if name == "vrr_twin_identical":
+        vrr_case_twin_identical()
+        return
+    handler = VRR_HANDLERS[name]
+    for endpoint, cli in (("release", CLI), ("implementing", IMPLEMENTING_CLI)):
+        repo = new_repo(tmp, f"{endpoint}-{name}")
+        path = initialize(repo, "alpha")
+        handler(VrrContext(repo, path, cli))
+
 class ReviewFixture:
     SOURCE_KINDS = frozenset(("unit", "final", "standalone"))
 
@@ -9043,6 +9727,8 @@ def run_case(name: str) -> None:
                     assert "verifying re-review" in str(exc), str(exc)
                 else:
                     raise AssertionError("source review marked its own finding fixed")
+        elif name in VRR_CASES:
+            run_vrr_case(name, tmp)
         else:
             raise AssertionError(f"unknown case: {name}")
         write_matrix_observation(name, repo, matrix_pre_state, sent, before)
@@ -9051,11 +9737,11 @@ def run_case(name: str) -> None:
 if CASE == "scope":
     selected = CASES
 elif CASE == "all":
-    selected = CASES + REVIEW_CASES + HISTORY_CASES + RETRO_CASES + MATRIX_PROBE_CASES
+    selected = CASES + REVIEW_CASES + VRR_CASES + HISTORY_CASES + RETRO_CASES + MATRIX_PROBE_CASES
 elif CASE == "consumers":
     selected = CONSUMER_CASES
 elif CASE == "reviews":
-    selected = REVIEW_CASES
+    selected = REVIEW_CASES + VRR_CASES
 elif CASE == "history":
     selected = HISTORY_CASES
 elif CASE == "retro":
@@ -9072,7 +9758,7 @@ elif CASE == "full_validation_gate":
         raise SystemExit(1)
     print("ok:   [run-artifact-integrity] full_lifecycle")
     raise SystemExit(0)
-elif CASE in CASES + REVIEW_CASES + HISTORY_CASES + RETRO_CASES + LIFECYCLE_CASES + MATRIX_PROBE_CASES:
+elif CASE in CASES + REVIEW_CASES + VRR_CASES + HISTORY_CASES + RETRO_CASES + LIFECYCLE_CASES + MATRIX_PROBE_CASES:
     selected = (CASE,)
 else:
     print("usage: bash scripts/test-run-artifact-integrity.sh <scope|all|consumers|reviews|history|retro|lifecycle|full_validation_gate|case>", file=sys.stderr)
