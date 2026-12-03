@@ -81,14 +81,13 @@ when the review never ran.
    review the new head fresh, and publish the verbatim reviewer output
    through the packaged phase publisher, which validates the wrapper against
    the body manifest and persists the final SHA-256.
-4. A verifying re-review operation is not currently available as a packaged
-   operation in this repository. The generic disposition operation rejects
-   `fixed`, and no other packaged writer can record it. Until the missing
-   operation is implemented (`ROADMAP.md` carry-forward row "Review re-review
-   verification must be executable"), stop this recovery flow before
-   attempting to mark findings fixed or restore the Ship gate.
-   Preserve the source worktree and its ledger unchanged. Do not hand-author
-   `fixed` or define an alternate transfer or verification procedure.
+4. The packaged verifying re-review operation records `fixed`:
+
+   ```
+   python3 "$release_loop_skill_root/scripts/run-artifact-integrity.py" verify-re-review --repo . --progress-path <progress_path> --event <id>
+   ```
+
+   The `implementing` mirror `phase-artifact-integrity.py verify-re-review` behaves the same. Trust rests only on a complete sealed chain of one kind and subject, both sealed inventories, and the absence of each finding from the re-review inventory. The operation judges each finding on its own, then writes the rows, the derived counters, and the Log line in one atomic edit. It never reconciles invented or repaired state. `external-cli` and legacy-adopted chains still have no packaged path to `fixed`, so the stop rule still applies to them.
 5. Derive counters; never compute them. After the rebuilt chain, derived
    totals reflected the real state (`final_passes: 2`, `findings_fixed: 2`)
    without anyone incrementing a field.
@@ -98,15 +97,18 @@ when the review never ran.
    synthetic attempt tempting.
 7. Recovering from a discovered manual edit: do not finish or transfer the
    synthetic state. Preserve the source worktree and its ledger unchanged.
-   The packaged re-review verification operation is not yet available; stop
-   before trying to mark findings fixed or restore the Ship gate. See the
-   same `ROADMAP.md` carry-forward row.
+   Restart from the pre-edit ledger and build the new-head chain only through
+   the packaged allocation and publication operations. Establish genuine
+   dispositions with the packaged `verify-re-review` operation (§4). Never
+   reconstruct `fixed` from the fabricated state; escalate whenever the chain
+   cannot be proven genuine.
 
-**Current status:** the linked re-review cannot currently be completed through
-packaged operations. The source event, new-head review, and published wrapper
-do not authorize writing `fixed`; preserve the source worktree and stop before
-restoring the exact-head review gate. Resume only after that ROADMAP row's
-operation is implemented.
+**Current status:** the packaged `verify-re-review` operation implements this
+recovery path for structured, review-body, and outside-diff sources. A genuine
+reconstructed chain therefore earns honest `fixed` rows. Discard any synthetic
+state and rebuild the chain through packaged allocations before marking
+findings fixed. `external-cli` and legacy-adopted chains still have no packaged
+path to `fixed`; for them the stop rule still governs.
 
 ## Why This Matters
 
