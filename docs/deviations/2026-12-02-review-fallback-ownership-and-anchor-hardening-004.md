@@ -533,7 +533,13 @@ Normative for this loop:
     `record` treated the empty string as an allowed fallback and an
     `unavailable` probe passed on `fallback_used: true`. Because `record`
     and `check` refuse a plan that fails `validate`, the empty declaration
-    now stops the gate. Case `empty-fallback-rejected`.
+    now stops the gate. Case `empty-fallback-rejected`. A trailing comment
+    is not part of the declaration either: `validate`, `record`, and the
+    drift comparison read the fallback after removing a `#` comment that
+    starts the value or follows whitespace. `none   # no fallback` is
+    therefore `none` (no `fallback_used`), a comment-only value is empty,
+    and a `#` inside text, as in `issue #36`, is kept. The verifying review
+    `final:branch:12` found this. Case `fallback-comment-is-not-a-declaration`.
 
 27. **Refused `bind` row has no schema-sanctioned close (no edit).**
     Reviewed for the `refused-bind-row-left-started` finding from
@@ -726,7 +732,7 @@ Added to `scripts/test-probe-gate.sh`:
 | `final:branch:6` (red on `6335789`) | `current-unit-before-gate-pass`; control `dispatch-line-with-current-unit-late`; `unbriefed` now marks dispatch with a Log line instead of `current_unit` |
 | PR #49 round 3 (red on `f109f94`) | `owner-stamped-late` (replaces `owner-stamped-not-late`), `owner-anchor-not-marked-late`, `record-steps-legacy-without-digest`; control `owner-recorded-before-brief-passes` (green on `f109f94`); `owner-missing-probe`, the `owner-*` outcome cases, and `audit-owner-row-shows-invalid-record` reorder recording before the brief and drop `owner_stamped` assertions |
 | PR #49 round 4 (red on `d801f47`) | `record-fallback-drift`, `record-fallback-legacy-without-field`; control `record-match-ignores-fallback-change` (green on `d801f47`) |
-| CodeRabbit on `baf97a2` (red on `baf97a2`) | `empty-fallback-rejected` |
+| CodeRabbit on `baf97a2` and `final:branch:12` (red on `baf97a2` and `37c1918`) | `empty-fallback-rejected`, `fallback-comment-is-not-a-declaration` |
 
 Cross-cutting gates: `bash scripts/test-external-review-fallback.sh`,
 `bash scripts/test-probe-gate.sh`,
