@@ -1,6 +1,6 @@
 ---
 title: Packaged verifying re-review operation
-status: draft
+status: approved
 date: 2026-12-03
 schema: spec/v1
 ---
