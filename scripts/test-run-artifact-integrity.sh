@@ -1573,6 +1573,10 @@ VRR_CASES = (
     "vrr_dir_fsync_failure",
     "vrr_unreadable_owned_result",
     "vrr_unreadable_owned_result_outside_events",
+    "vrr_unreadable_events_subdir",
+    "vrr_events_symlink_owned",
+    "vrr_events_non_regular_owned",
+    "vrr_events_guarded_owned",
     "vrr_twin_identical",
 )
 
@@ -2285,39 +2289,120 @@ def vrr_case_dir_fsync_failure(context):
     assert "status: fixed" in written, "the replaced ledger does not hold the new rows"
     payload = vrr_succeed(context, "unit:U1:2")
     vrr_answer(payload, "unit:U1:2", "unit:U1:1", ["fp-a"], [], state="unchanged")
+    unchanged = context.path.read_bytes()
+    try:
+        vrr_succeed(
+            context, "unit:U1:2",
+            environment_overrides={"REVIEW_EVENT_TEST_FAIL": "fail-dir-fsync"},
+        )
+    except Blocked as exc:
+        replay_message = str(exc)
+    else:
+        raise AssertionError("an injected replay directory sync failure was accepted")
+    assert replay_message.startswith("progress-invalid: "), replay_message
+    assert "ledger unchanged; directory sync failed" in replay_message, replay_message
+    assert context.path.read_bytes() == unchanged, "a failed replay sync changed the ledger"
+
+
+VRR_COMPETING_WRAPPER = b'{"schema":"review-result/v1","event_id":"unit:U1:1"}\n'
+
+
+def vrr_own_relative(context, relative, digest):
+    journal_path = context.path.parent / ".phase-artifact-ownership.json"
+    journal = json.loads(journal_path.read_text(encoding="utf-8"))
+    journal["owned"][relative] = digest
+    journal_path.write_text(json.dumps(journal, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8")
+
+
+def vrr_owned_wrapper(context, relative):
+    target = context.path.parent / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(VRR_COMPETING_WRAPPER)
+    vrr_own_relative(context, relative, hashlib.sha256(VRR_COMPETING_WRAPPER).hexdigest())
+    return target
 
 
 def vrr_owned_unreadable(context, relative):
-    journal_path = context.path.parent / ".phase-artifact-ownership.json"
-    journal = json.loads(journal_path.read_text(encoding="utf-8"))
-    target = context.path.parent / relative
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(b'{"schema":"review-result/v1","event_id":"unit:U1:1"}\n')
-    journal["owned"][relative] = hashlib.sha256(target.read_bytes()).hexdigest()
-    journal_path.write_text(json.dumps(journal, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8")
+    target = vrr_owned_wrapper(context, relative)
     target.chmod(0)
     return target
 
 
-def vrr_case_unreadable_owned_result(context):
-    if os.geteuid() == 0:
-        return
+def vrr_competing_scaffold(context):
     first, second = vr_pair(context)
     vrr_ledger(context.path, [first, second], [], vr_derived([first, second], VRR_ZERO))
-    relative = "reviews/events/unit-U1-extra.md"
-    target = vrr_owned_unreadable(context, relative)
+
+
+def vrr_expect_owned_block(context, relative, reason):
     before = context.path.read_bytes()
-    try:
-        result = vrr_run_direct(context, "unit:U1:2")
-    finally:
-        target.chmod(0o600)
+    result = vrr_run_direct(context, "unit:U1:2")
     assert result.returncode == 1, result.returncode
     assert result.stdout == "", result.stdout
     line = result.stderr.rstrip("\n")
     assert line.startswith("review-event-integrity: "), line
     assert "\n" not in line, line
+    assert reason in line, line
     assert relative in line, line
     assert context.path.read_bytes() == before, "a blocked verification changed the ledger"
+
+
+def vrr_case_unreadable_owned_result(context):
+    if os.geteuid() == 0:
+        return
+    vrr_competing_scaffold(context)
+    relative = "reviews/events/unit-U1-extra.md"
+    target = vrr_owned_unreadable(context, relative)
+    try:
+        vrr_expect_owned_block(context, relative, "owned result is unreadable:")
+    finally:
+        target.chmod(0o600)
+
+
+def vrr_case_unreadable_events_subdir(context):
+    if os.geteuid() == 0:
+        return
+    vrr_competing_scaffold(context)
+    relative = "reviews/events/dup/unit-U1-extra.md"
+    target = vrr_owned_wrapper(context, relative)
+    container = target.parent
+    container.chmod(0)
+    try:
+        vrr_expect_owned_block(context, relative, "owned result is unreadable:")
+    finally:
+        container.chmod(0o700)
+
+
+def vrr_case_events_symlink_owned(context):
+    vrr_competing_scaffold(context)
+    genuine = context.path.parent / "reviews/events/hidden-genuine.md"
+    genuine.parent.mkdir(parents=True, exist_ok=True)
+    genuine.write_bytes(VRR_COMPETING_WRAPPER)
+    relative = "reviews/events/linked-extra.md"
+    link = context.path.parent / relative
+    link.symlink_to(os.path.relpath(genuine, link.parent))
+    vrr_own_relative(context, relative, hashlib.sha256(VRR_COMPETING_WRAPPER).hexdigest())
+    vrr_expect_owned_block(context, relative, "owned result is a symbolic link:")
+
+
+def vrr_case_events_non_regular_owned(context):
+    vrr_competing_scaffold(context)
+    relative = "reviews/events/directory-extra.md"
+    target = context.path.parent / relative
+    target.mkdir(parents=True, exist_ok=True)
+    vrr_own_relative(context, relative, hashlib.sha256(b"").hexdigest())
+    vrr_expect_owned_block(context, relative, "owned result is not a regular file:")
+
+
+def vrr_case_events_guarded_owned(context):
+    vrr_competing_scaffold(context)
+    stash = context.path.parent / "parked-results"
+    stash.mkdir(parents=True, exist_ok=True)
+    (stash / "buried-wrapper.md").write_bytes(VRR_COMPETING_WRAPPER)
+    pivot = context.path.parent / "reviews/events/pivot"
+    pivot.symlink_to(stash, target_is_directory=True)
+    relative = "reviews/events/pivot/buried-wrapper.md"
+    vrr_own_relative(context, relative, hashlib.sha256(VRR_COMPETING_WRAPPER).hexdigest())
+    vrr_expect_owned_block(context, relative, "owned result crosses the artifact boundary:")
 
 
 def vrr_case_unreadable_owned_result_outside_events(context):
@@ -2881,6 +2966,10 @@ VRR_HANDLERS = {
     "vrr_dir_fsync_failure": vrr_case_dir_fsync_failure,
     "vrr_unreadable_owned_result": vrr_case_unreadable_owned_result,
     "vrr_unreadable_owned_result_outside_events": vrr_case_unreadable_owned_result_outside_events,
+    "vrr_unreadable_events_subdir": vrr_case_unreadable_events_subdir,
+    "vrr_events_symlink_owned": vrr_case_events_symlink_owned,
+    "vrr_events_non_regular_owned": vrr_case_events_non_regular_owned,
+    "vrr_events_guarded_owned": vrr_case_events_guarded_owned,
 }
 
 

@@ -40,13 +40,23 @@ change observable behavior or depart from the spec text.
    `state: unchanged` and syncs the directory before it returns. New case
    `vrr_dir_fsync_failure`, through the test-only hook value `fail-dir-fsync`,
    gated like `after-parse`.
-3. **Unreadable owned file (finding 12).** An owned file under
-   `reviews/events/` that cannot be read blocks with
-   `review-event-integrity: owned result is unreadable: <relative path>`,
-   because it could be a second wrapper for a checked event. An unreadable
-   owned file anywhere else is still skipped, so one unrelated bad file cannot
-   block every run. New cases `vrr_unreadable_owned_result` and
-   `vrr_unreadable_owned_result_outside_events` (both skipped when run as
+3. **Examining owned entries (CodeRabbit minor finding).** An owned path under
+   `reviews/events/` that the scan cannot positively recognize as a foreign
+   wrapper blocks with `review-event-integrity` and a reason that names the
+   relative path, because it could conceal a second wrapper for a checked
+   event. The blocked reasons are: the path fails the artifact guard
+   (`owned result crosses the artifact boundary`); it is a symbolic link
+   (`owned result is a symbolic link`); it is not a regular file
+   (`owned result is not a regular file`); or it cannot be queried or read
+   (`owned result is unreadable`), including one inside an unsearchable
+   subdirectory. Under `reviews/events/` the scan still skips an entry whose
+   first line is not JSON, whose header is not a `review-result/v1` wrapper,
+   or whose event id is not watched. Owned paths outside `reviews/events/`
+   keep the former skip-everything behaviour, so one unrelated bad file
+   cannot block every run. New cases `vrr_unreadable_owned_result`,
+   `vrr_unreadable_events_subdir`, `vrr_events_symlink_owned`,
+   `vrr_events_non_regular_owned`, `vrr_events_guarded_owned` and
+   `vrr_unreadable_owned_result_outside_events` (three are skipped when run as
    root).
 
 Test-only tightening with no behavior change: blocked runs assert exit code 1;

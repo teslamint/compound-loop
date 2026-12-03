@@ -1351,21 +1351,53 @@ def verify_re_review(repo, progress_relative: str, event_id: str) -> Dict[str, o
     watched = {str(participant["id"]): str(participant["id"]) for participant in chain}
     owned = journal.get("owned", {})
     assert isinstance(owned, dict)
+    repository = Path(repo)
+    events_root = repository.joinpath(*PurePosixPath(root).parts)
     for relative, digest in owned.items():
         candidate = PurePosixPath(relative)
         if candidate.is_absolute() or ".." in candidate.parts:
             continue
+        under_events = candidate.parts[:2] == ("reviews", "events")
+        # Inspect the leaf before guarding the path: guard() rejects any
+        # symlink component, so classifying the entry first lets the reason
+        # name the leaf type that hid a competing wrapper.
         try:
-            owned_path = guard(repo, f"{root}/{relative}", root)
-        except ArtifactBlocked:
+            inspected = os.lstat(events_root.joinpath(*candidate.parts))
+        except OSError as exc:
+            if under_events:
+                raise ReviewBlocked(
+                    "review-event-integrity",
+                    f"owned result is unreadable: {relative}",
+                ) from exc
             continue
-        if owned_path.is_symlink() or not owned_path.is_file():
+        if stat.S_ISLNK(inspected.st_mode):
+            if under_events:
+                raise ReviewBlocked(
+                    "review-event-integrity",
+                    f"owned result is a symbolic link: {relative}",
+                )
+            continue
+        if not stat.S_ISREG(inspected.st_mode):
+            if under_events:
+                raise ReviewBlocked(
+                    "review-event-integrity",
+                    f"owned result is not a regular file: {relative}",
+                )
+            continue
+        try:
+            owned_path = guard(repository, f"{root}/{relative}", root)
+        except ArtifactBlocked as exc:
+            if under_events:
+                raise ReviewBlocked(
+                    "review-event-integrity",
+                    f"owned result crosses the artifact boundary: {relative}",
+                ) from exc
             continue
         try:
             with owned_path.open("rb") as handle:
                 first = handle.readline()
         except OSError as exc:
-            if PurePosixPath(relative).parts[:2] == ("reviews", "events"):
+            if under_events:
                 raise ReviewBlocked(
                     "review-event-integrity",
                     f"owned result is unreadable: {relative}",
