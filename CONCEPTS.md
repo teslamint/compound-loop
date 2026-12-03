@@ -101,6 +101,7 @@ Shared vocabulary for this repo. One canonical term per concept; definitions sta
 - **Local review fallback** — the explicit transition from a stuck external review to a supported local reviewer bound to the exact reviewed revision. It produces its own immutable evidence (revision, command, completion result, findings, dispositions) and is invalidated when the revision changes. A fallback that fails, is unavailable, or returns an incomplete result is never a completed review and never a waiver.
 - **Incomplete review** — a local review run that exits without a completion marker, or with an empty findings block and no zero-findings marker. A gate-only outcome: it blocks, and is never promoted to clean.
 - **Evidence record** — one immutable artifact per observation attempt (a local review or a planned probe) that binds the observed subject revision, the command or procedure, the raw outcome, and the derived status. Written by the executing script, so a later reader cannot relabel what was observed.
+- **Format owner** — the single executor responsible for turning a record's computed values into its persisted text, where downstream interpreters depend on that text's grammar. Owning both derivation and emission makes missing or reshaped fields unreachable; separating the two reduces the grammar to a courtesy extended to copiers. *Avoid: log template* — a template spreads grammatical duty across everyone who imitates it.
 
 ## Planned probes
 

@@ -2,7 +2,7 @@
 schema: deviation/v1
 title: Decide and the probe anchor consult owned bytes instead of caller-editable ledger copies
 date: 2026-12-02
-status: proposed
+status: accepted
 ---
 
 # Decide and the probe anchor consult owned bytes instead of caller-editable ledger copies
