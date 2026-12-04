@@ -1121,10 +1121,15 @@ def _newest_complete_event(
     ledger: Ledger,
     event: Dict[str, object],
 ) -> Optional[Dict[str, object]]:
-    """Return the highest-ordinal complete event of the same kind and subject."""
+    """Return the highest-ordinal complete, unblocked event of the same kind and subject.
+
+    A blocked review certifies nothing and carries an empty inventory, so letting
+    it govern would hide an older re-review that still reports a finding.
+    """
     contenders = [
         candidate for candidate in ledger.events
         if candidate["state"] == "complete"
+        and str(candidate["outcome"]) != "blocked"
         and candidate["kind"] == event["kind"]
         and candidate["subject"] == event["subject"]
     ]

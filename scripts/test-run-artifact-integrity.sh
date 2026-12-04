@@ -1568,10 +1568,12 @@ VRR_CASES = (
     "vrr_regressed_finding",
     "vrr_superseded_rereview",
     "vrr_superseded_partial",
+    "vrr_superseded_blocked_newest",
     "vrr_superseded_replay_after_regression",
     "vrr_superseded_replay_protected",
     "vrr_sealed_result_helper",
     "vrr_inline_empty_then_rows",
+    "vrr_inline_empty_review_events_then_rows",
     "vrr_replay_unchanged",
     "vrr_resume_leftover_tmp",
     "vrr_none_fixed",
@@ -2180,6 +2182,24 @@ def vrr_case_superseded_partial(context):
     vrr_verify_written(context, "unit:U1:2", expected, superseded=["fp-a"])
 
 
+def vrr_case_superseded_blocked_newest(context):
+    spotted = VRR_STANDARD_ROWS
+    events = vrr_series(context, [
+        ("actionable", spotted),
+        ("clean", ()),
+        ("actionable", spotted),
+        ("blocked", ()),
+    ])
+    vrr_ledger(context.path, events, [], vr_derived(events, VRR_ZERO))
+    before = context.path.read_bytes()
+    payload = vrr_succeed(context, "unit:U1:2")
+    vrr_answer(
+        payload, "unit:U1:2", "unit:U1:1", [], [],
+        state="none-fixed", superseded=["fp-a"],
+    )
+    assert context.path.read_bytes() == before, "a blocked newest event hid a superseding review"
+
+
 def vrr_case_superseded_replay_after_regression(context):
     spotted = VRR_STANDARD_ROWS
     events = vrr_series(context, [
@@ -2255,6 +2275,17 @@ def vrr_case_inline_empty_then_rows(context):
     smuggled = text[:offset] + vrr_fixed_row("fp-shadow") + text[offset:]
     context.path.write_text(smuggled, encoding="utf-8")
     vr_expect(context.repo, context.path, context.cli, "unit:U1:2", "progress-invalid")
+
+
+def vrr_case_inline_empty_review_events_then_rows(context):
+    vrr_ledger(context.path, [], [], vr_derived((), VRR_ZERO))
+    text = context.path.read_text(encoding="utf-8")
+    needle = "review_events: []\n"
+    assert text.count(needle) == 1, needle
+    offset = text.index(needle) + len(needle)
+    smuggled = text[:offset] + "  - id: unit:U1:1\n" + text[offset:]
+    context.path.write_text(smuggled, encoding="utf-8")
+    vr_expect(context.repo, context.path, context.cli, "unit:U1:1", "progress-invalid")
 
 
 def vrr_case_replay_unchanged(context):
@@ -3193,10 +3224,12 @@ VRR_HANDLERS = {
     "vrr_regressed_finding": vrr_case_regressed_finding,
     "vrr_superseded_rereview": vrr_case_superseded_rereview,
     "vrr_superseded_partial": vrr_case_superseded_partial,
+    "vrr_superseded_blocked_newest": vrr_case_superseded_blocked_newest,
     "vrr_superseded_replay_after_regression": vrr_case_superseded_replay_after_regression,
     "vrr_superseded_replay_protected": vrr_case_superseded_replay_protected,
     "vrr_sealed_result_helper": vrr_case_sealed_result_helper,
     "vrr_inline_empty_then_rows": vrr_case_inline_empty_then_rows,
+    "vrr_inline_empty_review_events_then_rows": vrr_case_inline_empty_review_events_then_rows,
     "vrr_replay_unchanged": vrr_case_replay_unchanged,
     "vrr_resume_leftover_tmp": vrr_case_resume_leftover_tmp,
     "vrr_none_fixed": vrr_case_none_fixed,
