@@ -198,3 +198,16 @@ B가 쓰기 전에 종료하면 빈 파일이 원장으로 게시됩니다. 두 
 
 요구 동작: 나중 sealed 재검토가 같은 finding을 보고했다면 `fixed` 행을 새로 기록하지 않아야 합니다. 오래된 재검토 요청은 쓰기 전에 차단하거나, 나중 재검토의 보고를 반영해야 합니다. 두 방식 중 무엇을 택할지는 명세에서 정해야 합니다.
 
+
+## Third review (2026-12-04T07:04:44Z, CHANGES_REQUESTED, head 7589c39)
+
+One Major (`skills/release-loop/scripts/review_event_core.py:1576`) and one
+Minor (same line in `skills/implementing/scripts/review_event_core.py`) report
+one gap: the duplicate-result check covers only the verified chain, so a
+second owned result for the governing newest event is never checked.
+
+Triage: valid. The orchestrator reproduced it on both CLIs (ledger `:1 [fp-a]`,
+`:2 []`, `:3 []`, plus a duplicate owned result for `:3`; verifying `:2`
+returns `verified`). Exploiting it needs write access inside the run folder.
+The user chose to defer it (blocking question, 2026-12-04): recorded in
+deviation 007 and a ROADMAP P2 row, not fixed in this PR.

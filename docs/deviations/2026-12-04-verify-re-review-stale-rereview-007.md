@@ -202,6 +202,14 @@ Traceability:
 
 - CodeRabbit second review: `docs/reviews/2026-12-03-pr53-coderabbit-review.md`, findings labelled A, C, D, E, F.
 - Concurrency gap kept out of scope: `docs/deviations/2026-12-04-verify-re-review-concurrent-writers-006.md`.
+- Gap kept out of scope (CodeRabbit third review of `7589c39`: one Major on the
+  release-loop copy, one Minor on the implementing copy): the owned-result duplicate check covers only the verified
+  chain, so a duplicate owned result for the governing newest event is not
+  checked. Reproduced by the orchestrator on both CLIs: ledger `:1 [fp-a]`,
+  `:2 []`, `:3 []` plus a second owned result for `:3`; verifying `:2` returns
+  `verified` with no `review-event-conflict`. Exploiting it needs write access
+  inside the run folder, as with deviations 004 and 006. The user chose to
+  defer it (blocking question, 2026-12-04); a ROADMAP P2 row tracks the fix.
 - Decision authority: user, at the PR. The user approved fixing CodeRabbit
   findings A, C, D, E and F (blocking question, 2026-12-04); the per-finding
   `superseded` rule and blocking every owned symlink are the orchestrator's
