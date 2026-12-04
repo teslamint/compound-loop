@@ -107,7 +107,7 @@ Facilitator: `codex exec -s read-only` (codex-cli 0.173.0, GPT-family), artifact
   **Why**: The orchestrator copied the implementer's report into the deviation and set its status and authority line without rerunning the control or asking.
   **How to apply**: Rerun every control a deviation cites before committing it, and leave `status: proposed` until the user's decision is recorded.
   **Cites**: T7, T8, T12
-- **What happened**: The U0 baseline and the PR said the 38 `fixtures` failures "already fail on `main`"; they fail only from a detached linked worktree.
+- **What happened**: The U0 baseline and the PR said the 38 `fixtures` failures "already fail on `main`"; they fail from linked worktrees (detached at U0 and in the control, on the feature branch at ledger lines 838, 854, 865) and pass in the base checkout. Other setups were not measured.
   **Why**: The baseline was taken once, in a worktree, with no base-checkout control.
   **How to apply**: Take any "already fails on main" baseline in the base checkout too, and record both locations.
   **Cites**: T5, T11, T13, T14
@@ -130,7 +130,7 @@ Facilitator: `codex exec -s read-only` (codex-cli 0.173.0, GPT-family), artifact
 
 | Item | Type | Priority | Tracked at |
 |---|---|---|---|
-| `fixtures` fails 38 nested cases from a detached linked worktree; cause not separated. | edge-case | P2 | `ROADMAP.md` carry-forward row "`test-python-compatibility.sh fixtures` fails 38 nested `legacy_archive_recovery_*` cases" |
+| `fixtures` fails 38 nested cases from a linked worktree (detached or on a branch) and passes in the base checkout; cause not separated. | edge-case | P2 | `ROADMAP.md` carry-forward row "`test-python-compatibility.sh fixtures` fails 38 nested `legacy_archive_recovery_*` cases" |
 
 ## Lessons
 
