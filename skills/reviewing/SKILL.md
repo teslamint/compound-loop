@@ -69,7 +69,7 @@ python3 "$implementing_skill_root/scripts/phase-artifact-integrity.py" verify-re
 
 Use the first command under `release-loop` and the second under standalone `implementing`.
 
-The command validates the explicit source relationship, both sealed inventories, and finding absence before the write. It judges each finding on its own. A source finding absent from the re-review inventory becomes `fixed`. A finding that is still present stays `still_present` and gains no row. Legacy-adopted and `external-cli` sources are not yet verifiable; the command refuses them by name.
+The command validates the explicit source relationship, both sealed inventories, and finding absence before the write. It judges each finding on its own. A source finding absent from the re-review inventory becomes `fixed`. A finding that is still present stays `still_present` and gains no row. A finding that the newest complete re-review of the same kind and subject still reports gets no row; the command returns it in `superseded`. Every owned symlink in the result scan blocks. Legacy-adopted and `external-cli` sources are not yet verifiable; the command refuses them by name.
 
 ## Step 1: Scope Discovery
 

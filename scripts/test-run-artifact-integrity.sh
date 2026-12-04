@@ -1568,6 +1568,8 @@ VRR_CASES = (
     "vrr_regressed_finding",
     "vrr_superseded_rereview",
     "vrr_superseded_partial",
+    "vrr_superseded_replay_after_regression",
+    "vrr_superseded_replay_protected",
     "vrr_sealed_result_helper",
     "vrr_inline_empty_then_rows",
     "vrr_replay_unchanged",
@@ -2176,6 +2178,46 @@ def vrr_case_superseded_partial(context):
         appended=[vrr_fixed_row("fp-b", severity="P3")], empty_block=True,
     )
     vrr_verify_written(context, "unit:U1:2", expected, superseded=["fp-a"])
+
+
+def vrr_case_superseded_replay_after_regression(context):
+    spotted = VRR_STANDARD_ROWS
+    events = vrr_series(context, [
+        ("actionable", spotted),
+        ("clean", ()),
+        ("actionable", spotted),
+        ("clean", ()),
+    ])
+    vrr_ledger(context.path, events, [], vr_derived(events, VRR_ZERO))
+    settlement = dict(
+        totals=vr_counts(unit_passes=4, findings_fixed=1),
+        event_id="unit:U1:4", source_id="unit:U1:3",
+        fixed=["fp-a"], still_present=[],
+        appended=[vrr_fixed_row("fp-a", introduced="unit:U1:1", resolved="unit:U1:4")],
+        empty_block=True,
+    )
+    vrr_verify_written(context, "unit:U1:4", settlement)
+    settled = context.path.read_bytes()
+    payload = vrr_succeed(context, "unit:U1:2")
+    vrr_answer(payload, "unit:U1:2", "unit:U1:1", ["fp-a"], [], state="unchanged", superseded=[])
+    assert context.path.read_bytes() == settled, "replaying an older re-review changed the ledger"
+
+
+def vrr_case_superseded_replay_protected(context):
+    events = vrr_series(context, [
+        ("actionable", VRR_STANDARD_ROWS),
+        ("clean", ()),
+        ("actionable", VRR_STANDARD_ROWS),
+    ])
+    row = vrr_fixed_row("fp-a").rstrip("\n")
+    vrr_ledger(
+        context.path, events, [row],
+        vr_counts(unit_passes=3, findings_fixed=1),
+    )
+    protected = context.path.read_bytes()
+    payload = vrr_succeed(context, "unit:U1:2")
+    vrr_answer(payload, "unit:U1:2", "unit:U1:1", ["fp-a"], [], state="unchanged", superseded=[])
+    assert context.path.read_bytes() == protected, "protecting an existing replay row changed the ledger"
 
 
 def vrr_case_sealed_result_helper(context):
@@ -3151,6 +3193,8 @@ VRR_HANDLERS = {
     "vrr_regressed_finding": vrr_case_regressed_finding,
     "vrr_superseded_rereview": vrr_case_superseded_rereview,
     "vrr_superseded_partial": vrr_case_superseded_partial,
+    "vrr_superseded_replay_after_regression": vrr_case_superseded_replay_after_regression,
+    "vrr_superseded_replay_protected": vrr_case_superseded_replay_protected,
     "vrr_sealed_result_helper": vrr_case_sealed_result_helper,
     "vrr_inline_empty_then_rows": vrr_case_inline_empty_then_rows,
     "vrr_replay_unchanged": vrr_case_replay_unchanged,

@@ -87,7 +87,7 @@ when the review never ran.
    python3 "$release_loop_skill_root/scripts/run-artifact-integrity.py" verify-re-review --repo . --progress-path <progress_path> --event <id>
    ```
 
-   The `implementing` mirror `phase-artifact-integrity.py verify-re-review` behaves the same. Trust rests only on a complete sealed chain of one kind and subject, both sealed inventories, and the absence of each finding from the re-review inventory. The operation judges each finding on its own, then writes the rows, the derived counters, and the Log line in one atomic edit. It never reconciles invented or repaired state.
+   The `implementing` mirror `phase-artifact-integrity.py verify-re-review` behaves the same. Trust rests only on a complete sealed chain of one kind and subject, both sealed inventories, and the absence of each finding from the re-review inventory. The operation judges each finding on its own, then writes the rows, the derived counters, and the Log line in one atomic edit. A finding that the newest complete re-review of the same kind and subject still reports gets no row; the command returns it in `superseded`. Every owned symlink in the result scan blocks. It never reconciles invented or repaired state.
 
    **Stop rule.** `external-cli` and legacy-adopted chains still have no packaged path to `fixed`. For these chains, stop before marking any finding fixed or restoring the Ship gate. Preserve the source worktree and its ledger unchanged. Do not hand-author `fixed` or define an alternate transfer or verification procedure.
 5. Derive counters; never compute them. After the rebuilt chain, derived

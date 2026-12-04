@@ -1117,34 +1117,34 @@ def _fixed_candidates(
     return sorted(fingerprint for fingerprint in source_severity if fingerprint not in rereview_keys)
 
 
+def _newest_complete_event(
+    ledger: Ledger,
+    event: Dict[str, object],
+) -> Optional[Dict[str, object]]:
+    """Return the highest-ordinal complete event of the same kind and subject."""
+    contenders = [
+        candidate for candidate in ledger.events
+        if candidate["state"] == "complete"
+        and candidate["kind"] == event["kind"]
+        and candidate["subject"] == event["subject"]
+    ]
+    if not contenders:
+        return None
+    return max(contenders, key=lambda candidate: int(candidate["ordinal"]))
+
+
 def _superseded_findings(
     ledger: Ledger,
     checker: "_Checker",
     event: Dict[str, object],
     candidates: List[str],
+    newest: Optional[Dict[str, object]],
 ) -> List[str]:
-    """Withhold fingerprints that a later complete re-review reports again."""
-    outstanding = set(candidates)
-    superseded = set()
-    if not outstanding:
+    """Withhold fingerprints the newest complete re-review still reports."""
+    if not candidates or newest is None or str(newest["id"]) == str(event["id"]):
         return []
-    later = sorted(
-        (
-            candidate for candidate in ledger.events
-            if candidate["state"] == "complete"
-            and candidate["kind"] == event["kind"]
-            and candidate["subject"] == event["subject"]
-            and int(candidate["ordinal"]) > int(event["ordinal"])
-        ),
-        key=lambda candidate: int(candidate["ordinal"]),
-    )
-    for candidate in later:
-        reported = set(_severities(checker.sealed(candidate)[1])).intersection(outstanding)
-        superseded.update(reported)
-        outstanding.difference_update(reported)
-        if not outstanding:
-            break
-    return sorted(superseded)
+    reported = set(_severities(checker.sealed(newest)[1]))
+    return sorted(reported.intersection(candidates))
 
 
 def _plan_fixed_rows(
@@ -1156,15 +1156,13 @@ def _plan_fixed_rows(
     source_inventory: List[Dict[str, object]],
     rereview_inventory: List[Dict[str, object]],
     superseded: List[str],
+    newest_id: Optional[str],
 ) -> Dict[str, object]:
     source_severity = _severities(source_inventory)
     rereview_keys = set(_severities(rereview_inventory))
     withheld = set(superseded)
-    fixed = [
-        fingerprint
-        for fingerprint in _fixed_candidates(source_inventory, rereview_inventory)
-        if fingerprint not in withheld
-    ]
+    fixed: List[str] = []
+    superseded_now: List[str] = []
     still_present = sorted(fingerprint for fingerprint in source_severity if fingerprint in rereview_keys)
 
     ordinal_by_id = {str(participant["id"]): int(participant["ordinal"]) for participant in chain}
@@ -1182,7 +1180,7 @@ def _plan_fixed_rows(
     rows: Dict[str, str] = {}
     replacements: List[Tuple[Row, str]] = []
     insertions: List[str] = []
-    for fingerprint in fixed:
+    for fingerprint in _fixed_candidates(source_inventory, rereview_inventory):
         candidates = sorted(
             (ordinal_by_id[member], member)
             for member, memberships in listings.items()
@@ -1190,8 +1188,18 @@ def _plan_fixed_rows(
         )
         introduced_by = candidates[0][1]
         rendered = _render_row(fingerprint, source_severity[fingerprint], introduced_by, event_id)
-        rows[fingerprint] = rendered
         existing = ledger.dispositions.get(fingerprint)
+        replay_row = (
+            existing is not None
+            and str(existing.values["status"]) == "fixed"
+            and existing.values["resolved_by"] == event_id
+            and existing.text == rendered
+        )
+        if fingerprint in withheld and not replay_row:
+            superseded_now.append(fingerprint)
+            continue
+        fixed.append(fingerprint)
+        rows[fingerprint] = rendered
         if existing is None:
             insertions.append(rendered)
             continue
@@ -1207,6 +1215,10 @@ def _plan_fixed_rows(
                 "disposition-conflict",
                 f"disposition row for {fingerprint} differs from the verified row",
             )
+        if newest_id is not None and str(resolved_by) == newest_id:
+            # The newest complete re-review settles this fingerprint; when it
+            # reports the finding the row above is withheld instead.
+            continue
         resolved_rank = ordinal_by_id.get(str(resolved_by))
         if resolved_rank is None:
             if resolved_by in (None, "null", "") or not re.fullmatch(
@@ -1230,6 +1242,7 @@ def _plan_fixed_rows(
         "rows": rows,
         "replacements": replacements,
         "insertions": insertions,
+        "superseded": superseded_now,
     }
 
 
@@ -1550,11 +1563,13 @@ def verify_re_review(repo, progress_relative: str, event_id: str) -> Dict[str, o
     source_id = str(event["re_review_of"])
     source_inventory = sealed[source_id][1]
     rereview_inventory = sealed[str(event["id"])][1]
+    newest = _newest_complete_event(ledger, event)
     superseded = _superseded_findings(
         ledger,
         checker,
         event,
         _fixed_candidates(source_inventory, rereview_inventory),
+        newest,
     )
     plan = _plan_fixed_rows(
         ledger,
@@ -1565,8 +1580,10 @@ def verify_re_review(repo, progress_relative: str, event_id: str) -> Dict[str, o
         source_inventory,
         rereview_inventory,
         superseded,
+        str(newest["id"]) if newest is not None else None,
     )
     fixed = plan["fixed"]
+    superseded = plan["superseded"]
     still_present = plan["still_present"]
 
     if not fixed:
