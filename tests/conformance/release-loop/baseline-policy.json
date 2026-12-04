@@ -3,6 +3,6 @@
   "state": "bootstrap",
   "approved_spec": "docs/specs/2026-08-24-release-loop-conformance-fuzzing-design.md",
   "approved_spec_sha256": "2cde033379b87d6c8eb92ea32ea3800a82625d86056da496343a91cf0bd8930b",
-  "source_generation": "5ba22e2d5ed854bb209697909c2b321e61bfa956b2de8c02db738202db98ef58",
+  "source_generation": "d94ef9a5c02c1e575ce761f7e68847f30b42325db32f4f1dd8603fd39003cbcd",
   "roadmap_item": "Conformance suite"
 }

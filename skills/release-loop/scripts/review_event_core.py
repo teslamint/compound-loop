@@ -1119,23 +1119,28 @@ def _fixed_candidates(
 
 def _newest_complete_event(
     ledger: Ledger,
+    checker: "_Checker",
     event: Dict[str, object],
 ) -> Optional[Dict[str, object]]:
-    """Return the highest-ordinal complete, unblocked event of the same kind and subject.
+    """Return the highest-ordinal complete event of the same kind and subject.
 
-    A blocked review certifies nothing and carries an empty inventory, so letting
-    it govern would hide an older re-review that still reports a finding.
+    Only a blocked review with an empty sealed inventory is skipped, because it
+    certifies nothing. A blocked review that reports findings governs like any
+    other. The sealed result supplies the outcome and inventory, so the ledger /
+    sealed agreement check binds the skip decision.
     """
     contenders = [
         candidate for candidate in ledger.events
         if candidate["state"] == "complete"
-        and str(candidate["outcome"]) != "blocked"
         and candidate["kind"] == event["kind"]
         and candidate["subject"] == event["subject"]
     ]
-    if not contenders:
-        return None
-    return max(contenders, key=lambda candidate: int(candidate["ordinal"]))
+    for candidate in sorted(contenders, key=lambda row: int(row["ordinal"]), reverse=True):
+        outcome, inventory = checker.sealed(candidate)
+        if outcome == "blocked" and not inventory:
+            continue
+        return candidate
+    return None
 
 
 def _superseded_findings(
@@ -1568,7 +1573,7 @@ def verify_re_review(repo, progress_relative: str, event_id: str) -> Dict[str, o
     source_id = str(event["re_review_of"])
     source_inventory = sealed[source_id][1]
     rereview_inventory = sealed[str(event["id"])][1]
-    newest = _newest_complete_event(ledger, event)
+    newest = _newest_complete_event(ledger, checker, event)
     superseded = _superseded_findings(
         ledger,
         checker,

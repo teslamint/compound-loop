@@ -1569,6 +1569,8 @@ VRR_CASES = (
     "vrr_superseded_rereview",
     "vrr_superseded_partial",
     "vrr_superseded_blocked_newest",
+    "vrr_superseded_blocked_outcome_mismatch",
+    "vrr_superseded_blocked_with_findings",
     "vrr_superseded_replay_after_regression",
     "vrr_superseded_replay_protected",
     "vrr_sealed_result_helper",
@@ -2198,6 +2200,39 @@ def vrr_case_superseded_blocked_newest(context):
         state="none-fixed", superseded=["fp-a"],
     )
     assert context.path.read_bytes() == before, "a blocked newest event hid a superseding review"
+
+
+def vrr_case_superseded_blocked_outcome_mismatch(context):
+    spotted = VRR_STANDARD_ROWS
+    events = vrr_series(context, [
+        ("actionable", spotted),
+        ("clean", ()),
+        ("actionable", spotted),
+        ("blocked", ()),
+    ])
+    events[-2]["outcome"] = "blocked"
+    vrr_ledger(context.path, events, [], vr_derived(events, VRR_ZERO))
+    message = vr_expect(
+        context.repo, context.path, context.cli, "unit:U1:2", "review-event-integrity",
+    )
+    assert "ledger outcome disagrees" in message, message
+
+
+def vrr_case_superseded_blocked_with_findings(context):
+    spotted = ({"fingerprint": "fp-a", "severity": "P1", "source": "structured"},)
+    events = vrr_series(context, [
+        ("actionable", spotted),
+        ("clean", ()),
+        ("blocked", spotted),
+    ])
+    vrr_ledger(context.path, events, [], vr_derived(events, VRR_ZERO))
+    before = context.path.read_bytes()
+    payload = vrr_succeed(context, "unit:U1:2")
+    vrr_answer(
+        payload, "unit:U1:2", "unit:U1:1", [], [],
+        state="none-fixed", superseded=["fp-a"],
+    )
+    assert context.path.read_bytes() == before, "a blocked review's findings were treated as withdrawn"
 
 
 def vrr_case_superseded_replay_after_regression(context):
@@ -3225,6 +3260,8 @@ VRR_HANDLERS = {
     "vrr_superseded_rereview": vrr_case_superseded_rereview,
     "vrr_superseded_partial": vrr_case_superseded_partial,
     "vrr_superseded_blocked_newest": vrr_case_superseded_blocked_newest,
+    "vrr_superseded_blocked_outcome_mismatch": vrr_case_superseded_blocked_outcome_mismatch,
+    "vrr_superseded_blocked_with_findings": vrr_case_superseded_blocked_with_findings,
     "vrr_superseded_replay_after_regression": vrr_case_superseded_replay_after_regression,
     "vrr_superseded_replay_protected": vrr_case_superseded_replay_protected,
     "vrr_sealed_result_helper": vrr_case_sealed_result_helper,

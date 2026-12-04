@@ -42,14 +42,14 @@
       "path": "skills/release-loop/references/progress-schema.md",
       "heading": "## Rules",
       "text": "- Resume sends one answer only when the gate ID, phase, answer class, issue timestamp, absent approval, and absent receipt match.",
-      "sha256": "4148ac6268ab0a7d09f0759b4a8b000e01db7646063bb1dac928d53d7f6c68f2"
+      "sha256": "60a01e929319cda10fe71f81a5a6cc5fd906d705c749d42f72f13d00eb646533"
     },
     {
       "id": "recovery-root-family-distinction",
       "path": "skills/release-loop/references/progress-schema.md",
       "heading": "## Rules",
       "text": "`recovery-authority/` and `recovery-backups/` are fixed internal persistent recovery families",
-      "sha256": "4148ac6268ab0a7d09f0759b4a8b000e01db7646063bb1dac928d53d7f6c68f2"
+      "sha256": "60a01e929319cda10fe71f81a5a6cc5fd906d705c749d42f72f13d00eb646533"
     },
     {
       "id": "design-pending-gate",

@@ -61,10 +61,14 @@ entry, so a compliant ledger cannot trip it.
    render for the verified event: that lawful replay row stays and is never
    withheld. An intervening younger event that is not the newest no longer
    hides a fingerprint the newest re-review has retired.
-   - The newest participating event is chosen among complete events whose
-     sealed outcome is not `blocked`; a blocked review certifies nothing and
-     carries an empty inventory, so an older re-review that still reports a
-     candidate governs instead.
+   - The governing event is the newest complete re-review of the same kind and
+     subject, skipping a blocked one with no findings; a byte-equal replay is
+     never withheld. A blocked review that reports findings therefore governs
+     like any other, while a blocked review with an empty sealed inventory
+     certifies nothing, so the nearest qualifying older re-review governs
+     instead. Governance reads each prospect's sealed outcome and inventory,
+     so a ledger outcome that disagrees with its sealed result blocks with
+     `review-event-integrity`.
    - Successful output gains one more key, `superseded`, holding the sorted
      withheld fingerprints. `fixed` now means the rows actually written or
      already present.
@@ -81,12 +85,13 @@ entry, so a compliant ledger cannot trip it.
      `unchanged`. A row already resolved by that newest event is honoured as
      well, so a replay of an older re-review after a later regression fix
      returns `unchanged` with the fingerprint outside `superseded`.
-   - Supersession never blocks by itself: picking the governing event examines
-     only each contender's ledger outcome, introducing no new diagnostic.
-     Reading that newest event's sealed result can still block with the
-     established `review-event-integrity` diagnostic when the result is
-     missing or damaged; that block is intentional and fail-closed, so an
-     unreadable governor can never license a premature fix.
+   - Choosing the governing event introduces no diagnostic of its own, but it
+     reads each prospect's sealed result through the same checker, so a ledger
+     outcome that disagrees with its sealed result blocks with
+     `review-event-integrity`. Reading a governing event's sealed result can
+     equally block with that diagnostic when the result is missing or damaged;
+     that block is intentional and fail-closed, so an unreadable governor can
+     never license a premature fix.
 2. **Every owned symbolic link blocks (tightens addendum `docs/deviations/2026-12-03-verify-re-review-coderabbit-005.md` for
    symlinks).** During the journal scan, an owned entry whose `lstat` reports a
    symbolic link exits with
@@ -113,7 +118,7 @@ stay visible to the operator through the new key.
 
 Measured on macOS after the fix:
 
-- `bash scripts/test-run-artifact-integrity.sh reviews` — 102 `ok:` lines,
+- `bash scripts/test-run-artifact-integrity.sh reviews` — 104 `ok:` lines,
   0 `FAIL` lines, final `skipped: 0`.
 - `bash scripts/test-plan-consumer-portability.sh` — 331 passed,
   0 failed.
@@ -142,6 +147,15 @@ Added cases:
   middle event skips the blocked newcomer, observes that the third event still
   reports `fp-a`, and exits zero with `state: none-fixed`,
   `superseded: ["fp-a"]`, and a byte-identical ledger.
+- `vrr_superseded_blocked_with_findings` — a blocked newest review that still
+  reports `fp-a` as P1 governs like any other; verifying the stale middle
+  event exits zero with `state: none-fixed`, `superseded: ["fp-a"]`, and a
+  byte-identical ledger.
+- `vrr_superseded_blocked_outcome_mismatch` — flipping the third event's ledger
+  outcome to `blocked` while its sealed result says `actionable` makes
+  governance read the sealed result and block with `review-event-integrity:
+  ledger outcome disagrees with the sealed result: unit:U1:3`, leaving the
+  ledger byte-identical.
 - `vrr_superseded_replay_after_regression` — verifies the settling event of an
   actionable/clean/actionable/clean chain, then replays the stale middle
   re-review. The newest event reports no finding, so the replay is
@@ -168,8 +182,10 @@ Kept green: `vrr_superseded_rereview`, `vrr_superseded_partial`,
 `vrr_regressed_finding`, `vrr_replay_unchanged`, `vrr_events_symlink_alias`, and
 `vrr_unreadable_owned_result_outside_events`.
 
-Negative controls turned their case red, then were restored in both module
-copies: emptying the superseded filter broke `vrr_superseded_rereview`;
+Copies were restored after each control. Making the blocked skip unconditional
+again broke `vrr_superseded_blocked_with_findings`; reading the ledger outcome
+instead of the sealed one broke `vrr_superseded_blocked_outcome_mismatch`.
+Earlier controls: emptying the superseded filter broke `vrr_superseded_rereview`;
 letting a blocked event participate in governing selection broke
 `vrr_superseded_blocked_newest`; restoring the any-younger-event rule broke
 `vrr_superseded_replay_after_regression`; conditioning the symlink block on
