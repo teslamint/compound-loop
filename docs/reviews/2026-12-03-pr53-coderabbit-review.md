@@ -123,3 +123,78 @@ JSON 파싱 실패와 디코딩 실패는 래퍼가 아닌 파일로 보고 건�
 +        except (UnicodeError, json.JSONDecodeError):
              continue
 
+
+## Second review (2026-12-04T00:15:28Z, CHANGES_REQUESTED, head d6280ee)
+
+| # | Severity | Finding | Verdict | Reason |
+|---|---|---|---|---|
+| A | Major | Verifying an older re-review writes fixed for a finding a newer re-review reports again | Fix | Reproduced: fp-a absent at :2, reported at :3; verifying :2 wrote fixed |
+| B | Major | Concurrent verify-re-review runs can delete or replace each other's temporary file | Recorded, not fixed | Not reproduced. Spec lines 199-200 make the orchestrator the single ledger writer with best-effort detection and no lock; locking is new scope. Addendum 006 and a ROADMAP row |
+| C | Minor | sealed_result() builds _Checker with __new__ and crashes | Fix | Reproduced: AttributeError '_artifact_root' |
+| D | Minor | Indented rows after finding_dispositions: [] are ignored | Fix | Reproduced: parsed with 0 dispositions |
+| E | Minor | A last path component that is a symlink into reviews/events escapes Check 6 | Fix | Reproduced: reviews/other/dup.md -> ../events/parked.md not blocked |
+| F | Minor | Three cases return early as root and print ok: | Fix | Confirmed at test lines 2380, 2392, 2530 |
+
+## Second review findings (CodeRabbit text, HTML stripped)
+
+### Minor 1. sealed_result()에서 _Checker의 생성자를 호출하세요.
+
+skills/implementing/scripts/review_event_core.py, lines 1005 · 🎯 Functional Correctness · ⚡ Quick win
+
+유효한 결과 경로와 해시를 넘겨도 이 헬퍼는 결과를 반환하지 못합니다. __new__()를 직접 호출하면 _artifact_root와 _events_identity가 설정되지 않습니다. 이어서 result_relative()가 _artifact_root를 읽을 때 AttributeError가 발생합니다. verify_re_review()와 같이 _Checker(repo, root, Ledger(""), journal)로 생성하세요. 두 CLI의 주 경로는 이미 생성자를 호출합니다.
+
+### Minor 2. 인라인 빈 disposition 목록 뒤에 들여쓴 행을 거부하세요.
+
+skills/implementing/scripts/review_event_core.py, lines 576–578 · 🗄️ Data Integrity & Integration · ⚡ Quick win
+
+finding_dispositions: [] 바로 아래에 유보 행이 있으면, 파서는 헤더만 소비하고 바깥 루프가 행을 무시합니다. 저장된 유보 집계가 0이면 검증은 이를 통과시킵니다. 새 fixed 행을 추가할 때 쓰기 경로는 []를 블록 헤더로 바꾸지만 기존 유보 행은 남깁니다. 다음 검증은 그 유보 행을 집계하고 counts-not-derived로 차단됩니다.
+[] 뒤에 들여쓴 데이터가 있으면 쓰기 전에 progress-invalid로 거부하세요. review_events: []에도 같은 경계 검사를 적용하고, 실제 빈 목록 뒤의 최상위 키는 계속 허용하세요. 두 코어에 함께 적용하세요.
+
+### Minor 3. 권한 검사를 실행하지 않은 케이스를 성공 집계에서 제외하세요.
+
+scripts/test-run-artifact-integrity.sh, lines 2360 · 🎯 Functional Correctness · ⚡ Quick win
+
+root에서 세 케이스는 CLI를 호출하기 전에 return합니다. 따라서 읽기 불가 파일, 검색 불가 디렉터리, 범위 밖 파일에 대한 검사 없이 정상 완료로 처리됩니다. 이미 CaseSkipped를 던지는 별칭 케이스도 ok:로 출력되므로, 문서의 93 ok:만으로는 실제 검사 실행 여부를 구분할 수 없습니다.
+세 조기 반환을 CaseSkipped로 바꾸고, 러너가 실행 성공과 환경상 생략을 별도로 집계하게 하세요. 지원하지 않는 환경에서 실패를 발생시킬 필요는 없습니다. 경로 지침의 “Connect every test request to a specific defect or important contract”에 따라, 이 변경은 권한 기반 차단 검사의 실행 여부를 구분하는 데 한정합니다.
+Also applies to: 2372-2372, 2510-2510, 10660-10660
+
+
+
+
+
+
+
+Source: Path instructions
+
+### Minor 4. 최종 경로 컴포넌트가 심볼릭 링크이면 이벤트 디렉터리 안의 결과가 중복 검사에서 빠질 수 있습니다.
+
+skills/implementing/scripts/review_event_core.py, lines 712 · 🗄️ Data Integrity & Integration · ⚡ Quick win
+
+소유 경로의 부모는 reviews/events/ 밖에 있지만 마지막 컴포넌트가 그 안의 결과를 가리키면, realpath(target.parent)는 마지막 컴포넌트를 해석하지 않습니다. 그러면 encloses()가 False를 반환하고, 심볼릭 링크 검사 분기가 그 항목을 건너뜁니다. 이후 다른 검사가 이를 막지 않습니다. 리뷰 기록 005의 항목 3도 항목을 "파일시스템이 해석한 경로" 기준으로 판단하도록 요구합니다.
+조상 비교에 마지막 컴포넌트까지 해석한 경로를 사용하세요. 이벤트 디렉터리 안을 가리키는 링크는 범위에 들어가고, 기존 owned result is a symbolic link 진단으로 차단됩니다. 링크 대상은 읽지 마세요. 철자 경로와 실제 경로가 모두 범위 밖인 항목은 계속 건너뛰어야 합니다. 이 결함은 두 코어(skills/implementing/scripts/review_event_core.py, skills/release-loop/scripts/review_event_core.py)에 같은 줄로 존재하므로 두 파일에 함께 적용하세요.
+
+제안 수정-    resolved = Path(os.path.realpath(target.parent))
++    resolved = Path(os.path.realpath(target))
+
+### Major (skills/implementing/scripts/review_event_core.py:1057). 동시에 실행된 `verify-re-review` 호출이 서로의 임시 파일을 지우고 교체할 수 있습니다.
+
+같은 원장에 대해 두 호출이 겹치면 한 호출의 `fixed` 처분이 원장에 기록되지 않은 채 성공으로 보고될 수 있습니다. 임시 경로는 모든 호출에서 같은 이름입니다. 호출은 시작할 때 이 경로의 일반 파일을 삭제합니다(1056–1057). 교체 전에는 같은 이름으로 파일을 새로 만듭니다(1272–1276).
+
+다음 순서가 가능합니다.
+
+1. 호출 A가 임시 파일을 쓰고 정규 파일 검사를 통과합니다(1282).
+2. 호출 B가 시작 정리에서 A의 임시 파일을 삭제하고, 같은 이름으로 새 파일을 만듭니다.
+3. A가 원장 바이트를 비교하고(1287) `os.replace`를 실행합니다(1289). 원장 바이트는 바뀌지 않았으므로 비교가 통과합니다. 이 이름은 B가 만든 파일을 가리키므로 A는 B의 파일을 원장으로 게시합니다.
+4. A는 `verified`를 반환합니다. A의 `fixed` 처분은 원장에 없습니다.
+5. B는 자신의 파일 디스크립터로 계속 쓰고, 임시 경로가 없어져 차단 오류를 반환합니다.
+
+B가 쓰기 전에 종료하면 빈 파일이 원장으로 게시됩니다. 두 호출 중 하나가 성공을 보고했는데 원장에는 그 결과가 없으므로, 원장 상태와 성공 응답이 일치하지 않습니다.
+
+원장 읽기, 검증, 교체 구간은 하나의 배타적 잠금 안에서 실행되어야 합니다. 시작 정리는 다른 호출이 만든 임시 파일을 삭제하지 않아야 합니다. 교체 직전에는 교체될 임시 파일이 해당 호출이 만든 파일과 같은지 장치와 inode로 확인해야 합니다. 단독 호출에는 이 요구가 적용되지 않습니다.
+
+### Major (skills/implementing/scripts/review_event_core.py:1510). 오래된 재검토를 검증하면 최신 재검토가 다시 보고한 finding이 `fixed`로 기록될 수 있습니다.
+
+`:2`에서 사라졌다가 `:3`에서 다시 보고된 `fp-a`는 disposition 행이 없는 상태에서 `:2` 검증으로 `fixed`가 됩니다. 검증은 `:1`과 `:2`만 비교하고 `:3`을 확인하지 않습니다. 기존 `fixed` 행을 교체하는 경로에는 나중 재검토 보고 확인이 있지만, 새 행을 추가하는 경로에는 없습니다. 결과적으로 원장은 최신 sealed 결과가 열린 상태로 보고한 finding을 닫힌 상태로 기록하고, `findings_fixed` 집계도 이 값을 포함합니다.
+
+요구 동작: 나중 sealed 재검토가 같은 finding을 보고했다면 `fixed` 행을 새로 기록하지 않아야 합니다. 오래된 재검토 요청은 쓰기 전에 차단하거나, 나중 재검토의 보고를 반영해야 합니다. 두 방식 중 무엇을 택할지는 명세에서 정해야 합니다.
+
