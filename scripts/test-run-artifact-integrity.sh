@@ -1566,6 +1566,10 @@ VRR_CASES = (
     "vrr_chain_introduced_by",
     "vrr_deferred_becomes_fixed",
     "vrr_regressed_finding",
+    "vrr_superseded_rereview",
+    "vrr_superseded_partial",
+    "vrr_sealed_result_helper",
+    "vrr_inline_empty_then_rows",
     "vrr_replay_unchanged",
     "vrr_resume_leftover_tmp",
     "vrr_none_fixed",
@@ -1585,6 +1589,7 @@ VRR_CASES = (
     "vrr_events_casefold_key",
     "vrr_events_nfd_key",
     "vrr_events_symlink_alias",
+    "vrr_events_leaf_symlink_alias",
     "vrr_missing_events_dir",
     "vrr_twin_identical",
 )
@@ -1867,7 +1872,7 @@ class VrrContext:
         self.cli = cli
         self.head = git(repo, "rev-parse", "HEAD")
 VRR_RESULT_KEYS = frozenset(
-    ("event", "fixed", "progress_path", "source_event", "state", "still_present")
+    ("event", "fixed", "progress_path", "source_event", "state", "still_present", "superseded")
 )
 VRR_TIMESTAMP = r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z"
 VRR_TOPPED_UPDATED = re.compile(r"(?m)^updated: (?P<stamp>" + VRR_TIMESTAMP + r")$")
@@ -1884,13 +1889,14 @@ def vrr_succeed(context, event_id, environment_overrides=None):
     )
 
 
-def vrr_answer(payload, event_id, source_id, fixed, still_present, state="verified"):
+def vrr_answer(payload, event_id, source_id, fixed, still_present, state="verified", superseded=()):
     assert set(payload) == VRR_RESULT_KEYS, payload
     assert payload["event"] == event_id, payload
     assert payload["source_event"] == source_id, payload
     assert payload["fixed"] == list(fixed), payload
     assert payload["still_present"] == list(still_present), payload
     assert payload["state"] == state, payload
+    assert payload["superseded"] == list(superseded), payload
     return payload
 
 
@@ -2134,6 +2140,81 @@ def vrr_case_regressed_finding(context):
     vrr_verify_written(context, "unit:U1:4", expected)
 
 
+def vrr_case_superseded_rereview(context):
+    spotted = VRR_STANDARD_ROWS
+    events = vrr_series(context, [
+        ("actionable", spotted),
+        ("clean", ()),
+        ("actionable", spotted),
+    ])
+    vrr_ledger(context.path, events, [], vr_derived(events, VRR_ZERO))
+    before = context.path.read_bytes()
+    payload = vrr_succeed(context, "unit:U1:2")
+    vrr_answer(
+        payload, "unit:U1:2", "unit:U1:1", [], [],
+        state="none-fixed", superseded=["fp-a"],
+    )
+    assert context.path.read_bytes() == before, "a wholly superseded verification changed the ledger"
+
+
+def vrr_case_superseded_partial(context):
+    spotted = (
+        {"fingerprint": "fp-a", "severity": "P2", "source": "structured"},
+        {"fingerprint": "fp-b", "severity": "P3", "source": "outside-diff"},
+    )
+    recurrent = VRR_STANDARD_ROWS
+    events = vrr_series(context, [
+        ("actionable", spotted),
+        ("clean", ()),
+        ("actionable", recurrent),
+    ])
+    vrr_ledger(context.path, events, [], vr_derived(events, VRR_ZERO))
+    expected = dict(
+        totals=vr_counts(unit_passes=3, findings_fixed=1),
+        event_id="unit:U1:2", source_id="unit:U1:1",
+        fixed=["fp-b"], still_present=[],
+        appended=[vrr_fixed_row("fp-b", severity="P3")], empty_block=True,
+    )
+    vrr_verify_written(context, "unit:U1:2", expected, superseded=["fp-a"])
+
+
+def vrr_case_sealed_result_helper(context):
+    first, second = vr_pair(context)
+    vrr_ledger(context.path, [first, second], [], vr_derived([first, second], VRR_ZERO))
+    relative = context.path.relative_to(context.repo).as_posix()
+    expected = ("clean", [])
+    for script in (
+        ROOT / "skills/release-loop/scripts/review_event_core.py",
+        ROOT / "skills/implementing/scripts/review_event_core.py",
+    ):
+        spec = importlib.util.spec_from_file_location(
+            "vrr_helper_" + script.parent.parent.parent.name + "_core", script
+        )
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        repo = context.repo.resolve()
+        _, values = module.validate_progress(repo, relative)
+        root = values["artifact_root"]
+        journal = module.read_journal(repo, root)[2]
+        ledger = module.parse_ledger(context.path.read_text(encoding="utf-8"))
+        event = ledger.event("unit:U1:2")
+        assert event is not None, "helper fixture event is missing"
+        assert module.sealed_result(repo, root, journal, event) == expected, script
+
+
+def vrr_case_inline_empty_then_rows(context):
+    events = vrr_series(context, [("actionable", VRR_STANDARD_ROWS), ("clean", ())])
+    vrr_ledger(context.path, events, [], vr_derived(events, VRR_ZERO))
+    text = context.path.read_text(encoding="utf-8")
+    needle = "finding_dispositions: []\n"
+    assert text.count(needle) == 1, needle
+    offset = text.index(needle) + len(needle)
+    smuggled = text[:offset] + vrr_fixed_row("fp-shadow") + text[offset:]
+    context.path.write_text(smuggled, encoding="utf-8")
+    vr_expect(context.repo, context.path, context.cli, "unit:U1:2", "progress-invalid")
+
+
 def vrr_case_replay_unchanged(context):
     events = vrr_series(context, [("actionable", VRR_STANDARD_ROWS), ("clean", ())])
     vrr_ledger(context.path, events, [], vr_derived(events, VRR_ZERO))
@@ -2357,7 +2438,7 @@ def vrr_expect_owned_block(context, relative, reason):
 
 def vrr_case_unreadable_owned_result(context):
     if os.geteuid() == 0:
-        return
+        raise CaseSkipped("cannot withhold read access as root")
     vrr_competing_scaffold(context)
     relative = "reviews/events/unit-U1-extra.md"
     target = vrr_owned_unreadable(context, relative)
@@ -2369,7 +2450,7 @@ def vrr_case_unreadable_owned_result(context):
 
 def vrr_case_unreadable_events_subdir(context):
     if os.geteuid() == 0:
-        return
+        raise CaseSkipped("cannot withhold read access as root")
     vrr_competing_scaffold(context)
     relative = "reviews/events/dup/unit-U1-extra.md"
     target = vrr_owned_wrapper(context, relative)
@@ -2494,6 +2575,20 @@ def vrr_case_events_symlink_alias(context):
     vrr_expect_owned_block(context, relative, "owned result crosses the artifact boundary:")
 
 
+def vrr_case_events_leaf_symlink_alias(context):
+    first, second = vr_pair(context)
+    original = (context.repo / str(second["result_path"])).read_bytes()
+    relative = "reviews/other/dup-unit-U1-2.md"
+    published = context.path.parent / relative
+    vr_publish_bytes(context.repo, context.path, relative, original, context.cli)
+    buried = context.path.parent / "reviews/events/parked-dup.md"
+    buried.write_bytes(published.read_bytes())
+    published.unlink()
+    published.symlink_to(os.path.relpath(buried, published.parent))
+    vrr_ledger(context.path, [first, second], [], vr_derived([first, second], VRR_ZERO))
+    vrr_expect_owned_block(context, relative, "owned result is a symbolic link:")
+
+
 def vrr_case_missing_events_dir(context):
     first, second = vr_pair(context)
     vrr_ledger(context.path, [first, second], [], vr_derived([first, second], VRR_ZERO))
@@ -2507,7 +2602,7 @@ def vrr_case_missing_events_dir(context):
 
 def vrr_case_unreadable_owned_result_outside_events(context):
     if os.geteuid() == 0:
-        return
+        raise CaseSkipped("cannot withhold read access as root")
     events = vrr_series(context, [("actionable", VRR_STANDARD_ROWS), ("clean", ())])
     vrr_ledger(context.path, events, [], vr_derived(events, VRR_ZERO))
     before = context.path.read_bytes().decode("utf-8")
@@ -3054,6 +3149,10 @@ VRR_HANDLERS = {
     "vrr_chain_introduced_by": vrr_case_chain_introduced_by,
     "vrr_deferred_becomes_fixed": vrr_case_deferred_becomes_fixed,
     "vrr_regressed_finding": vrr_case_regressed_finding,
+    "vrr_superseded_rereview": vrr_case_superseded_rereview,
+    "vrr_superseded_partial": vrr_case_superseded_partial,
+    "vrr_sealed_result_helper": vrr_case_sealed_result_helper,
+    "vrr_inline_empty_then_rows": vrr_case_inline_empty_then_rows,
     "vrr_replay_unchanged": vrr_case_replay_unchanged,
     "vrr_resume_leftover_tmp": vrr_case_resume_leftover_tmp,
     "vrr_none_fixed": vrr_case_none_fixed,
@@ -3073,6 +3172,7 @@ VRR_HANDLERS = {
     "vrr_events_casefold_key": vrr_case_events_casefold_key,
     "vrr_events_nfd_key": vrr_case_events_nfd_key,
     "vrr_events_symlink_alias": vrr_case_events_symlink_alias,
+    "vrr_events_leaf_symlink_alias": vrr_case_events_leaf_symlink_alias,
     "vrr_missing_events_dir": vrr_case_missing_events_dir,
 }
 
@@ -10653,10 +10753,12 @@ else:
     raise SystemExit(2)
 
 failures = 0
+skipped = 0
 for name in selected:
     try:
         run_case(name)
     except CaseSkipped as exc:
+        skipped += 1
         print(f"ok:   [run-artifact-integrity] {name} skipped: {exc}")
     except Exception as exc:
         failures += 1
@@ -10664,5 +10766,6 @@ for name in selected:
     else:
         print(f"ok:   [run-artifact-integrity] {name}")
 
+print(f"skipped: {skipped}")
 raise SystemExit(1 if failures else 0)
 PY

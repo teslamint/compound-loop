@@ -376,6 +376,8 @@ class _Reader:
         tail = self.lines[index][len("review_events:"):].strip()
         cursor = index + 1
         if tail == "[]":
+            if index + 1 < self.end and self.lines[index + 1].startswith(" "):
+                raise self.invalid(index + 1, "review_events accepts no indented rows after []")
             self.ledger.line_numbers["review_events"] = index
             return cursor
         if tail:
@@ -574,6 +576,8 @@ class _Reader:
             self.offset(index, len(self.lines[index])),
         )
         if tail == "[]":
+            if index + 1 < self.end and self.lines[index + 1].startswith(" "):
+                raise self.invalid(index + 1, "finding_dispositions accepts no indented rows after []")
             self.ledger.dispositions_block_end = self.offset(index, len(self.lines[index]))
             return index + 1
         if tail:
@@ -1002,12 +1006,7 @@ def sealed_result(
     event: Dict[str, object],
 ) -> Tuple[str, List[Dict[str, object]]]:
     """Validate one completed event's sealed result and return (outcome, inventory)."""
-    checker = _Checker.__new__(_Checker)
-    checker.repo = repo
-    checker.root = root
-    checker.ledger = Ledger("")
-    checker.journal = journal
-    checker._sealed_cache = {}
+    checker = _Checker(repo, root, Ledger(""), journal)
     return checker.sealed(event)
 
 
@@ -1109,6 +1108,45 @@ def _severities(inventory: List[Dict[str, object]]) -> Dict[str, str]:
     return severities
 
 
+def _fixed_candidates(
+    source_inventory: List[Dict[str, object]],
+    rereview_inventory: List[Dict[str, object]],
+) -> List[str]:
+    source_severity = _severities(source_inventory)
+    rereview_keys = set(_severities(rereview_inventory))
+    return sorted(fingerprint for fingerprint in source_severity if fingerprint not in rereview_keys)
+
+
+def _superseded_findings(
+    ledger: Ledger,
+    checker: "_Checker",
+    event: Dict[str, object],
+    candidates: List[str],
+) -> List[str]:
+    """Withhold fingerprints that a later complete re-review reports again."""
+    outstanding = set(candidates)
+    superseded = set()
+    if not outstanding:
+        return []
+    later = sorted(
+        (
+            candidate for candidate in ledger.events
+            if candidate["state"] == "complete"
+            and candidate["kind"] == event["kind"]
+            and candidate["subject"] == event["subject"]
+            and int(candidate["ordinal"]) > int(event["ordinal"])
+        ),
+        key=lambda candidate: int(candidate["ordinal"]),
+    )
+    for candidate in later:
+        reported = set(_severities(checker.sealed(candidate)[1])).intersection(outstanding)
+        superseded.update(reported)
+        outstanding.difference_update(reported)
+        if not outstanding:
+            break
+    return sorted(superseded)
+
+
 def _plan_fixed_rows(
     ledger: Ledger,
     chain: List[Dict[str, object]],
@@ -1117,10 +1155,16 @@ def _plan_fixed_rows(
     source_id: str,
     source_inventory: List[Dict[str, object]],
     rereview_inventory: List[Dict[str, object]],
+    superseded: List[str],
 ) -> Dict[str, object]:
     source_severity = _severities(source_inventory)
     rereview_keys = set(_severities(rereview_inventory))
-    fixed = sorted(fingerprint for fingerprint in source_severity if fingerprint not in rereview_keys)
+    withheld = set(superseded)
+    fixed = [
+        fingerprint
+        for fingerprint in _fixed_candidates(source_inventory, rereview_inventory)
+        if fingerprint not in withheld
+    ]
     still_present = sorted(fingerprint for fingerprint in source_severity if fingerprint in rereview_keys)
 
     ordinal_by_id = {str(participant["id"]): int(participant["ordinal"]) for participant in chain}
@@ -1442,12 +1486,10 @@ def verify_re_review(repo, progress_relative: str, event_id: str) -> Dict[str, o
                 ) from exc
             continue
         if stat.S_ISLNK(inspected.st_mode):
-            if under_events:
-                raise ReviewBlocked(
-                    "review-event-integrity",
-                    f"owned result is a symbolic link: {relative}",
-                )
-            continue
+            raise ReviewBlocked(
+                "review-event-integrity",
+                f"owned result is a symbolic link: {relative}",
+            )
         if not stat.S_ISREG(inspected.st_mode):
             if under_events:
                 raise ReviewBlocked(
@@ -1508,6 +1550,12 @@ def verify_re_review(repo, progress_relative: str, event_id: str) -> Dict[str, o
     source_id = str(event["re_review_of"])
     source_inventory = sealed[source_id][1]
     rereview_inventory = sealed[str(event["id"])][1]
+    superseded = _superseded_findings(
+        ledger,
+        checker,
+        event,
+        _fixed_candidates(source_inventory, rereview_inventory),
+    )
     plan = _plan_fixed_rows(
         ledger,
         chain,
@@ -1516,6 +1564,7 @@ def verify_re_review(repo, progress_relative: str, event_id: str) -> Dict[str, o
         source_id,
         source_inventory,
         rereview_inventory,
+        superseded,
     )
     fixed = plan["fixed"]
     still_present = plan["still_present"]
@@ -1528,6 +1577,7 @@ def verify_re_review(repo, progress_relative: str, event_id: str) -> Dict[str, o
             "source_event": source_id,
             "state": "none-fixed",
             "still_present": still_present,
+            "superseded": superseded,
         }
     if not plan["replacements"] and not plan["insertions"]:
         try:
@@ -1544,6 +1594,7 @@ def verify_re_review(repo, progress_relative: str, event_id: str) -> Dict[str, o
             "source_event": source_id,
             "state": "unchanged",
             "still_present": still_present,
+            "superseded": superseded,
         }
 
     timestamp = _timestamp()
@@ -1558,4 +1609,5 @@ def verify_re_review(repo, progress_relative: str, event_id: str) -> Dict[str, o
         "source_event": source_id,
         "state": "verified",
         "still_present": still_present,
+        "superseded": superseded,
     }
