@@ -17,6 +17,7 @@ from phase_artifact_core import read_journal as read_core_journal
 from phase_artifact_core import validate_progress as validate_core_progress
 from phase_artifact_core import validate_owned_finals
 from phase_artifact_core import validate_pending_files
+from review_event_core import verify_re_review as verify_re_review_operation
 
 FEATURE_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 COMMIT_PATTERN = re.compile(r"^[0-9a-f]{40}$")
@@ -278,6 +279,10 @@ def parser():
     pub.add_argument("--progress-path", required=True)
     pub.add_argument("--source", required=True)
     pub.add_argument("--target", required=True)
+    verification = commands.add_parser("verify-re-review")
+    verification.add_argument("--repo", required=True)
+    verification.add_argument("--progress-path", required=True)
+    verification.add_argument("--event", required=True)
     compensation = commands.add_parser("compensate")
     compensation.add_argument("--repo", required=True)
     compensation.add_argument("--progress-path", required=True)
@@ -287,17 +292,20 @@ def parser():
 def main():
     try:
         args = parser().parse_args()
-        repo = Path(args.repo).absolute()
-        physical_repo = repo.resolve(strict=True)
-        if args.command == "initialize":
-            progress, state = initialize(repo, args.plan)
-            payload = {"artifact_root": progress.parent.relative_to(physical_repo).as_posix(), "progress_path": progress.relative_to(physical_repo).as_posix(), "state": state}
-        elif args.command == "publish":
-            target, sha, state = publish_phase_artifact(repo, args.progress_path, args.source, args.target)
-            payload = {"progress_path": args.progress_path, "sha256": sha, "state": state, "target": target.relative_to(physical_repo).as_posix()}
+        if args.command == "verify-re-review":
+            payload = verify_re_review_operation(args.repo, args.progress_path, args.event)
         else:
-            state = compensate_phase_artifact(repo, args.progress_path)
-            payload = {"progress_path": args.progress_path, "state": state}
+            repo = Path(args.repo).absolute()
+            physical_repo = repo.resolve(strict=True)
+            if args.command == "initialize":
+                progress, state = initialize(repo, args.plan)
+                payload = {"artifact_root": progress.parent.relative_to(physical_repo).as_posix(), "progress_path": progress.relative_to(physical_repo).as_posix(), "state": state}
+            elif args.command == "publish":
+                target, sha, state = publish_phase_artifact(repo, args.progress_path, args.source, args.target)
+                payload = {"progress_path": args.progress_path, "sha256": sha, "state": state, "target": target.relative_to(physical_repo).as_posix()}
+            else:
+                state = compensate_phase_artifact(repo, args.progress_path)
+                payload = {"progress_path": args.progress_path, "state": state}
     except (Blocked, ArtifactBlocked, OSError, UnicodeError) as exc:
         print(str(exc), file=sys.stderr)
         return 1

@@ -1323,6 +1323,10 @@ step "run-artifact-integrity retro"
 if ! bash "$ROOT/scripts/test-run-artifact-integrity.sh" retro; then
   FAIL=1
 fi
+step "run-artifact-integrity reviews"
+if ! bash "$ROOT/scripts/test-run-artifact-integrity.sh" reviews; then
+  FAIL=1
+fi
 
 step "17 probe gate"
 # 17. Probe gate fixtures

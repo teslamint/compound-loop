@@ -47,6 +47,7 @@ copy_phase_consumers() {
   cp "$ROOT/skills/planning/schemas/plan-schema.md" "$d/skills/planning/schemas/plan-schema.md"
   cp "$ROOT/skills/implementing/scripts/phase-artifact-integrity.py" "$d/skills/implementing/scripts/phase-artifact-integrity.py"
   cp "$ROOT/skills/implementing/scripts/phase_artifact_core.py" "$d/skills/implementing/scripts/phase_artifact_core.py"
+  cp "$ROOT/skills/implementing/scripts/review_event_core.py" "$d/skills/implementing/scripts/review_event_core.py"
   printf '%s\n' "$d"
 }
 
