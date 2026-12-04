@@ -183,8 +183,12 @@ Kept green: `vrr_superseded_rereview`, `vrr_superseded_partial`,
 `vrr_unreadable_owned_result_outside_events`.
 
 Copies were restored after each control. Making the blocked skip unconditional
-again broke `vrr_superseded_blocked_with_findings`; reading the ledger outcome
-instead of the sealed one broke `vrr_superseded_blocked_outcome_mismatch`.
+again broke `vrr_superseded_blocked_with_findings`. Reading the ledger outcome
+and inventory instead of the sealed result broke
+`vrr_superseded_blocked_outcome_mismatch` only after its ledger event was given
+an empty inventory: with the ledger inventory still listing `fp-a`, the skip
+never applies and the case passed under that mutation (found by
+`final:branch:9`, rerun by the orchestrator).
 Earlier controls: emptying the superseded filter broke `vrr_superseded_rereview`;
 letting a blocked event participate in governing selection broke
 `vrr_superseded_blocked_newest`; restoring the any-younger-event rule broke

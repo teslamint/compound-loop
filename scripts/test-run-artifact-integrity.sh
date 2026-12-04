@@ -2211,6 +2211,7 @@ def vrr_case_superseded_blocked_outcome_mismatch(context):
         ("blocked", ()),
     ])
     events[-2]["outcome"] = "blocked"
+    events[-2]["finding_inventory"] = []
     vrr_ledger(context.path, events, [], vr_derived(events, VRR_ZERO))
     message = vr_expect(
         context.repo, context.path, context.cli, "unit:U1:2", "review-event-integrity",
