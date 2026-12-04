@@ -2,7 +2,8 @@
 schema: plan/v1
 title: Packaged verifying re-review operation
 type: feat
-status: approved
+status: done
+completed_by: c56d78b259e2b96f0a006ef1d3288b1672dd27b0
 date: 2026-12-03
 execution: code
 origin: docs/specs/2026-12-03-verify-re-review-operation-design.md
