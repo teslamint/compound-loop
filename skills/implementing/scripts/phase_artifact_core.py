@@ -93,7 +93,7 @@ def _any_tracked(repo: Path, relatives: list[str]) -> bool | None:
             stderr=subprocess.PIPE,
             check=False,
         )
-    except OSError:
+    except (OSError, ValueError):
         return None
     if result.returncode:
         return None

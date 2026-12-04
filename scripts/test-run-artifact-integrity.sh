@@ -224,6 +224,7 @@ CASES = (
     "owned_final_missing_before_symlink",
     "owned_final_glob_key_tracked_sibling",
     "owned_final_symlink_parent_clean_index",
+    "owned_final_batch_failure_tracked",
     "publish_cancellation",
     "stateful_scoped_lifecycle",
     "matrix_evidence_regeneration",
@@ -10026,6 +10027,7 @@ def run_case(name: str) -> None:
             "owned_final_missing_before_symlink",
             "owned_final_glob_key_tracked_sibling",
             "owned_final_symlink_parent_clean_index",
+            "owned_final_batch_failure_tracked",
         ):
             # The journal is written with sort_keys, so "first" means first in sorted key order.
             keys = {
@@ -10035,6 +10037,7 @@ def run_case(name: str) -> None:
                 "owned_final_missing_before_symlink": ("briefs/a.md", "reports/sub/b.md"),
                 "owned_final_glob_key_tracked_sibling": ("reports/a*.md", "reports/b.md"),
                 "owned_final_symlink_parent_clean_index": ("briefs/a.md", "reports/sub/b.md"),
+                "owned_final_batch_failure_tracked": ("reports/U1.md", "reports/U2.md"),
             }[name]
             for endpoint, cli in (("release", CLI), ("implementing", IMPLEMENTING_CLI)):
                 candidate = new_repo(tmp, f"{endpoint}-{name}")
@@ -10059,6 +10062,14 @@ def run_case(name: str) -> None:
                     (root / "reports/sub").rename(moved)
                     (root / "reports/sub").symlink_to(moved.name)
                     expected = "path boundary: symlink component .release-loop/runs/alpha/reports/sub"
+                elif name == "owned_final_batch_failure_tracked":
+                    # A NUL key makes the batched index query fail; the per-key loop must still reject the tracked key first.
+                    journal = root / ".phase-artifact-ownership.json"
+                    state = json.loads(journal.read_text(encoding="utf-8"))
+                    state["owned"]["reports/x\u0000.md"] = state["owned"][keys[1]]
+                    journal.write_text(json.dumps(state, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8")
+                    git(candidate, "add", "-f", (root / keys[0]).relative_to(candidate).as_posix())
+                    expected = keys[0]
                 elif name == "owned_final_missing_before_symlink":
                     (root / keys[0]).unlink()
                     moved = root / "reports/real"
