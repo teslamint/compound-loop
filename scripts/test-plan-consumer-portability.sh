@@ -47,6 +47,7 @@ copy_phase_consumers() {
   cp "$ROOT/skills/planning/schemas/plan-schema.md" "$d/skills/planning/schemas/plan-schema.md"
   cp "$ROOT/skills/implementing/scripts/phase-artifact-integrity.py" "$d/skills/implementing/scripts/phase-artifact-integrity.py"
   cp "$ROOT/skills/implementing/scripts/phase_artifact_core.py" "$d/skills/implementing/scripts/phase_artifact_core.py"
+  cp "$ROOT/skills/implementing/scripts/review_event_core.py" "$d/skills/implementing/scripts/review_event_core.py"
   printf '%s\n' "$d"
 }
 
@@ -2506,6 +2507,121 @@ def shared_literals(path: Path, fixture: Path) -> None:
     if not expected:
         emit("PASS", "shared-subset", "retrospective carries no full-schema literal copy")
 
+
+PROBE_EXPECTED_STDOUT = "OK: %s\n"
+
+PROBE_FIELDS = {
+    "schema": "plan/v1",
+    "title": "Probe Fixture",
+    "type": "feat",
+    "status": "approved",
+    "date": "2026-09-07",
+    "execution": "code",
+}
+
+PROBE_BODY_WITH = """# With Probes
+
+## U1: Owner unit
+
+Acceptance: probe recorded
+
+Probes:
+  P1:
+    command: printf hello
+    expected: exit 0; stdout contains hello
+    fallback: none
+    evidence: .release-loop/runs/with-probes/evidence/U1/probe-P1-<attempt>.md
+
+## U2: Dependent unit
+
+Prerequisites: P1
+
+Acceptance: gate passes"""
+
+PROBE_BODY_WITHOUT = """# Without Probes
+
+## U1: Owner unit
+
+Acceptance: nothing observed
+
+## U2: Dependent unit
+
+Acceptance: nothing observed"""
+
+PROBE_BODY_DANGLING = """# Dangling Prerequisite
+
+## U1: Owner unit
+
+Acceptance: nothing observed
+
+## U2: Dependent unit
+
+Prerequisites: P9
+
+Acceptance: gate passes"""
+
+
+def probe_fixtures(repo_root: Path, root: Path) -> None:
+    validator = repo_root / "skills/planning/scripts/validate-plan-frontmatter.py"
+    gate = repo_root / "skills/implementing/scripts/probe-gate.py"
+    publisher = repo_root / "skills/implementing/scripts/phase-artifact-integrity.py"
+    repo = root / "consumer-repo"
+    repo.mkdir(parents=True, exist_ok=True)
+    subprocess.run(("git", "init", "-q"), cwd=repo, check=True)
+    for key, value in (("user.name", "Fixture"), ("user.email", "fixture@example.invalid"), ("commit.gpgsign", "false")):
+        subprocess.run(("git", "config", key, value), cwd=repo, check=True)
+    (repo / "README.md").write_text("fixture\n", encoding="utf-8")
+    subprocess.run(("git", "add", "README.md"), cwd=repo, check=True)
+    subprocess.run(("git", "commit", "-qm", "fixture"), cwd=repo, check=True)
+    plans = repo / "docs" / "plans"
+    written = {}
+    for name, body in (
+        ("with-probes.md", PROBE_BODY_WITH),
+        ("without-probes.md", PROBE_BODY_WITHOUT),
+        ("dangling.md", PROBE_BODY_DANGLING),
+    ):
+        fields = dict(PROBE_FIELDS)
+        fields["title"] = "Probe Fixture " + name[: -len(".md")]
+        written[name] = write_plan(plans, name, fields, body)
+
+    for name in ("with-probes.md", "without-probes.md"):
+        plan = written[name]
+        checked = subprocess.run((sys.executable, str(validator), str(plan)), text=True, capture_output=True)
+        if checked.returncode == 0 and checked.stdout == PROBE_EXPECTED_STDOUT % plan:
+            emit("PASS", "probe-frontmatter", "%s validator exit 0 with the saved stdout" % name)
+        else:
+            emit("FAIL", "probe-frontmatter", "%s rc=%d stdout=%r" % (name, checked.returncode, checked.stdout))
+        created = subprocess.run((sys.executable, str(publisher), "initialize", "--repo", str(repo), "--plan", str(plan)), text=True, capture_output=True)
+        state = json.loads(created.stdout)["state"] if created.returncode == 0 else created.stderr.strip()
+        if state == "new":
+            emit("PASS", "probe-initialize", "%s initialize state=new" % name)
+        else:
+            emit("FAIL", "probe-initialize", "%s rc=%d state=%s" % (name, created.returncode, state))
+
+    gated = subprocess.run((sys.executable, str(gate), "validate", "--plan", str(written["with-probes.md"])), text=True, capture_output=True)
+    if gated.returncode == 0:
+        emit("PASS", "probe-gate-validate", "with-probes exit 0")
+    else:
+        emit("FAIL", "probe-gate-validate", "with-probes rc=%d out=%s" % (gated.returncode, gated.stdout.strip()))
+
+    dangling = subprocess.run((sys.executable, str(gate), "validate", "--plan", str(written["dangling.md"])), text=True, capture_output=True)
+    if dangling.returncode == 2 and "dangling prerequisite P9" in dangling.stdout:
+        emit("PASS", "probe-gate-dangling", "dangling exit 2 names the unowned probe")
+    else:
+        emit("FAIL", "probe-gate-dangling", "dangling rc=%d out=%s" % (dangling.returncode, dangling.stdout.strip()))
+
+    for relative, matcher, expected in (
+        ("scripts/validate.sh", lambda line: 'probe-gate.py" validate' in line, 1),
+        ("skills/implementing/SKILL.md", lambda line: line.startswith("1a. **Prerequisite gate**"), 1),
+        ("skills/planning/schemas/plan-schema.md", lambda line: "Prerequisites: P<N>, P<M>" in line, 2),
+    ):
+        actual = sum(1 for line in (repo_root / relative).read_text(encoding="utf-8").splitlines() if matcher(line))
+        if actual == expected:
+            emit("PASS", "probe-text-pin", "%s matching lines=%d" % (relative, actual))
+        else:
+            emit("FAIL", "probe-text-pin", "%s matching lines=%d expected=%d" % (relative, actual, expected))
+
+
 if mode == "fixtures":
     rows, error = parse_contract(skill_path)
     if error:
@@ -2542,6 +2658,8 @@ elif mode == "adoption":
         deletion_mutations(rows, cases)
 elif mode == "shared":
     shared_literals(skill_path, root)
+elif mode == "probes":
+    probe_fixtures(skill_path, root)
 else:
     emit("FAIL", "harness-mode", mode)
 
@@ -2773,6 +2891,13 @@ else
   fail "phase consumers derive one portable artifact root from the exact progress path"
 fi
 rm -rf "$fixture" "$consumer_repo"
+
+# --- Fixture E: probe plan fields stay portable and the gate text stays pinned ---
+echo "Fixture E: probe plan fields and prerequisite gate text"
+fixture="$(mktemp -d)"
+run_engine probes probe-gate "$ROOT" "$fixture"
+rm -rf "$fixture"
+
 if ! git_identity_unchanged "$ROOT" "$IDENTITY_BEFORE"; then
   fail "local user.name/user.email unchanged"
 fi

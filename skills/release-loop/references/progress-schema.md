@@ -120,10 +120,12 @@ review_events:
     result_sha256: <64-char lowercase SHA-256 or null while started>
     outcome: clean | actionable | blocked | null  # null only while started
     finding_inventory: []               # [{fingerprint: <stable ID>, severity: P0 | P1 | P2 | P3, source: structured | review-body | outside-diff}]
+                                        # an object fingerprint (an adopted external-cli finding) is spelled as one inline JSON object,
+                                        # e.g. `- fingerprint: {"path":"calc.py","line":4,"rule_id":"adoption-<h>"}`; a nested or flow YAML mapping blocks `decide`
     source_review_event: <event ID for fix, otherwise null>
     re_review_of: <prior unit, final, or standalone event ID; otherwise null>
-    source_adoption_path: <immutable legacy-source adoption path or null>
-    source_adoption_sha256: <64-char lowercase SHA-256 or null>
+    source_adoption_path: <immutable adoption path or null>   # required on standalone:external-cli events: the `adoption` path shipping's `adopt` printed; otherwise the legacy-source adoption path or null
+    source_adoption_sha256: <64-char lowercase SHA-256 or null>   # required on standalone:external-cli events: that path's digest in the publisher journal; otherwise the legacy-source adoption digest or null
 finding_dispositions:
   - fingerprint: <stable reviewing fingerprint>
     severity: P0 | P1 | P2 | P3
@@ -221,12 +223,13 @@ The CLI path is `skills/release-loop/scripts/run-artifact-integrity.py`.
 - The manifest outcome is closed: `clean`, `actionable`, or `blocked`. Reject every other value before publication or recovery.
 - Derive wrapper outcome and inventory only from that body manifest. Callers cannot supply metadata separately.
 - Frame each `review-result/v1` wrapper as one JSON header line followed by the exact body bytes. The header records body byte length and SHA-256 plus event ID, head, `re_review_of`, outcome, and inventory. Validate length, digest, and equality with the body manifest. Delimiter-like bytes inside the body remain valid.
+- `verify-re-review` accepts two wrapper formats. Format A uses the header keys `body_length`, `body_sha256`, `event_id`, `finding_inventory`, `outcome`, `re_review_of`, `reviewed_head`, and `schema`, with the manifest keys `schema`, `outcome`, and `finding_inventory`. Format B uses the header keys `body_bytes`, `body_sha256`, `event_id`, `finding_inventory`, `kind`, `ordinal`, `outcome`, `re_review_of`, `reviewed_head`, `schema`, and `subject`, with the manifest keys `schema`, `outcome`, and `findings`. Any other `review-result/v1` key set blocks with `review-event-integrity`.
 - Publish the validated wrapper through the packaged phase publisher. Use one temporary path under `<artifact_root>/.tmp/` and the reserved create-once final path. Persist the publisher's final SHA-256 in the event.
 - A started event without a final result re-dispatches under the same ID. A journal-owned final result completes that event only after wrapper validation. Persist its outcome and full inventory in the completion edit.
 - A foreign or different final result blocks with `review-event-conflict`. Never allocate another event to bypass the conflict.
 - A complete event must have its immutable result. A missing file blocks with `review-event-integrity: completed review result missing`. A digest mismatch blocks with `review-event-integrity: completed review digest mismatch`.
 - A pre-wrapper source may be adopted once through `review-legacy-source-adoption/v1`. The immutable adoption binds source event, exact result path and SHA-256, reviewed head, outcome, and full severity inventory. Preserve the legacy result bytes. Persist the adoption path and SHA-256 on the source event.
-- Re-review resolves an adopted source only after validating both immutable digests and every adoption field. A mismatched path, result digest, head, outcome, inventory, or source event blocks.
+- Re-review resolves an adopted source only after validating both immutable digests and every adoption field. A mismatched path, result digest, head, outcome, inventory, or source event blocks. The packaged command refuses such sources with `legacy-source-unsupported` until a binder exists.
 - Phase-gate reuse requires sealed outcome `clean` and a successful exact inventory/disposition clean gate. `actionable` and `blocked` events never reuse.
 - `current_commit_range.base` is `git merge-base <base_branch> HEAD`. Its `head` is the full `git rev-parse HEAD` object ID. Validate both on resume, Retro entry, and each shipping rebase.
 - A descendant head refreshes `current_commit_range`. Any head change clears `review_gate`, even when the new head descends from the old head.
@@ -239,7 +242,7 @@ The CLI path is `skills/release-loop/scripts/run-artifact-integrity.py`.
 - Persist reviewer output verbatim. Parsing may validate its shape, but no caller may rewrite the authoritative result bytes.
 - Each finding uses the reviewing contract's stable fingerprint. `finding_dispositions` contains at most one current row per fingerprint.
 - The generic disposition operation records only reasoned `deferred`. It rejects `fixed` from every caller, including the source review itself and fix events.
-- Only the verifying re-review operation writes `fixed`. It first validates explicit `re_review_of`, matching kind and subject, sequential source, sealed source and current inventories, and finding absence. Recovery and adopted sources use the same path.
+- Only the verifying re-review operation writes `fixed` (`verify-re-review --repo . --progress-path <progress_path> --event <id>`). It first validates explicit `re_review_of`, matching kind and subject, sequential source, sealed source and current inventories, and finding absence. It judges each finding on its own. A source finding absent from the re-review inventory becomes `fixed`. A finding that is still present stays `still_present` and gains no row. The governing event is the newest complete re-review of the same kind and subject, skipping a blocked one with no findings; a byte-equal replay is never withheld. Any candidate the governing event still reports gets no row; the command returns it in `superseded`. Every owned symlink in the result scan blocks. It writes the rows, the derived counters, and the Log line in one atomic edit. Legacy-adopted and `external-cli` sources are not yet verifiable; the command refuses them by name.
 - Terminal triage may set `deferred` only with a rationale. Record its original severity. Deferred findings remain in accounting, but only deferred P3 may satisfy a clean gate. P0-P2 require `fixed`.
 - Derive `review_counts` after every registry transition. Count complete events by kind. Derive finding totals from current disposition rows. Never increment these counters directly.
 - Write the event or disposition transition, derived counters, result pointer, and evidence Log line in one ledger edit. Replaying one event ID changes none of them.

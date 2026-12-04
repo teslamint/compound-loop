@@ -7,7 +7,7 @@
       "path": "skills/release-loop/SKILL.md",
       "heading": "# Release Loop",
       "text": "| 1 | Design | `designing` | **USER** — always human, never auto-skip |",
-      "sha256": "b031b02447913c12291af6e2a26308dcb626d7de0ee3a55d759739dd32bea45e"
+      "sha256": "65cd88434239a2723cdd3d9d568c3f6443822ece75a9df30a13ccc7d6c447201"
     },
     {
       "id": "resume-after-merge",
@@ -42,14 +42,14 @@
       "path": "skills/release-loop/references/progress-schema.md",
       "heading": "## Rules",
       "text": "- Resume sends one answer only when the gate ID, phase, answer class, issue timestamp, absent approval, and absent receipt match.",
-      "sha256": "c21a6c64f1b07f32a9f5212446db2d55897701df2a41c4e47311a534bde5b6ef"
+      "sha256": "60a01e929319cda10fe71f81a5a6cc5fd906d705c749d42f72f13d00eb646533"
     },
     {
       "id": "recovery-root-family-distinction",
       "path": "skills/release-loop/references/progress-schema.md",
       "heading": "## Rules",
       "text": "`recovery-authority/` and `recovery-backups/` are fixed internal persistent recovery families",
-      "sha256": "c21a6c64f1b07f32a9f5212446db2d55897701df2a41c4e47311a534bde5b6ef"
+      "sha256": "60a01e929319cda10fe71f81a5a6cc5fd906d705c749d42f72f13d00eb646533"
     },
     {
       "id": "design-pending-gate",

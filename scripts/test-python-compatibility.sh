@@ -205,6 +205,8 @@ committed|fix-event-migration-validator|skills/release-loop/scripts/validate-fix
 committed|phase-artifact-integrity-cli|skills/implementing/scripts/phase-artifact-integrity.py
 committed|release-phase-artifact-core|skills/release-loop/scripts/phase_artifact_core.py
 committed|implementing-phase-artifact-core|skills/implementing/scripts/phase_artifact_core.py
+committed|release-review-event-core|skills/release-loop/scripts/review_event_core.py
+committed|implementing-review-event-core|skills/implementing/scripts/review_event_core.py
 generated|release-publication-engine|scripts/release-publication.sh|RELEASE_PUBLICATION_ENGINE_PY|RELEASE_PUBLICATION_ENGINE_PY
 REGISTRY
 }
@@ -544,8 +546,10 @@ make_fixture_repo() {
   cp "$ROOT/skills/release-loop/scripts/regenerate-matrix-evidence.py" "$destination/skills/release-loop/scripts/regenerate-matrix-evidence.py"
   cp "$ROOT/skills/release-loop/scripts/validate-fix-event-migration.py" "$destination/skills/release-loop/scripts/validate-fix-event-migration.py"
   cp "$ROOT/skills/release-loop/scripts/phase_artifact_core.py" "$destination/skills/release-loop/scripts/phase_artifact_core.py"
+  cp "$ROOT/skills/release-loop/scripts/review_event_core.py" "$destination/skills/release-loop/scripts/review_event_core.py"
   cp "$ROOT/skills/implementing/scripts/phase-artifact-integrity.py" "$destination/skills/implementing/scripts/phase-artifact-integrity.py"
   cp "$ROOT/skills/implementing/scripts/phase_artifact_core.py" "$destination/skills/implementing/scripts/phase_artifact_core.py"
+  cp "$ROOT/skills/implementing/scripts/review_event_core.py" "$destination/skills/implementing/scripts/review_event_core.py"
   cp "$ROOT/scripts/release-publication.sh" "$destination/scripts/release-publication.sh"
 }
 
@@ -559,9 +563,11 @@ make_validation_fixture_repo() {
   mkdir -p "$destination/skills/release-loop/scripts"
   cp "$ROOT/skills/release-loop/scripts/run-artifact-integrity.py" "$destination/skills/release-loop/scripts/run-artifact-integrity.py"
   cp "$ROOT/skills/release-loop/scripts/phase_artifact_core.py" "$destination/skills/release-loop/scripts/phase_artifact_core.py"
+  cp "$ROOT/skills/release-loop/scripts/review_event_core.py" "$destination/skills/release-loop/scripts/review_event_core.py"
   mkdir -p "$destination/skills/implementing/scripts"
   cp "$ROOT/skills/implementing/scripts/phase-artifact-integrity.py" "$destination/skills/implementing/scripts/phase-artifact-integrity.py"
   cp "$ROOT/skills/implementing/scripts/phase_artifact_core.py" "$destination/skills/implementing/scripts/phase_artifact_core.py"
+  cp "$ROOT/skills/implementing/scripts/review_event_core.py" "$destination/skills/implementing/scripts/review_event_core.py"
 }
 
 invoke_validation_fixture_repo() {
@@ -607,7 +613,7 @@ case_real_artifacts_and_bytes() {
     out="$(compile_artifact "$line" "$path" 2>&1)"; rc=$?; [[ $rc -eq 0 ]] || { printf '%s\n' "$out"; result=1; }
     count=$((count + $(printf '%s\n' "$out" | grep -c 'status=pass')))
   done <<< "$entries"
-  [[ $count -eq 18 ]] || { echo "  expected eighteen artifact pass records, got $count"; result=1; }
+  [[ $count -eq 22 ]] || { echo "  expected twenty-two artifact pass records, got $count"; result=1; }
   return "$result"
 }
 
@@ -707,7 +713,7 @@ case_validate_all_registered_artifacts() {
   [[ $rc -eq 0 ]] || { printf '%s\n' "$out"; return 1; }
   [[ $(printf '%s\n' "$out" | grep -c 'endpoint role=oldest') -eq 1 ]] || result=1
   [[ $(printf '%s\n' "$out" | grep -c 'endpoint role=newest') -eq 1 ]] || result=1
-  [[ $(printf '%s\n' "$out" | grep -c 'artifact class=.*status=pass') -eq 18 ]] || result=1
+  [[ $(printf '%s\n' "$out" | grep -c 'artifact class=.*status=pass') -eq 22 ]] || result=1
   [[ $(printf '%s\n' "$out" | grep -c '^ALL CHECKS PASSED$') -eq 1 ]] || result=1
   assert_contains "$out" 'label=compound-frontmatter-validator' 'registered committed artifact' || result=1
   assert_contains "$out" 'label=plan-frontmatter-validator' 'registered committed artifact' || result=1
@@ -717,6 +723,8 @@ case_validate_all_registered_artifacts() {
   assert_contains "$out" 'label=phase-artifact-integrity-cli' 'registered standalone implementing artifact' || result=1
   assert_contains "$out" 'label=release-phase-artifact-core' 'registered release publisher core' || result=1
   assert_contains "$out" 'label=implementing-phase-artifact-core' 'registered standalone publisher core' || result=1
+  assert_contains "$out" 'label=release-review-event-core' 'registered committed artifact' || result=1
+  assert_contains "$out" 'label=implementing-review-event-core' 'registered committed artifact' || result=1
   assert_contains "$out" 'label=release-publication-engine' 'registered generated artifact' || result=1
   [[ -z "$(find "$d/tmp" -mindepth 1 -print -quit)" ]] || result=1
   return "$result"

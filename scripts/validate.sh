@@ -10,7 +10,16 @@ FAIL=0
 
 fail() { echo "FAIL: $1"; FAIL=1; }
 ok()   { echo "ok:   $1"; }
+# Per-step wall-clock timing (stderr): "[time] <prev step> <seconds>s".
+_STEP_NAME="" _STEP_T0=""
+step() {
+  local now=$EPOCHREALTIME
+  [ -n "$_STEP_NAME" ] && awk -v n="$_STEP_NAME" -v a="$_STEP_T0" -v b="$now" \
+    'BEGIN { printf "[time] %-40s %7.2fs\n", n, b - a }' >&2
+  _STEP_NAME="$1" _STEP_T0=$now
+}
 
+step "1 manifests"
 # 1. Manifests parse as JSON
 for m in .claude-plugin/plugin.json .codex-plugin/plugin.json; do
   if python3 -c "import json,sys; json.load(open('$ROOT/$m'))" 2>/dev/null; then
@@ -20,6 +29,7 @@ for m in .claude-plugin/plugin.json .codex-plugin/plugin.json; do
   fi
 done
 
+step "2 schemas"
 # 2. Schemas parse
 for s in schemas/lane-findings.schema.json schemas/review-envelope.schema.json; do
   if python3 -c "import json,sys; json.load(open('$ROOT/$s'))" 2>/dev/null; then
@@ -32,6 +42,7 @@ for s in skills/planning/schemas/plan-schema.md schemas/retro-template.md schema
   [ -s "$ROOT/$s" ] && ok "$s present" || fail "$s missing or empty"
 done
 
+step "3 skills roster"
 # 3. Skills: expected roster, frontmatter with name + description
 EXPECTED_SKILLS="release-loop designing planning implementing tdd debugging worktree-isolation reviewing shipping retrospective compound compound-refresh release"
 for skill in $EXPECTED_SKILLS; do
@@ -60,6 +71,7 @@ print(f"ok:   skills/{skill}/SKILL.md frontmatter valid")
 PY
 done
 
+step "4 principles"
 # 4. PRINCIPLES.md: 9 principles, each with the four elements
 python3 - "$ROOT/PRINCIPLES.md" <<'PY' || FAIL=1
 import sys, re
@@ -78,6 +90,7 @@ if bad:
 print("ok:   PRINCIPLES.md: 9 principles x 4 elements")
 PY
 
+step "5 enforces tags"
 # 5. enforces: tags reference existing principles
 python3 - "$ROOT" <<'PY' || FAIL=1
 import sys, re, pathlib
@@ -99,6 +112,7 @@ if bad:
 print("ok:   all enforces: tags reference existing principles")
 PY
 
+step "5a shared references"
 # 5a. Shared root references: single copy, and skill citations name the plugin root
 python3 - "$ROOT" <<'PY' || FAIL=1
 import sys, re, pathlib
@@ -131,6 +145,7 @@ if bad:
 print(f"ok:   shared references ({', '.join(shared)}) have one copy; root-qualified citations name the plugin root")
 PY
 
+step "6 terminal signals"
 # 6. Terminal signal lines in consumer SKILL.md files match schemas/headless-contract.md
 python3 - "$ROOT" <<'PY' || FAIL=1
 import re, sys, pathlib
@@ -226,6 +241,7 @@ if failures:
 print("ok:   terminal signal lines match schemas/headless-contract.md: 15 canonical pairwise-distinct signals")
 PY
 
+step "7 manifest versions"
 # 7. Plugin manifest versions are valid SemVer 2.0.0 strings and agree
 python3 - "$ROOT" <<'PY' || FAIL=1
 import json
@@ -310,12 +326,14 @@ if claude_version != codex_version:
 print(f"ok:   plugin manifest versions agree: {claude_version}")
 PY
 
+step "8 python compile"
 # 8. Declared Python endpoints compile every registered Python artifact
 if ! PYTHON_SUPPORT_FILE="$ROOT/schemas/python-support.json" \
   bash "$ROOT/scripts/test-python-compatibility.sh" all; then
   FAIL=1
 fi
 
+step "9 retro format"
 # 9. Retro interview format: template vocabulary matches skill prose
 python3 - "$ROOT" <<'PY' || FAIL=1
 import re, sys, pathlib
@@ -461,6 +479,7 @@ if skill_text is not None:
 finish()
 PY
 
+step "10 plan corpus frontmatter"
 # 10. Plan corpus: every docs/plans/*.md passes the plan/v1 frontmatter validator
 PLAN_TOTAL=0
 PLAN_OK=0
@@ -472,6 +491,7 @@ for f in "$ROOT"/docs/plans/*.md; do
   else
     fail "[plan-frontmatter] $err"
   fi
+  if grep -q 'Probes:\|Prerequisites:' "$f"; then if ! python3 "$ROOT/skills/implementing/scripts/probe-gate.py" validate --plan "$f"; then fail "[probe-gate] $f"; fi; fi
 done
 if [ "$PLAN_TOTAL" -eq 0 ]; then
   fail "[plan-frontmatter] no plan files found"
@@ -479,6 +499,7 @@ else
   ok "[plan-frontmatter] $PLAN_OK plans valid"
 fi
 
+step "11 final_action"
 # 11. final_action shape in active progress.md (conditional — file is gitignored working state)
 python3 - "$ROOT" <<'PY' || FAIL=1
 import re, sys, pathlib
@@ -543,6 +564,7 @@ if failures:
 print(f"ok:   {TAG} final_action shape valid ({', '.join(sorted(found_keys))})")
 PY
 
+step "12 carry-forward T-IDs"
 # 12. Carry-forward T-ID referential integrity in retro docs
 python3 - "$ROOT" <<'PY' || FAIL=1
 import re, sys, pathlib
@@ -631,6 +653,7 @@ if failures:
 print(f"ok:   {TAG} carry-forward T-ID integrity: {checked} retro docs checked")
 PY
 
+step "13 planning numbering"
 # 13. Planning step/item numbering contiguity and reference resolution
 python3 - "$ROOT" <<'PY' || FAIL=1
 import re, sys, pathlib
@@ -728,6 +751,7 @@ print(
 )
 PY
 
+step "14 plan body-seal"
 # 14. Plan corpus: body-seal integrity
 python3 - "$ROOT" <<'PY' || FAIL=1
 import hashlib, re, sys, pathlib
@@ -854,11 +878,13 @@ print(
 )
 PY
 
+step "15 worktree-default test"
 # 15. Release-loop new-work workspace policy
 if ! bash "$ROOT/scripts/test-release-loop-worktree-default.sh"; then
   FAIL=1
 fi
 
+step "16 planning/ship contracts"
 # 16. Review-remediated planning and Ship contracts
 python3 - "$ROOT" <<'PY' || FAIL=1
 import hashlib
@@ -1288,33 +1314,62 @@ if failures:
 print(f"ok:   {TAG} planning and Ship review contracts present")
 PY
 
+step "run-artifact-integrity scope"
 # Run-scope discovery, closed-root, handoff, and archive fixtures.
 if ! bash "$ROOT/scripts/test-run-artifact-integrity.sh" scope; then
   FAIL=1
 fi
+step "run-artifact-integrity retro"
 if ! bash "$ROOT/scripts/test-run-artifact-integrity.sh" retro; then
   FAIL=1
 fi
+step "run-artifact-integrity reviews"
+if ! bash "$ROOT/scripts/test-run-artifact-integrity.sh" reviews; then
+  FAIL=1
+fi
 
+step "17 probe gate"
+# 17. Probe gate fixtures
+if ! bash "$ROOT/scripts/test-probe-gate.sh"; then
+  FAIL=1
+fi
+
+step "18 external review fallback"
+# 18. External review fallback fixtures
+if ! bash "$ROOT/scripts/test-external-review-fallback.sh"; then
+  FAIL=1
+fi
+
+step "19 ai-orchestration runtime"
+# 19. Optional fresh-context runtime remains a path-only, fail-closed tier.
+if ! bash "$ROOT/scripts/test-ai-orchestration-integration.sh"; then
+  FAIL=1
+fi
+
+step "conformance static"
 # 16. Release-loop conformance corpus and semantic mutations (no model calls)
 if ! bash "$ROOT/scripts/test-release-loop-conformance.sh" static; then
   fail "release-loop static conformance failed"
 fi
+step "git-identity-isolation"
 if ! bash "$ROOT/scripts/test-git-identity-isolation.sh"; then
   FAIL=1
 fi
+step "commit-identity-policy"
 if ! bash "$ROOT/scripts/test-commit-identity-policy.sh"; then
   FAIL=1
 fi
 if ! git_identity_unchanged "$ROOT" "$IDENTITY_BEFORE"; then
   FAIL=1
 fi
+step "eval-test-integrity-model"
 # Offline model-gate planner/scorer fixtures; no model or network calls.
 if ! bash "$ROOT/scripts/test-eval-test-integrity-model.sh"; then
   fail "test-integrity model evaluator fixtures failed"
 fi
 
 
+step "review-test-integrity dogfood"
 # The dogfood evaluator calls this script once with the guard set, proving the
 # repository gate without recursively creating disposable fixtures.
 if [ "${COMPOUND_LOOP_SKIP_TEST_INTEGRITY:-0}" != "1" ]; then
@@ -1323,6 +1378,7 @@ if [ "${COMPOUND_LOOP_SKIP_TEST_INTEGRITY:-0}" != "1" ]; then
   fi
 fi
 
+step "end"
 echo
 if [ "$FAIL" -eq 0 ]; then
   echo "ALL CHECKS PASSED"
