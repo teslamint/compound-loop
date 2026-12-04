@@ -2,7 +2,7 @@
 schema: deviation/v1
 title: Self-authored re-review used to write fixed rows in the verify-re-review run
 date: 2026-12-03
-status: proposed
+status: accepted
 ---
 
 # Self-authored re-review used to write fixed rows in the verify-re-review run

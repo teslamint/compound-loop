@@ -2,7 +2,7 @@
 schema: deviation/v1
 title: verify-re-review refuses a planted temporary symlink, and counts after the final review
 date: 2026-12-03
-status: proposed
+status: accepted
 ---
 
 # verify-re-review refuses a planted temporary symlink, and counts after the final review
