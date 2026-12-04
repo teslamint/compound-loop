@@ -83,6 +83,23 @@ def git_tracked(repo: Path, relative: str) -> list[str]:
     return [line for line in result.stdout.splitlines() if line]
 
 
+def _any_tracked(repo: Path, relatives: list[str]) -> bool | None:
+    try:
+        result = subprocess.run(
+            ("git", "ls-files", "--", *relatives),
+            cwd=repo,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+    except OSError:
+        return None
+    if result.returncode:
+        return None
+    return bool(result.stdout.strip())
+
+
 def frontmatter(path: Path) -> dict[str, str]:
     if path.is_symlink() or not path.is_file():
         reject("invalid progress", str(path))
@@ -201,10 +218,14 @@ def read_journal(repo: Path, root: str) -> tuple[Path, Path, dict[str, object]]:
 
 
 def validate_owned_finals(repo: Path, root: str, state: dict[str, object]) -> None:
-    for key, digest in state["owned"].items():
+    owned = state["owned"]
+    # One batched index query; per-key queries run only when it cannot prove every key untracked.
+    index_clean = bool(owned) and _any_tracked(repo, [f"{root}/{key}" for key in owned]) is False
+    for key, digest in owned.items():
         target = guard(repo, f"{root}/{key}", root)
         relative = target.relative_to(repo).as_posix()
-        if git_tracked(repo, relative) or target.is_symlink() or not target.is_file() or sha256(target) != digest:
+        tracked = False if index_clean else git_tracked(repo, relative)
+        if tracked or target.is_symlink() or not target.is_file() or sha256(target) != digest:
             reject("artifact ownership", f"owned final invalid {key}")
 
 
