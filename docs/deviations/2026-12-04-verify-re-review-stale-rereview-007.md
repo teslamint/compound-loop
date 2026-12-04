@@ -2,7 +2,7 @@
 schema: deviation/v1
 title: verify-re-review withholds a fixed row the newest re-review still reports
 date: 2026-12-04
-status: proposed
+status: accepted
 ---
 
 # verify-re-review withholds a fixed row the newest re-review still reports
@@ -210,7 +210,8 @@ Traceability:
   `verified` with no `review-event-conflict`. Exploiting it needs write access
   inside the run folder, as with deviations 004 and 006. The user chose to
   defer it (blocking question, 2026-12-04); a ROADMAP P2 row tracks the fix.
-- Decision authority: user, at the PR. The user approved fixing CodeRabbit
-  findings A, C, D, E and F (blocking question, 2026-12-04); the per-finding
-  `superseded` rule and blocking every owned symlink are the orchestrator's
-  designs and await the user's decision.
+- Decision authority: user. The user approved fixing CodeRabbit findings A, C,
+  D, E and F (blocking question, 2026-12-04). The per-finding `superseded`
+  rule, the blocked-with-no-findings skip, and blocking every owned symlink
+  are the orchestrator's designs; the user accepted them at the PR before
+  merge (blocking question, 2026-12-04).
