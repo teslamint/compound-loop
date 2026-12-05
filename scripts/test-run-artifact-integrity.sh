@@ -289,6 +289,7 @@ REVIEW_CASES = (
     "actionable_phase_reuse",
     "blocked_phase_reuse",
     "source_review_self_fix",
+    "bound_ledger_verifier_routing",
 )
 
 HISTORY_CASES = (
@@ -1433,7 +1434,15 @@ def publish_phase_artifact(
     return repo / str(payload["target"])
 
 
-def publish_from_cli(repo: Path, progress_path: Path, relative: str, content: bytes, cli: Path, failure: str | None = None) -> dict[str, object]:
+def publish_from_cli(
+    repo: Path,
+    progress_path: Path,
+    relative: str,
+    content: bytes,
+    cli: Path,
+    failure: str | None = None,
+    environment_overrides: dict[str, str] | None = None,
+) -> dict[str, object]:
     source = progress_path.parent / ".tmp" / (relative.replace("/", "-") + ".tmp")
     source.parent.mkdir(parents=True, exist_ok=True)
     if not source.exists():
@@ -1446,6 +1455,7 @@ def publish_from_cli(repo: Path, progress_path: Path, relative: str, content: by
         "--target", (progress_path.parent / relative).relative_to(repo).as_posix(),
         failure=failure,
         cli=cli,
+        environment_overrides=environment_overrides,
     )
 
 
@@ -1609,6 +1619,7 @@ VRR_CASES = (
     "vrr_events_symlink_alias",
     "vrr_events_leaf_symlink_alias",
     "vrr_missing_events_dir",
+    "vrr_unbound_refused_by_bound_verifier",
     "vrr_twin_identical",
 )
 
@@ -2049,6 +2060,33 @@ def vrr_fixed_row(fingerprint, severity="P2", introduced="unit:U1:1", resolved="
         "    resolved_by: " + resolved + "\n"
         "    rationale: " + rationale + "\n"
     )
+
+
+def vrr_case_unbound_refused_by_bound_verifier(context):
+    """The bound-ledger command refuses an unbound chain and writes nothing.
+
+    The reverse of bound_ledger_verifier_routing: a pre-cutover ledger whose rows
+    lack requirements_source and manifest/authority bindings must go to this
+    endpoint's own command, never to review-event-integrity.py.
+    """
+    events = vrr_series(context, [("actionable", VRR_STANDARD_ROWS), ("clean", ())])
+    vrr_ledger(context.path, events, [], vr_derived(events, VRR_ZERO))
+    before = context.path.read_bytes()
+    # review-event-integrity.py reports a refusal as a JSON envelope on stdout with exit 1.
+    refused = subprocess.run(
+        (
+            sys.executable, str(ROOT / "skills/implementing/scripts/review-event-integrity.py"),
+            "verify-re-review",
+            "--repo", str(context.repo),
+            "--progress-path", context.path.relative_to(context.repo).as_posix(),
+            "--event", "unit:U1:2",
+        ),
+        text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+    )
+    assert refused.returncode != 0, "review-event-integrity.py verified an unbound chain"
+    assert json.loads(refused.stdout)["diagnostic"] == "event-unbound", refused.stdout
+    assert context.path.read_bytes() == before, "the bound verifier wrote an unbound ledger"
+    vrr_succeed(context, "unit:U1:2")
 
 
 def vrr_case_unit_fixed(context):
@@ -3301,6 +3339,7 @@ VRR_HANDLERS = {
     "vrr_events_symlink_alias": vrr_case_events_symlink_alias,
     "vrr_events_leaf_symlink_alias": vrr_case_events_leaf_symlink_alias,
     "vrr_missing_events_dir": vrr_case_missing_events_dir,
+    "vrr_unbound_refused_by_bound_verifier": vrr_case_unbound_refused_by_bound_verifier,
 }
 
 
@@ -9926,11 +9965,26 @@ def run_case(name: str) -> None:
                     (root / "reports/sub").symlink_to(moved.name)
                     expected = "path boundary: symlink component .release-loop/runs/alpha/reports/sub"
                 elif name == "owned_final_batch_failure_tracked":
-                    # A NUL key makes the batched index query fail; the per-key loop must still reject the tracked key first.
-                    journal = root / ".phase-artifact-ownership.json"
-                    state = json.loads(journal.read_text(encoding="utf-8"))
-                    state["owned"]["reports/x\u0000.md"] = state["owned"][keys[1]]
-                    journal.write_text(json.dumps(state, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8")
+                    # Make the batched index query fail: a git shim exits 128 for any `ls-files` with
+                    # more than one pathspec and defers everything else to the real git. The per-key
+                    # loop must still reject the tracked key first. (A NUL journal key no longer reaches
+                    # the batch: the journal reader rejects control characters in keys.)
+                    shim_dir = Path(tempfile.mkdtemp(dir=tmp, prefix="git-shim-"))
+                    real_git = shutil.which("git")
+                    assert real_git is not None
+                    shim = shim_dir / "git"
+                    batch_marker = shim_dir / "batch-failed"
+                    shim.write_text(
+                        "#!/bin/sh\n"
+                        'if [ "$1" = ls-files ] && [ "$2" = -- ] && [ "$#" -gt 3 ]; then\n'
+                        f"  : > {shlex.quote(str(batch_marker))}\n"
+                        "  exit 128\n"
+                        "fi\n"
+                        f'exec {shlex.quote(real_git)} "$@"\n',
+                        encoding="utf-8",
+                    )
+                    shim.chmod(0o755)
+                    batch_environment = {"PATH": f"{shim_dir}{os.pathsep}{os.environ.get('PATH', '')}"}
                     git(candidate, "add", "-f", (root / keys[0]).relative_to(candidate).as_posix())
                     expected = keys[0]
                 elif name == "owned_final_missing_before_symlink":
@@ -9950,7 +10004,10 @@ def run_case(name: str) -> None:
                 source.parent.mkdir(parents=True, exist_ok=True)
                 source.write_bytes(b"u4\n")
                 assert_blocked_preserves(
-                    lambda candidate=candidate, path=path, cli=cli: publish_from_cli(candidate, path, "reports/U4.md", b"u4\n", cli),
+                    lambda candidate=candidate, path=path, cli=cli: publish_from_cli(
+                        candidate, path, "reports/U4.md", b"u4\n", cli,
+                        environment_overrides=batch_environment if name == "owned_final_batch_failure_tracked" else None,
+                    ),
                     sent,
                     before,
                     expected if expected.startswith("path boundary:") else f"owned final invalid {expected}",
@@ -9958,6 +10015,11 @@ def run_case(name: str) -> None:
                 assert journal.read_bytes() == journal_before
                 assert source.read_bytes() == b"u4\n"
                 assert not (root / "reports/U4.md").exists()
+                if name == "owned_final_batch_failure_tracked":
+                    # Prove the batch query actually failed; otherwise a tracked key would let it
+                    # return True and the per-key loop would reject without exercising the fallback.
+                    assert batch_marker.exists(), "the git shim never failed a batched ls-files"
+                    batch_marker.unlink()
         elif name == "stateful_scoped_lifecycle":
             require_phase_consumer_contract()
             path = initialize(repo, "alpha")
@@ -10754,6 +10816,29 @@ def run_case(name: str) -> None:
                 # Only verify-re-review writes fixed; the disposition operation has no fixed status.
                 expect_blocked(lambda: reviews.set_disposition("fp-self", "fixed", str(event["id"])), "invalid-arguments")
                 assert "fp-self" not in reviews.dispositions
+            elif name == "bound_ledger_verifier_routing":
+                # A bound ledger (rows carry requirements_source) is verified only by
+                # review-event-integrity.py; the unbound-ledger commands refuse it by name
+                # and write nothing, so a caller that picks the wrong one cannot flip a finding.
+                first = reviews.allocate("unit", "U1", head)
+                reviews.complete(str(first["id"]), reviewer_output("actionable", review_body=("fp-route",)))
+                second = reviews.allocate("unit", "U1", head, re_review_of=str(first["id"]))
+                reviews.complete(str(second["id"]), reviewer_output("clean"))
+                assert "requirements_source" in reviews.event(str(second["id"])), "bound row lacks requirements_source"
+                for cli in (CLI, IMPLEMENTING_CLI):
+                    ledger_before = path.read_bytes()
+                    expect_blocked(
+                        lambda cli=cli: run_cli(
+                            "verify-re-review", "--repo", str(repo),
+                            "--progress-path", path.relative_to(repo).as_posix(),
+                            "--event", str(second["id"]), cli=cli,
+                        ),
+                        "progress-invalid",
+                    )
+                    assert path.read_bytes() == ledger_before, f"{cli.name} wrote a bound ledger"
+                assert "fp-route" not in reviews.dispositions
+                reviews.verify_re_review(str(second["id"]))
+                assert reviews.dispositions["fp-route"]["status"] == "fixed", reviews.dispositions
         elif name in VRR_CASES:
             run_vrr_case(name, tmp)
         else:

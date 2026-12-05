@@ -1265,6 +1265,71 @@ EOF
   return $result
 }
 
+write_terminal_probe_plan() {
+  local plan="$1" status="$2" extra="$3"
+  cat >"$plan" <<EOF
+---
+schema: plan/v1
+title: Post-cutover plan without item 7 sections
+type: refactor
+status: $status
+${extra}date: 2026-12-02
+execution: code
+---
+
+# Plan
+
+## Mutation/failure-state matrix
+
+No stateful ceremony in the deliverable; no mutation/failure-state matrix required.
+EOF
+}
+
+case_47_terminal_plan_skips_item7_contracts() {
+  local dir plan result=0 status
+  dir="$(setup_dir)" || return 1
+  for status in done superseded; do
+    plan="$dir/docs/plans/case-47-$status.md"
+    if [[ $status == done ]]; then
+      write_terminal_probe_plan "$plan" done $'completed_by: abc1234\n'
+    else
+      : >"$dir/docs/plans/case-47-successor.md"
+      write_terminal_probe_plan "$plan" superseded $'superseded_by: docs/plans/case-47-successor.md\n'
+    fi
+    PARITY_MODE=0
+    run_validator "$plan"
+    [[ $RV_CODE -eq 0 ]] || { echo "  $status: expected exit 0, got $RV_CODE: $RV_STDERR"; result=1; }
+  done
+  rm -rf "$dir"
+  return $result
+}
+
+case_48_approved_plan_keeps_item7_contracts() {
+  local dir plan result=0
+  dir="$(setup_dir)" || return 1
+  plan="$dir/docs/plans/case-48.md"
+  write_terminal_probe_plan "$plan" approved ""
+  PARITY_MODE=0
+  run_validator "$plan"
+  [[ $RV_CODE -eq 1 ]] || { echo "  expected exit 1, got $RV_CODE"; result=1; }
+  assert_contains "$RV_STDERR" "no-ceremony sentence beside matrix tables" "matrix rule still applies" || result=1
+  assert_contains "$RV_STDERR" "plan declares no claim inventory section" "inventory rule still applies" || result=1
+  # A list-valued status is not terminal: it keeps item 7 and fails as a non-scalar, never a traceback.
+  plan="$dir/docs/plans/case-48-list.md"
+  write_terminal_probe_plan "$plan" "" ""
+  python3 - "$plan" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]); t = p.read_text()
+p.write_text(t.replace("status: \n", "status:\n  - done\n", 1))
+PY
+  run_validator "$plan"
+  [[ $RV_CODE -eq 1 ]] || { echo "  list status: expected exit 1, got $RV_CODE"; result=1; }
+  assert_contains "$RV_STDERR" "'status' must be a scalar value" "list status reported" || result=1
+  if [[ "$RV_STDERR" == *Traceback* ]]; then echo "  list status: validator crashed"; result=1; fi
+  rm -rf "$dir"
+  return $result
+}
+
 run_case 08 case_08_status_abandoned
 run_case 09 case_09_done_without_completed_by
 run_case 10 case_10_superseded_without_superseded_by
@@ -1304,6 +1369,8 @@ run_case 43 case_43_duplicate_inventory_sections_rejected
 run_case 44 case_44_nested_fence_inventory_example_rejected
 run_case 45 case_45_malformed_claim_table_outside_section_rejected
 run_case 46 case_46_invalid_calendar_date_rejected
+run_case 47 case_47_terminal_plan_skips_item7_contracts
+run_case 48 case_48_approved_plan_keeps_item7_contracts
 
 echo
 if [[ $FAIL_COUNT -eq 0 ]]; then

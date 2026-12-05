@@ -165,7 +165,7 @@ If the deliverable contains a stateful ceremony, add a **Mutation/failure-state 
 
 Use `references/stateful-ceremony-matrix-example.md` as the worked example and `docs/solutions/workflow-issues/review-introduced-state-machine-deviation.md` as the deviation authority; link them rather than duplicating their contracts. Changing an approved matrix row or outcome is observable behavior and triggers item 3's deviation-addendum rule before release.
 
-If the deliverable contains no stateful ceremony, write exactly:
+If the deliverable contains no stateful ceremony, write exactly this sentence without a `## Mutation/failure-state matrix` heading; the validator rejects the sentence under that heading:
 `No stateful ceremony in the deliverable; no mutation/failure-state matrix required.`
 
 ## 11. Planning-time vs. implementation-time unknowns

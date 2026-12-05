@@ -105,14 +105,23 @@ Apply this protocol to every unit review, fixer batch, and final branch review. 
 
 6. Persist the publisher's final SHA-256, outcome, stable finding fingerprints, `state: complete`, and the evidence Log line in one ledger edit. Derive `review_counts` from complete events and current dispositions in that same edit. Never increment lifecycle totals directly.
 7. Count complete `unit`, `fix`, and `final` events as `unit_passes`, `fix_rounds`, and `final_passes`. A re-review is another unit pass. Event replay and later phase-gate reuse add no count.
-8. The generic disposition operation records only reasoned `deferred`; it always rejects `fixed`. Only the verifying re-review operation writes `fixed`. Either command below is valid; they behave the same:
+8. The generic disposition operation records only reasoned `deferred`; it always rejects `fixed`. Only the verifying re-review operation writes `fixed`. It has two packaged commands; choose by the ledger's event rows. They accept disjoint ledgers and never fall back to each other:
 
-   ```
-   python3 "$release_loop_skill_root/scripts/run-artifact-integrity.py" verify-re-review --repo . --progress-path <progress_path> --event <id>
-   python3 "$implementing_skill_root/scripts/phase-artifact-integrity.py" verify-re-review --repo . --progress-path <progress_path> --event <id>
-   ```
+   - **Bound ledgers** (any event row carries `requirements_source`, i.e. allocated by `review-event-integrity.py allocate`): run
 
-   The command validates explicit `re_review_of`, kind, subject, sequential source, sealed source and current inventories, and absence before the write. It judges each finding on its own. A source finding that is absent from the re-review inventory becomes `fixed`. A finding that is still present stays `still_present` and gains no row. The governing event is the newest complete re-review of the same kind and subject, skipping a blocked one with no findings; a byte-equal replay is never withheld. Any candidate the governing event still reports gets no row; the command returns it in `superseded`. Every owned symlink in the result scan blocks. The command writes the rows, the derived counters, and the Log line in one atomic edit. Legacy-adopted and `external-cli` sources are not yet verifiable; the command refuses them by name. Only deferred P3 may satisfy clean; P0-P2 require `fixed`.
+     `python3 "$implementing_skill_root/scripts/review-event-integrity.py" verify-re-review --repo . --progress-path <progress_path> --event <id> [--legacy-adoption <scope-relative-adoption-path>]`
+
+     It also verifies the event's bound manifest and authority record, and refuses an unbound event with `event-unbound`. It is all-or-nothing: if any source finding is still present in the re-review, it refuses the whole call with `finding-still-present` and writes nothing; otherwise every source finding becomes `fixed` in one atomic ledger edit, and it returns `source_event`, `fixed_fingerprints`, and `derived_counts`. Recovery and adopted sources use this same operation: pass `--legacy-adoption` for a source that predates wrappers (step 9).
+   - **Unbound ledgers** (no row carries `requirements_source`; pre-cutover runs): run either command below; they behave the same:
+
+     ```
+     python3 "$release_loop_skill_root/scripts/run-artifact-integrity.py" verify-re-review --repo . --progress-path <progress_path> --event <id>
+     python3 "$implementing_skill_root/scripts/phase-artifact-integrity.py" verify-re-review --repo . --progress-path <progress_path> --event <id>
+     ```
+
+     These refuse a bound ledger with `progress-invalid` and write nothing, and they refuse legacy-adopted and `external-cli` sources by name.
+
+   Both commands validate explicit `re_review_of`, kind, subject, and sequential source. The unbound commands then validate sealed source and current inventories and absence before the write, and judge each finding on its own. A source finding that is absent from the re-review inventory becomes `fixed`. A finding that is still present stays `still_present` and gains no row. The governing event is the newest complete re-review of the same kind and subject, skipping a blocked one with no findings; a byte-equal replay is never withheld. Any candidate the governing event still reports gets no row; the command returns it in `superseded`. Every owned symlink in the result scan blocks. The command writes the rows, the derived counters, and the Log line in one atomic edit. Only deferred P3 may satisfy clean; P0-P2 require `fixed`.
 9. When a source predates wrappers, publish one immutable `review-legacy-source-adoption/v1` artifact. Bind its source event, exact legacy result path and SHA-256, head, outcome, and full severity inventory. Preserve the legacy bytes. Persist the adoption path and SHA-256 on the source event, and reject every field or digest mismatch before re-review.
 10. Reuse a final or standalone result at the phase gate only when its sealed outcome is `clean`, its exact inventory/disposition clean gate succeeds, and its full `reviewed_head` equals the current full `HEAD`. Persist that event ID and head as `review_gate`. Never reuse `actionable` or `blocked`. Any head change clears the gate and requires a new final or standalone review.
 11. Accept an event only through the packaged decision, never from ledger text or a reviewer's own claim. For no-plan events, bind caller requirements first as shown below. Then, before dispatch, collect the event's replay manifest (`evidence_contract.collect_contract`) and bind it with `review-event-integrity.py bind-manifest`. After completion, archive, anchor, export, and freshly restore its generation; the native controller `native-evidence-session.py` runs this chain. Then run:

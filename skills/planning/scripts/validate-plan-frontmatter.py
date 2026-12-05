@@ -45,6 +45,7 @@ from datetime import date as calendar_date
 
 TYPES = {"feat", "fix", "refactor", "chore", "docs"}
 STATUSES = {"draft", "approved", "done", "superseded"}
+TERMINAL_STATUSES = {"done", "superseded"}
 EXECUTIONS = {"code", "non-code", "ops"}
 REQUIRED = ["schema", "title", "type", "status", "date", "execution"]
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -816,8 +817,13 @@ def main(argv: list[str]) -> int:
     issues = check_parser_safety(fm_lines)
     data = parse_frontmatter(fm_lines, issues)
     issues.extend(check_schema(data, repo_root, text))
-    issues.extend(check_matrix_contract(data, text))
-    issues.extend(check_claim_inventory(data, text))
+    # Terminal plans (done, superseded) are closed records: the hard-floor item 7
+    # contracts gate new and approved plans only. Replay collection still refuses a
+    # plan without a claim inventory (evidence_contract.py), so this grants no replay.
+    status = data.get("status")
+    if not (isinstance(status, str) and status in TERMINAL_STATUSES):
+        issues.extend(check_matrix_contract(data, text))
+        issues.extend(check_claim_inventory(data, text))
 
     if issues:
         sys.stderr.write(f"FAIL: {plan_path}\n")

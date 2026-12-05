@@ -62,16 +62,24 @@ For a local CLI review adopted by `shipping`, accept exactly one immutable `exte
 
 A standalone review without `progress_path` remains report-only. It returns the report to its caller and creates no run event or artifact.
 
-The generic disposition operation may record only reasoned `deferred`; it rejects every `fixed` request. Only the caller's packaged verifying re-review command writes `fixed`. The caller supplies its own skill root:
+The generic disposition operation may record only reasoned `deferred`; it rejects every `fixed` request. Only a packaged verifying re-review command writes `fixed`. Choose it by the ledger's event rows; the commands accept disjoint ledgers and never fall back to each other.
+
+A bound ledger has an event row carrying `requirements_source` (allocated by `review-event-integrity.py allocate`). Run implementing's event command; it also verifies the bound manifest and authority record, and refuses an unbound event with `event-unbound`. It is all-or-nothing: any source finding still present refuses the whole call with `finding-still-present`; otherwise every source finding becomes `fixed` in one atomic edit. Legacy adoption and recovery enter that same verification path through `--legacy-adoption`:
+
+```
+python3 "$implementing_skill_root/scripts/review-event-integrity.py" verify-re-review --repo . --progress-path <progress_path> --event <id> [--legacy-adoption <scope-relative-adoption-path>]
+```
+
+An unbound ledger (no row carries `requirements_source`; pre-cutover runs) uses the caller's own packaged command. Use the first command under `release-loop` and the second under standalone `implementing`:
 
 ```
 python3 "$release_loop_skill_root/scripts/run-artifact-integrity.py" verify-re-review --repo . --progress-path <progress_path> --event <id>
 python3 "$implementing_skill_root/scripts/phase-artifact-integrity.py" verify-re-review --repo . --progress-path <progress_path> --event <id>
 ```
 
-Use the first command under `release-loop` and the second under standalone `implementing`.
+These two refuse a bound ledger with `progress-invalid` and write nothing, and they refuse legacy-adopted and `external-cli` sources by name.
 
-The command validates the explicit source relationship, both sealed inventories, and finding absence before the write. It judges each finding on its own. A source finding absent from the re-review inventory becomes `fixed`. A finding that is still present stays `still_present` and gains no row. The governing event is the newest complete re-review of the same kind and subject, skipping a blocked one with no findings; a byte-equal replay is never withheld. Any candidate the governing event still reports gets no row; the command returns it in `superseded`. Every owned symlink in the result scan blocks. Legacy-adopted and `external-cli` sources are not yet verifiable; the command refuses them by name.
+The unbound commands validate the explicit source relationship, both sealed inventories, and finding absence before the write, and judge each finding on its own. A source finding absent from the re-review inventory becomes `fixed`. A finding that is still present stays `still_present` and gains no row. The governing event is the newest complete re-review of the same kind and subject, skipping a blocked one with no findings; a byte-equal replay is never withheld. Any candidate the governing event still reports gets no row; the command returns it in `superseded`. Every owned symlink in the result scan blocks.
 
 ## Step 1: Scope Discovery
 

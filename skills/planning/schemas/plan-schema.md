@@ -250,7 +250,8 @@ The adoption transition is fail-closed at every interruption boundary:
 Item 7's rules apply to every plan dated `2026-09-23` or later. Such a plan must carry the
 matrix section below or the exact no-ceremony sentence. A renamed or missing heading without
 that sentence is invalid. The planning validator enforces these rules, and it checks lexical
-shape only. Plans dated earlier stay readable and unedited.
+shape only. Plans dated earlier stay readable and unedited. A terminal plan (`status: done` or
+`superseded`) is a closed record: the validator skips item 7's matrix and claim-inventory rules for it.
 
 Write the matrix under the heading `## Mutation/failure-state matrix`. Write one transition table,
 then one fault-control table. The section must contain the transition table. The transition table
@@ -303,8 +304,10 @@ named probe runs and that each owner exists.
 
 ### Claim inventory contract (hard-floor item 7)
 
-A plan dated `2026-09-23` or later must carry a claim inventory. A plan dated earlier stays
-readable and is uncertified for replay (`historical-uncertified`).
+A plan dated `2026-09-23` or later must carry a claim inventory. The validator does not check this
+for a terminal plan (`done` or `superseded`), but replay collection still blocks such a plan without
+an inventory (`source-contract-missing`). A plan dated earlier stays readable and is uncertified for
+replay (`historical-uncertified`).
 
 Write the inventory under the heading `## Claim inventory`. Write exactly one claim table, or
 exactly one empty-inventory marker. Write the empty marker as
