@@ -1,0 +1,37 @@
+{
+  "baseline": "1a031a7fb051df8abf2848276e4a6d2e15abf252",
+  "fixture_repo": "/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence/.release-loop/runs/reproducible-evidence/.tmp/authority-author-3/fixture-repo",
+  "gate_id": "prototype-review-authority",
+  "gate_issued_at": "2026-09-22T05:25:57Z",
+  "head": "331ac31cc7499720fdf0d3220bed1dec06b358b4",
+  "kind": "prepare",
+  "ledger": ".release-loop/runs/review-authority-prototype/progress.md",
+  "manifest_evidence": {
+    "path": ".release-loop/runs/review-authority-prototype/evidence/challenge-manifest.json",
+    "sha256": "0f55f20038eee74a3cf18cea44341e504b6c2e9f86c24d4864beab4f5a1fc6f9"
+  },
+  "manifest_path": "/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence/.release-loop/runs/reproducible-evidence/.tmp/authority-author-3/challenge.json",
+  "manifest_sha256": "0f55f20038eee74a3cf18cea44341e504b6c2e9f86c24d4864beab4f5a1fc6f9",
+  "nonce": "9b87fd49f6fb4059da9da467437320b9",
+  "output": "/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence/.release-loop/runs/reproducible-evidence/.tmp/authority-author-3",
+  "plan": "docs/plans/review-authority-prototype.md",
+  "plan_sha256": "3317bbaeaa2aebd2cf75b7ed6a6095b3f459c4917b664ad76d3a320b05a54627",
+  "provenance": {
+    "phase-artifact-core-implement": "feaf47866f8ab860376c15f70f0298747a554058a750c1fa9399c1c87e8ef0b9",
+    "phase-artifact-core-release": "feaf47866f8ab860376c15f70f0298747a554058a750c1fa9399c1c87e8ef0b9",
+    "phase-artifact-integrity": "dc542eca26f84d24f2d88255d96ac99a17032fde81cab57087fe23eec3996932",
+    "progress-schema": "32d70658cd25849eb194ae80d0220ab46145bea85af0efa14c2bb636af1bf4c7",
+    "review-fixture-harness": "2119bbf5a8fcad30ea6470059b7bb8e38e3e33bba32bb8c2073861f5cc06c959",
+    "reviewing-skill": "1f4f1a1f9d11bfe3da64549e3ec76663f14ec683d95e20c2835d9a97b5e16cf9",
+    "run-artifact-integrity": "622579276854bc45ad78e89f4ef7cf656953302af9c41516c3195162f351d881",
+    "spec": "734e8b7d848c3b0e1f2ad6081086bad7e6f975b568e835f5be10af403853fca9"
+  },
+  "publisher_cli_sha256": "622579276854bc45ad78e89f4ef7cf656953302af9c41516c3195162f351d881",
+  "required_reviewer_class": "human",
+  "result": {
+    "path": ".release-loop/runs/review-authority-prototype/reviews/events/unit-review-authority-prototype-1.md",
+    "sha256": "cc389fe9323bba07e99b8dc1be6ef8ddabc48bb6440574d2c0198f6e8b201d26"
+  },
+  "schema": "prototype-review-authority/v1",
+  "source_repo": "/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence"
+}

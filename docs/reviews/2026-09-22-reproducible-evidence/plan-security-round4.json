@@ -1,0 +1,34 @@
+{
+  "overall_correctness": "incorrect",
+  "explanation": "The carry-forward audit covers every current open tracker row and its File structure dispositions, and the plan closes pre-binding dispatch and direct receipt replay. Three ordinary caller-controlled or post-process authority gaps remain; none requires the excluded trusted-host or trust-configuration replacement attack.",
+  "confidence": 0.99,
+  "findings": [
+    {
+      "title": "Pin native client executables before granting observer authority",
+      "body": "The native adapter contract names Claude, Codex, and OMP surfaces but never derives each client executable and effective configuration from an orchestrator-owned, verified profile. The cheapest conforming invocation can therefore resolve an attacker-controlled `claude` or `codex` program through ambient process state; that child can speak the expected MCP/app-server protocol, return matching worker bytes, and synthesize an elicitation response while the observer truthfully records actions from the process it launched. This is an ordinary caller bootstrap substitution, not replacement of the trusted host, kernel, or repository trust configuration, and it defeats SC4/C4 and SC12/C8. Require fixed executable identity, version/digest, configuration roots, and a cleared environment from a closed orchestrator-owned profile before launch; bind the observed process identity into the dispatch and USER receipts, and test a PATH/config substitution through the production entrypoint.",
+      "priority": 1,
+      "confidence": 0.97,
+      "file_path": "docs/plans/2026-09-22-001-feat-reproducible-evidence-plan.md",
+      "line_start": 436,
+      "line_end": 445
+    },
+    {
+      "title": "Keep durable custody destinations outside caller control",
+      "body": "The controller accepts `--bundle-out B` from its caller and can return an acceptance after archiving and immediately verifying that bundle, although the same plan calls the destination trusted custody configuration and the spec requires repository-controlled durable custody. A caller can choose a fresh path under `/tmp` or another caller-owned directory outside the disposable worktree; it satisfies the stated path and restoration checks but can disappear with caller cleanup, so SC2/R2 and SC5/R5 lose the promised post-worktree retrieval. Derive the bundle destination or remote from an orchestrator-owned custody profile outside the producer's writable surface, reject arbitrary CLI destinations for acceptance, and retain caller-selected paths only for `archived-local` results that cannot advance a gate.",
+      "priority": 1,
+      "confidence": 0.98,
+      "file_path": "docs/plans/2026-09-22-001-feat-reproducible-evidence-plan.md",
+      "line_start": 416,
+      "line_end": 421
+    },
+    {
+      "title": "Anchor observer authority outside restored evidence bytes",
+      "body": "The controller loses its live capabilities on process exit, yet it archives and verifies before returning without defining what later read-only verification can trust beyond the archived event, journal, and receipt bytes. A producer can present a self-consistent restored generation containing copied or fabricated authority-shaped records; hashes and publisher-owner strings inside that same generation do not prove a live observer minted them. This breaks the durable independent verification required by SC4/R4. While the observer is live, publish a canonical authority record through a producer-inaccessible surface, hash it into the generation, then CAS an external custody anchor binding `{generation_sha256, authority_record_sha256, evidence_ref_oid, event_id}` in an orchestrator-owned fixed profile or declared remote/ref. Later verification must retrieve that anchor independently of caller/restored paths and block as uncertified when it is absent, stale, or conflicting; if custody is not access-separated, authenticate the anchor with an orchestrator-held MAC or signature.",
+      "priority": 1,
+      "confidence": 0.99,
+      "file_path": "docs/plans/2026-09-22-001-feat-reproducible-evidence-plan.md",
+      "line_start": 419,
+      "line_end": 425
+    }
+  ]
+}

@@ -1,0 +1,43 @@
+{
+  "schema": "native-codex-ui-positive/v1",
+  "consent_question_id": "native_codex_repaired_ui_readiness",
+  "selected": "\uc9c0\uae08 \uac00\ub2a5\u2014Codex 1\ud68c \uc2b9\uc778",
+  "harness": "codex0.155.1",
+  "terminal": "term_2dcf9ece-73ee-48ad-9316-9effc6299f9f",
+  "native_screen": "native_ui_probe: connected (1 tool); Tools: request_approval",
+  "native_mcp_connections": 2,
+  "request_id": "native-user-7441334447347ddd497e1c1b23b59367",
+  "response": {
+    "action": "accept",
+    "content": {
+      "approval": "approve"
+    }
+  },
+  "launcher": {
+    "schema": "native-ui-probe/v2",
+    "harness": "codex0.155.1",
+    "pid": 33170,
+    "profile_sha256": "18714bb4b58f32432cc47a7999122379006d9450b288a9877c80ef55810e51a7",
+    "limit_seconds": 120,
+    "automated_form_answer": false,
+    "state": "native-response-observed",
+    "response_sha256": "412fd4265ed6c82003d7ea34e3c2c88813f696d1754ef3d13da8c7beb1f542f4",
+    "connection": "connection-001c77722eb1e2f1eba6c15c3b14816a",
+    "returncode": -15,
+    "elapsed_seconds": 45.165
+  },
+  "automated_form_answer": false,
+  "controller_actions": [
+    "/mcp verbose",
+    "one model request to invoke only the observed question tool",
+    "switch terminal view"
+  ],
+  "client_limit": 1,
+  "client_used": 1,
+  "client_remaining": 0,
+  "native_model_final_turn_required": false,
+  "native_model_final_turn_note": "Controller terminated after observing the actual USER response. The TUI displayed the returned tool result; no final model assertion is acceptance evidence.",
+  "production_authority": false,
+  "plan_approval": false,
+  "custody": "/Users/teslamint/workspace/compound-loop/.release-loop/custody/reproducible-evidence/native-cli/codex-ui-multi-connection"
+}

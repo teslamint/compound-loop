@@ -9,6 +9,7 @@ case_name="${1:-scope}"
 python3 - "$case_name" "$ROOT" <<'PY'
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import importlib.util
 import json
@@ -426,6 +427,10 @@ def git(repo: Path, *args: str) -> str:
         stderr=subprocess.PIPE,
     )
     return result.stdout.strip()
+
+
+def git_bytes(repo: Path, *args: str) -> bytes:
+    return subprocess.run(("git", *args), cwd=repo, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout
 
 
 def new_repo(tmp: Path, name: str = "repo") -> Path:
@@ -3308,397 +3313,256 @@ def run_vrr_case(name, tmp):
         repo = new_repo(tmp, f"{endpoint}-{name}")
         path = initialize(repo, "alpha")
         handler(VrrContext(repo, path, cli))
+def _load_event_fixture():
+    spec = importlib.util.spec_from_file_location(
+        "event_fixture", ROOT / "tests/conformance/reproducible-evidence/event_fixture.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+EVENT_FIXTURE = None
+
+
+def event_fixture_module():
+    """Load the shared protocol fixture once; it also loads the packaged event module."""
+    global EVENT_FIXTURE
+    if EVENT_FIXTURE is None:
+        EVENT_FIXTURE = _load_event_fixture()
+    return EVENT_FIXTURE
+
 
 class ReviewFixture:
+    """Black-box driver of the packaged review-event operations.
+
+    Every event transition goes through review-event-integrity.py with an in-process
+    protocol observer (event_fixture.FixtureObserver). The observer stands in for the
+    native worker in these disposable repositories; it is never real approval.
+    """
+
     SOURCE_KINDS = frozenset(("unit", "final", "standalone"))
 
     def __init__(self, repo: Path, progress_path: Path) -> None:
+        self.ef = event_fixture_module()
+        self.events_module = self.ef.events
         self.repo = repo
         self.progress_path = progress_path
-        self.events: list[dict[str, object]] = []
-        self.dispositions: dict[str, dict[str, str | None]] = {}
-        self.persisted_writes = 0
-        self._progress_prefix = progress_path.read_text(encoding="utf-8")
-        self._persist()
+        self.progress = progress_path.relative_to(repo).as_posix()
+        self.root = progress_path.parent.relative_to(repo).as_posix()
+        self.observer = self.ef.FixtureObserver()
+        text = progress_path.read_text(encoding="utf-8")
+        if "\nreview_events:" not in text.split("\n---\n", 1)[0]:
+            head = git(repo, "rev-parse", "HEAD")
+            registries = (
+                "plan: null\n"
+                "review_counts:\n  completeness: exact\n  counting_started_at: 2026-08-23T00:00:00Z\n"
+                "  unit_passes: 0\n  fix_rounds: 0\n  final_passes: 0\n  standalone_passes: 0\n"
+                "  findings_fixed: 0\n  findings_deferred: 0\n"
+                "review_events: []\nfinding_dispositions: []\n"
+                f"current_commit_range:\n  base: {head}\n  head: {head}\n"
+                "review_gate:\n  event_id: null\n  head: null\n"
+            )
+            closing = text.index("\n---\n", 4) + 1
+            progress_path.write_text(text[:closing] + registries + text[closing:], encoding="utf-8")
 
-    def _persist(self) -> None:
-        state = {
-            "finding_dispositions": self.dispositions,
-            "review_counts": self.counts(),
-            "review_events": self.events,
-        }
-        rendered = json.dumps(state, sort_keys=True, separators=(",", ":"))
-        self.progress_path.write_text(
-            self._progress_prefix + "\n## Review Fixture State\n\n```json\n" + rendered + "\n```\n",
-            encoding="utf-8",
-        )
-        self.persisted_writes += 1
+    # Packaged operations ------------------------------------------------------
+
+    def run(self, operation: str, *args: str) -> tuple[dict[str, object], bool]:
+        argv = [operation, "--repo", str(self.repo), "--progress-path", self.progress, *args]
+        code, envelope = asyncio.run(self.events_module.invoke(argv, observer=self.observer))
+        if code != 0:
+            raise Blocked(f"{envelope['diagnostic']}: {envelope['detail']}")
+        return envelope["result"], envelope["reused"]
+
+    @property
+    def events(self) -> list[dict[str, object]]:
+        rows = []
+        for row in self.ef.contract.ledger(self.repo, self.progress)[2]:
+            row = dict(row)
+            row["ordinal"] = int(str(row["ordinal"]))
+            row["finding_inventory"] = json.loads(row.get("finding_inventory") or "[]")
+            rows.append(row)
+        return rows
 
     def event(self, event_id: str) -> dict[str, object]:
         matches = [event for event in self.events if event["id"] == event_id]
         if len(matches) != 1:
-            raise Blocked(f"review event conflict: {event_id}")
+            raise Blocked(f"event-unknown: {event_id}")
         return matches[0]
 
-    def allocate(
-        self,
-        kind: str,
-        subject: str,
-        head: str,
-        re_review_of: str | None = None,
-        source_review_event: str | None = None,
-    ) -> dict[str, object]:
-        if kind not in {"unit", "fix", "final", "standalone"}:
-            raise Blocked(f"unknown review event kind: {kind}")
-        siblings = [event for event in self.events if event["kind"] == kind and event["subject"] == subject]
-        ordinals = sorted(int(event["ordinal"]) for event in siblings)
-        if ordinals != list(range(1, len(ordinals) + 1)):
-            raise Blocked(f"review event ordinal gap: {kind}:{subject}")
-        started = [event for event in siblings if event["state"] == "started"]
-        if started:
-            if len(started) != 1:
-                raise Blocked(f"review event conflict: {kind}:{subject}")
-            event = started[0]
-            if event["reviewed_head"] != head or event["re_review_of"] != re_review_of or event["source_review_event"] != source_review_event:
-                raise Blocked(f"review event conflict: {event['id']}")
-            return event
-        ordinal = len(siblings) + 1
+    @property
+    def persisted_writes(self) -> int:
+        return self.progress_path.read_text(encoding="utf-8").count(" review-event: ")
+
+    def allocate(self, kind: str, subject: str, head: str, re_review_of: str | None = None, source_review_event: str | None = None) -> dict[str, object]:
+        args = ["--kind", kind, "--subject", subject, "--head", head]
         if re_review_of is not None:
-            if kind not in self.SOURCE_KINDS:
-                raise Blocked("only source review kinds may re-review")
-            source = self.event(re_review_of)
-            if source["state"] != "complete" or source["kind"] != kind or source["subject"] != subject:
-                raise Blocked("re-review source mismatch")
-            if int(source["ordinal"]) != ordinal - 1:
-                raise Blocked("re-review source order mismatch")
-        if kind == "fix":
-            if not isinstance(source_review_event, str) or self.event(source_review_event)["state"] != "complete":
-                raise Blocked("fix source review mismatch")
-        elif source_review_event is not None:
-            raise Blocked("non-fix event has fix source")
-        event_id = f"{kind}:{subject}:{ordinal}"
-        result_path = self.progress_path.parent / f"reviews/events/{kind}-{subject}-{ordinal}.md"
-        event: dict[str, object] = {
-            "id": event_id,
-            "kind": kind,
-            "subject": subject,
-            "ordinal": ordinal,
-            "state": "started",
-            "reviewed_head": head,
-            "result_path": result_path.relative_to(self.repo).as_posix(),
-            "result_sha256": None,
-            "outcome": None,
-            "finding_inventory": [],
-            "source_review_event": source_review_event,
-            "re_review_of": re_review_of,
-            "source_adoption_path": None,
-            "source_adoption_sha256": None,
-        }
-        self.events.append(event)
-        self._persist()
-        assert event_id in self.progress_path.read_text(encoding="utf-8")
-        return event
+            args += ["--re-review-of", re_review_of]
+        if source_review_event is not None:
+            args += ["--source-review-event", source_review_event]
+        result, _ = self.run("allocate", *args)
+        return self.event(str(result["event_id"]))
+
+    def _slug(self, event_id: str) -> str:
+        return event_id.replace(":", "-")
+
+    def _scratch(self, name: str, payload: bytes) -> str:
+        path = self.repo / self.root / ".tmp" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(payload)
+        return path.relative_to(self.repo).as_posix()
+
+    def prepare(self, event_id: str) -> str:
+        """Bind a caller-requirements manifest and dispatch once; returns the worker handle."""
+        event = self.event(event_id)
+        slug = self._slug(event_id)
+        if event.get("manifest_path") is None:
+            caller = f"{self.root}/evidence/caller-requirements/{slug}.json"
+            if not (self.repo / caller).exists():
+                source = git(self.repo, "ls-files").splitlines()[0]
+                digest = hashlib.sha256(git_bytes(self.repo, "show", f"{event['reviewed_head']}:{source}")).hexdigest()
+                record = {
+                    "schema": "caller-requirements/v1",
+                    "event_id": event_id,
+                    "requirements": [{
+                        "id": "REQ1", "source_ref": f"reviewed-head:{source}",
+                        "source_sha256": digest, "layer": "integration", "owner": "U1",
+                        "required_reviewer_class": "independent-agent",
+                    }],
+                }
+                scratch = self._scratch(f"caller-{slug}.json", self.ef.contract.canonical_json(record).encode("utf-8"))
+                self.ef.phase_artifact_core.publish(self.repo, self.progress, scratch, caller)
+            recipe = self._scratch(f"recipe-{slug}.sh", b"sh tests/check.sh\n")
+            collected = self.ef.contract.collect_contract(
+                self.repo, self.progress, event_id, environment=self.ef.ENVIRONMENT,
+                materials=[{"path": recipe, "role": "recipe"}],
+            )
+            self.run("bind-manifest", "--event", event_id, "--manifest", collected["manifest_path"])
+        if self.event(event_id).get("dispatch_receipt_path") is None:
+            self.run("dispatch", "--event", event_id)
+        receipt = json.loads((self.repo / self.root / str(self.event(event_id)["dispatch_receipt_path"])).read_text(encoding="utf-8"))
+        return str(receipt["worker_handle"])
+
+    def complete(self, event_id: str, reviewer_body: bytes) -> dict[str, object]:
+        if self.event(event_id)["state"] != "complete":
+            handle = self.prepare(event_id)
+            self.observer.return_body(handle, reviewer_body)
+            self.observer.record_run(handle)
+        source = self._scratch(f"body-{self._slug(event_id)}.md", reviewer_body)
+        self.run("complete", "--event", event_id, "--body-source", source[len(self.root) + 1:])
+        return self.event(event_id)
+
+    def recover(self, event_id: str) -> str:
+        event = self.event(event_id)
+        if event["state"] == "complete":
+            self.run("complete", "--event", event_id)
+            return "complete"
+        if not (self.repo / str(event["result_path"])).exists():
+            return "redispatch"
+        self.run("complete", "--event", event_id)
+        return "recovered"
+
+    def verify_result(self, event_id: str) -> tuple[dict[str, object], bytes]:
+        result, reused = self.run("complete", "--event", event_id)
+        assert reused is True, result
+        payload = (self.repo / str(result["result_path"])).read_bytes()
+        return result, payload.split(b"\n", 1)[1]
+
+    def counts(self) -> dict[str, int]:
+        text = self.progress_path.read_text(encoding="utf-8")
+        block = text.split("review_counts:\n", 1)[1]
+        counts = {}
+        for line in block.splitlines():
+            if not line.startswith("  "):
+                break
+            key, value = line.strip().split(": ", 1)
+            if key in {"unit_passes", "fix_rounds", "final_passes", "standalone_passes", "findings_fixed", "findings_deferred"}:
+                counts[key] = int(value)
+        return counts
+
+    @property
+    def dispositions(self) -> dict[str, dict[str, object]]:
+        rows = self.events_module._dispositions_of(self.progress_path.read_text(encoding="utf-8"))
+        return {fingerprint: {key: value for key, value in row.items() if key != "fingerprint"} for fingerprint, row in rows.items()}
+
+    def set_disposition(self, fingerprint: str, status: str, event_id: str, rationale: str | None = None) -> None:
+        args = ["--event", event_id, "--fingerprint", fingerprint, "--reason", rationale or ""]
+        if status != "deferred":
+            args += ["--status", status]
+        argv = ["defer", "--repo", str(self.repo), "--progress-path", self.progress, *args]
+        code, envelope = asyncio.run(self.events_module.invoke(argv, observer=self.observer))
+        if code != 0:
+            raise Blocked(f"{envelope['diagnostic']}: {envelope['detail']}")
+
+    def verify_re_review(self, event_id: str, legacy_adoption: str | None = None) -> dict[str, object]:
+        args = ["--event", event_id] + (["--legacy-adoption", legacy_adoption] if legacy_adoption else [])
+        return self.run("verify-re-review", *args)[0]
+
+    def restore(self, event_id: str, dest: str = "verification/restored") -> str:
+        event = self.event(event_id)
+        keys = [str(event["result_path"])[len(self.root) + 1:]]
+        keys += [str(event[key]) for key in ("manifest_path", "dispatch_receipt_path", "authority_path", "approval_path") if event.get(key)]
+        replay_dir = self.repo / self.root / "evidence" / "replay" / self._slug(event_id)
+        if replay_dir.is_dir():
+            keys += sorted(path.relative_to(self.repo / self.root).as_posix() for path in replay_dir.iterdir() if path.is_file())
+        for key in keys:
+            target = self.repo / self.root / dest / "members" / key
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes((self.repo / self.root / key).read_bytes())
+        return dest
+
+    def clean_gate(self, event_id: str) -> None:
+        """Run the packaged gate; a fully valid gate still fails closed without a custody anchor."""
+        self.run("set-gate", "--event", event_id, "--restored", self.restore(event_id))
+
+    reuse_phase_gate = clean_gate
 
     def _result_path(self, event: dict[str, object]) -> Path:
         return self.repo / str(event["result_path"])
 
     def _result_relative(self, event: dict[str, object]) -> str:
-        return self._result_path(event).relative_to(self.progress_path.parent).as_posix()
-
-    def _body_manifest(self, reviewer_body: bytes) -> dict[str, object]:
-        first_line = reviewer_body.split(b"\n", 1)[0]
-        try:
-            manifest = json.loads(first_line)
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise Blocked("reviewer body manifest invalid") from exc
-        if set(manifest) != {"schema", "outcome", "finding_inventory"} or manifest["schema"] != "review-body/v1":
-            raise Blocked("reviewer body manifest invalid")
-        if manifest["outcome"] not in {"clean", "actionable", "blocked"}:
-            raise Blocked(f"reviewer body outcome invalid: {manifest['outcome']}")
-        return manifest
+        return str(event["result_path"])[len(self.root) + 1:]
 
     def _wrapper(self, event: dict[str, object], reviewer_body: bytes) -> bytes:
-        manifest = self._body_manifest(reviewer_body)
-        metadata = {
-            "body_length": len(reviewer_body),
-            "body_sha256": hashlib.sha256(reviewer_body).hexdigest(),
-            "event_id": event["id"],
-            "finding_inventory": manifest["finding_inventory"],
-            "outcome": manifest["outcome"],
-            "re_review_of": event["re_review_of"],
-            "reviewed_head": event["reviewed_head"],
-            "schema": "review-result/v1",
-        }
-        return json.dumps(metadata, sort_keys=True, separators=(",", ":")).encode() + b"\n" + reviewer_body
+        """Test data: the exact review-result/v1 bytes the packaged module seals."""
+        return self.events_module._wrapper(event, reviewer_body)[0]
 
-    def _parse_wrapper(self, event: dict[str, object], payload: bytes) -> tuple[dict[str, object], bytes]:
-        if b"\n" not in payload:
-            raise Blocked(f"review result wrapper invalid: {event['id']}")
-        header, reviewer_body = payload.split(b"\n", 1)
+    def interrupted_complete(self, event_id: str, reviewer_body: bytes) -> None:
+        """Seal the result, then stop before the ledger replacement (T8 partial state)."""
+        self.prepare(event_id)
+        real = self.events_module.replace_ledger
+
+        def stop(path: Path, text: str) -> None:
+            raise self.ef.Cancelled("interrupted before ledger replacement")
+
+        self.events_module.replace_ledger = stop
         try:
-            metadata = json.loads(header)
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise Blocked(f"review result wrapper invalid: {event['id']}") from exc
-        required = {"schema", "event_id", "reviewed_head", "outcome", "finding_inventory", "re_review_of", "body_length", "body_sha256"}
-        if set(metadata) != required or metadata["schema"] != "review-result/v1":
-            raise Blocked(f"review result wrapper invalid: {event['id']}")
-        if metadata["event_id"] != event["id"] or metadata["reviewed_head"] != event["reviewed_head"]:
-            raise Blocked(f"review result wrapper identity mismatch: {event['id']}")
-        if metadata["re_review_of"] != event["re_review_of"]:
-            raise Blocked(f"review result wrapper re-review mismatch: {event['id']}")
-        if metadata["body_length"] != len(reviewer_body) or metadata["body_sha256"] != hashlib.sha256(reviewer_body).hexdigest():
-            raise Blocked(f"review result wrapper body mismatch: {event['id']}")
-        manifest = self._body_manifest(reviewer_body)
-        if metadata["outcome"] != manifest["outcome"] or metadata["finding_inventory"] != manifest["finding_inventory"]:
-            raise Blocked(f"review result wrapper manifest mismatch: {event['id']}")
-        inventory = metadata["finding_inventory"]
-        if not isinstance(inventory, list):
-            raise Blocked(f"review result wrapper invalid: {event['id']}")
-        fingerprints = []
-        for row in inventory:
-            if not isinstance(row, dict) or set(row) != {"fingerprint", "severity", "source"}:
-                raise Blocked(f"review result wrapper invalid: {event['id']}")
-            if row["severity"] not in {"P0", "P1", "P2", "P3"} or row["source"] not in {"structured", "review-body", "outside-diff"}:
-                raise Blocked(f"review result wrapper invalid: {event['id']}")
-            fingerprints.append(row["fingerprint"])
-        if len(fingerprints) != len(set(fingerprints)):
-            raise Blocked(f"review result wrapper duplicate finding: {event['id']}")
-        return metadata, reviewer_body
+            self.complete(event_id, reviewer_body)
+        except self.ef.Cancelled:
+            pass
+        else:
+            raise AssertionError("the completion interruption did not fire")
+        finally:
+            self.events_module.replace_ledger = real
 
-    def complete(
-        self,
-        event_id: str,
-        reviewer_body: bytes,
-    ) -> dict[str, object]:
-        event = self.event(event_id)
-        wrapper = self._wrapper(event, reviewer_body)
-        if event["state"] == "complete":
-            self.verify_result(event_id)
-            if self._result_path(event).read_bytes() != wrapper:
-                raise Blocked(f"review-event-conflict: {event_id}")
-            return event
-        try:
-            payload = publish_from_cli(self.repo, self.progress_path, self._result_relative(event), wrapper, IMPLEMENTING_CLI)
-        except Blocked as exc:
-            raise Blocked(f"review-event-conflict: {event_id}: {exc}") from exc
-        metadata, observed_body = self._parse_wrapper(event, wrapper)
-        assert observed_body == reviewer_body, "verbatim reviewer body changed"
-        event["state"] = "complete"
-        event["result_sha256"] = str(payload["sha256"])
-        event["outcome"] = metadata["outcome"]
-        event["finding_inventory"] = metadata["finding_inventory"]
-        self._persist()
-        return event
+    def tamper_row(self, event_id: str, **fields: object) -> None:
+        """Deliberate ledger tamper for negative cases; never a normal transition."""
+        text = self.progress_path.read_text(encoding="utf-8")
+        self.progress_path.write_text(self.events_module._update_row(text, event_id, fields), encoding="utf-8")
 
-    def recover(self, event_id: str) -> str:
-        event = self.event(event_id)
-        if event["state"] == "complete":
-            self.verify_result(event_id)
-            return "complete"
-        result_path = self._result_path(event)
-        if not result_path.exists():
-            return "redispatch"
-        journal_path = self.progress_path.parent / ".phase-artifact-ownership.json"
-        if not journal_path.is_file():
-            raise Blocked(f"review-event-conflict: {event_id}")
-        journal = json.loads(journal_path.read_text(encoding="utf-8"))
-        digest = hashlib.sha256(result_path.read_bytes()).hexdigest()
-        if journal.get("owned", {}).get(self._result_relative(event)) != digest:
-            raise Blocked(f"review-event-conflict: {event_id}")
-        metadata, _ = self._parse_wrapper(event, result_path.read_bytes())
-        event["state"] = "complete"
-        event["result_sha256"] = digest
-        event["outcome"] = metadata["outcome"]
-        event["finding_inventory"] = metadata["finding_inventory"]
-        self._persist()
-        return "recovered"
+    def tamper_append(self, row: dict[str, object]) -> None:
+        text = self.progress_path.read_text(encoding="utf-8")
+        self.progress_path.write_text(self.events_module._append_row(text, row), encoding="utf-8")
 
-    def verify_result(self, event_id: str) -> tuple[dict[str, object], bytes]:
-        event = self.event(event_id)
-        if event["state"] != "complete":
-            raise Blocked(f"review event incomplete: {event_id}")
-        result_path = self._result_path(event)
-        if not result_path.is_file():
-            raise Blocked(f"completed review result missing: {event_id}")
-        payload = result_path.read_bytes()
-        if hashlib.sha256(payload).hexdigest() != event["result_sha256"]:
-            raise Blocked(f"completed review digest mismatch: {event_id}")
-        metadata, reviewer_body = self._parse_wrapper(event, payload)
-        if metadata["outcome"] != event["outcome"] or metadata["finding_inventory"] != event["finding_inventory"]:
-            raise Blocked(f"review result ledger mismatch: {event_id}")
-        return metadata, reviewer_body
 
-    def counts(self) -> dict[str, int]:
-        complete = [event for event in self.events if event["state"] == "complete"]
-        return {
-            "unit_passes": sum(event["kind"] == "unit" for event in complete),
-            "fix_rounds": sum(event["kind"] == "fix" for event in complete),
-            "final_passes": sum(event["kind"] == "final" for event in complete),
-            "standalone_passes": sum(event["kind"] == "standalone" for event in complete),
-            "findings_fixed": sum(row["status"] == "fixed" for row in self.dispositions.values()),
-            "findings_deferred": sum(row["status"] == "deferred" for row in self.dispositions.values()),
-        }
-
-    def _sealed_finding(self, fingerprint: str) -> tuple[dict[str, str], str]:
-        for event in self.events:
-            if event["state"] != "complete":
-                continue
-            metadata = self._source_metadata(event)
-            for row in metadata["finding_inventory"]:
-                if row["fingerprint"] == fingerprint:
-                    return row, str(event["id"])
-        raise Blocked(f"unknown finding fingerprint: {fingerprint}")
-
-    def adopt_legacy_source(
-        self,
-        event_id: str,
-        outcome: str,
-        inventory: list[dict[str, str]],
-    ) -> None:
-        event = self.event(event_id)
-        result_path = self._result_path(event)
-        if event["state"] != "complete" or not result_path.is_file():
-            raise Blocked("legacy source adoption result missing")
-        digest = hashlib.sha256(result_path.read_bytes()).hexdigest()
-        if digest != event["result_sha256"]:
-            raise Blocked("legacy source adoption result mismatch")
-        adoption = {
-            "finding_inventory": inventory,
-            "outcome": outcome,
-            "result_path": event["result_path"],
-            "result_sha256": digest,
-            "reviewed_head": event["reviewed_head"],
-            "schema": "review-legacy-source-adoption/v1",
-            "source_event": event_id,
-        }
-        content = json.dumps(adoption, sort_keys=True, separators=(",", ":")).encode() + b"\n"
-        relative = f"reviews/adoptions/{event_id.replace(':', '-')}.json"
-        payload = publish_from_cli(self.repo, self.progress_path, relative, content, IMPLEMENTING_CLI)
-        event["source_adoption_path"] = str(payload["target"])
-        event["source_adoption_sha256"] = str(payload["sha256"])
-        self._persist()
-
-    def _source_metadata(self, event: dict[str, object]) -> dict[str, object]:
-        try:
-            metadata, _ = self.verify_result(str(event["id"]))
-            return metadata
-        except Blocked as wrapper_error:
-            adoption_path = event.get("source_adoption_path")
-            adoption_sha = event.get("source_adoption_sha256")
-            if not isinstance(adoption_path, str) or not isinstance(adoption_sha, str):
-                raise wrapper_error
-            path = self.repo / adoption_path
-            if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != adoption_sha:
-                raise Blocked("legacy source adoption integrity mismatch")
-            try:
-                adoption = json.loads(path.read_text(encoding="utf-8"))
-            except json.JSONDecodeError as exc:
-                raise Blocked("legacy source adoption invalid") from exc
-            expected = {
-                "schema": "review-legacy-source-adoption/v1",
-                "source_event": event["id"],
-                "result_path": event["result_path"],
-                "result_sha256": event["result_sha256"],
-                "reviewed_head": event["reviewed_head"],
-                "outcome": adoption.get("outcome"),
-                "finding_inventory": adoption.get("finding_inventory"),
-            }
-            if adoption != expected:
-                raise Blocked("legacy source adoption metadata mismatch")
-            result_path = self.repo / str(event["result_path"])
-            if not result_path.is_file() or hashlib.sha256(result_path.read_bytes()).hexdigest() != event["result_sha256"]:
-                raise Blocked("legacy source adoption result mismatch")
-            return adoption
-
-    def set_disposition(self, fingerprint: str, status: str, event_id: str, rationale: str | None = None) -> None:
-        event = self.event(event_id)
-        if event["state"] != "complete":
-            raise Blocked(f"disposition event incomplete: {event_id}")
-        if event["kind"] == "fix":
-            raise Blocked("fix event cannot change disposition")
-        if status != "deferred":
-            raise Blocked("fixed requires verifying re-review")
-        if status == "deferred" and not rationale:
-            raise Blocked(f"deferred finding requires rationale: {fingerprint}")
-        row, introduced_by = self._sealed_finding(fingerprint)
-        current = self.dispositions.get(fingerprint)
-        if current is not None and current["status"] == "fixed":
-            raise Blocked(f"fixed finding is terminal: {fingerprint}")
-        self.dispositions[fingerprint] = {
-            "status": status,
-            "severity": row["severity"],
-            "introduced_by": current["introduced_by"] if current else introduced_by,
-            "resolved_by": event_id,
-            "rationale": rationale,
-        }
-        self._persist()
-
-    def verify_re_review(self, event_id: str) -> None:
-        event = self.event(event_id)
-        self.verify_result(event_id)
-        source_id = event["re_review_of"]
-        if event["kind"] not in self.SOURCE_KINDS or not isinstance(source_id, str):
-            raise Blocked("only explicit verifying re-review may mark fixed")
-        source = self.event(source_id)
-        if source["kind"] != event["kind"] or source["subject"] != event["subject"] or int(source["ordinal"]) + 1 != int(event["ordinal"]):
-            raise Blocked("re-review source mismatch")
-        source_metadata = self._source_metadata(source)
-        current_metadata, _ = self.verify_result(event_id)
-        current = {row["fingerprint"] for row in current_metadata["finding_inventory"]}
-        for row in source_metadata["finding_inventory"]:
-            fingerprint = str(row["fingerprint"])
-            if fingerprint in current:
-                raise Blocked(f"re-review finding still present: {fingerprint}")
-            prior = self.dispositions.get(fingerprint)
-            self.dispositions[fingerprint] = {
-                "status": "fixed",
-                "severity": row["severity"],
-                "introduced_by": prior["introduced_by"] if prior else source_id,
-                "resolved_by": event_id,
-                "rationale": None,
-            }
-        self._persist()
-
-    def clean_gate(self, event_id: str) -> None:
-        event = self.event(event_id)
-        result_path = self._result_path(event)
-        if not result_path.is_file():
-            raise Blocked(f"completed review result missing: {event_id}")
-        payload = result_path.read_bytes()
-        if hashlib.sha256(payload).hexdigest() != event["result_sha256"]:
-            raise Blocked(f"completed review digest mismatch: {event_id}")
-        metadata, _ = self._parse_wrapper(event, payload)
-        sealed_rows = {
-            (str(row["fingerprint"]), str(row["source"]), str(row["severity"]))
-            for row in metadata["finding_inventory"]
-        }
-        recorded_rows = {
-            (str(row["fingerprint"]), str(row["source"]), str(row["severity"]))
-            for row in event["finding_inventory"]
-        }
-        omitted = sorted(sealed_rows - recorded_rows)
-        extra = sorted(recorded_rows - sealed_rows)
-        if omitted or extra:
-            raise Blocked(f"finding inventory mismatch: omitted={omitted}; extra={extra}")
-        for fingerprint, _, severity in sorted(sealed_rows):
-            disposition = self.dispositions.get(fingerprint)
-            if disposition is None:
-                raise Blocked(f"finding lacks terminal disposition: {fingerprint}")
-            if disposition["severity"] != severity:
-                raise Blocked(f"finding disposition severity mismatch: {fingerprint}")
-            if disposition["status"] == "fixed":
-                continue
-            if severity == "P3" and disposition["status"] == "deferred" and disposition["rationale"]:
-                continue
-            raise Blocked(f"{severity} finding remains actionable: {fingerprint}")
-
-    def reuse_phase_gate(self, event_id: str) -> dict[str, object]:
-        event = self.event(event_id)
-        metadata, _ = self.verify_result(event_id)
-        if metadata["outcome"] != "clean":
-            raise Blocked(f"phase-gate reuse requires clean outcome: {metadata['outcome']}")
-        self.clean_gate(event_id)
-        return event
+def expect_blocked(action, fragment: str) -> str:
+    try:
+        action()
+    except Blocked as exc:
+        assert fragment in str(exc), str(exc)
+        return str(exc)
+    raise AssertionError(f"expected a block containing {fragment!r}")
 
 
 class HistoryFixture:
@@ -4395,8 +4259,7 @@ def run_retro_case(name: str, tmp: Path, sent: Path, before: bytes) -> None:
         }
         record_ae(ae_evidence, 4, exact_counts, "actionable, fix, clean re-review, final, and standalone counters matched")
         recovered = reviews.allocate("unit", "U2", git(repo, "rev-parse", "HEAD"))
-        wrapper = reviews._wrapper(recovered, reviewer_output("clean"))
-        publish_from_cli(repo, path, reviews._result_relative(recovered), wrapper, IMPLEMENTING_CLI)
+        reviews.interrupted_complete(str(recovered["id"]), reviewer_output("clean"))
         recovered_once = reviews.recover(str(recovered["id"])) == "recovered"
         corrupt_event = reviews.event("final:branch:1")
         corrupt_path = reviews._result_path(corrupt_event)
@@ -4629,7 +4492,7 @@ def run_matrix_probe(name: str, tmp: Path, sent: Path, before: bytes) -> None:
         head = git(repo, "rev-parse", "HEAD")
         event = reviews.allocate("unit", "U1", head)
         if outcome == "success":
-            reviews.complete(str(event["id"]), reviewer_output("clean"))
+            event = reviews.complete(str(event["id"]), reviewer_output("clean"))
             assert event["state"] == "complete" and reviews.counts()["unit_passes"] == 1
             MATRIX_MECHANISM = "T2-v3 success sealed one result and completed the reserved event once"
         elif outcome == "forced-failure":
@@ -4637,12 +4500,12 @@ def run_matrix_probe(name: str, tmp: Path, sent: Path, before: bytes) -> None:
             final.parent.mkdir(parents=True, exist_ok=True)
             final.write_bytes(b"foreign-result\n")
             blocked(lambda: reviews.complete(str(event["id"]), reviewer_output("clean")), "review-event-conflict")
-            assert event["state"] == "started" and reviews.counts()["unit_passes"] == 0
+            assert reviews.event(str(event["id"]))["state"] == "started" and reviews.counts()["unit_passes"] == 0
             MATRIX_MECHANISM = "T2-v3 forced failure kept the event started when a foreign final occupied its path"
         elif outcome == "rerun":
             assert reviews.recover(str(event["id"])) == "redispatch"
             replay = reviews.allocate("unit", "U1", head)
-            assert replay is event and len(reviews.events) == 1
+            assert replay == event and len(reviews.events) == 1
             reviews.complete(str(event["id"]), reviewer_output("clean"))
             MATRIX_MECHANISM = "T2-v3 rerun redispatched the same started ID and completed it once"
         elif outcome == "compensation":
@@ -10658,17 +10521,19 @@ def run_case(name: str) -> None:
                 first = reviews.allocate("unit", "U1", head)
                 writes = reviews.persisted_writes
                 replay = reviews.allocate("unit", "U1", head)
-                assert replay is first and reviews.persisted_writes == writes and len(reviews.events) == 1
-                reviews.complete(str(first["id"]), output)
-                assert reviews.complete(str(first["id"]), output) is first
+                assert replay == first and reviews.persisted_writes == writes and len(reviews.events) == 1
+                completed = reviews.complete(str(first["id"]), output)
+                writes = reviews.persisted_writes
+                assert reviews.complete(str(first["id"]), output) == completed and reviews.persisted_writes == writes
                 assert reviews.counts()["unit_passes"] == 1
             elif name == "matching_started_result":
                 event = reviews.allocate("unit", "U1", head)
-                wrapper = reviews._wrapper(event, output)
-                publish_from_cli(repo, path, reviews._result_relative(event), wrapper, IMPLEMENTING_CLI)
-                assert event["state"] == "started"
+                reviews.interrupted_complete(str(event["id"]), output)
+                assert reviews.event(str(event["id"]))["state"] == "started"
+                wrapper = reviews._result_path(event).read_bytes()
+                assert wrapper == reviews._wrapper(event, output)
                 assert reviews.recover(str(event["id"])) == "recovered"
-                assert event["result_sha256"] == hashlib.sha256(wrapper).hexdigest()
+                assert reviews.event(str(event["id"]))["result_sha256"] == hashlib.sha256(wrapper).hexdigest()
                 assert reviews.counts()["unit_passes"] == 1
             elif name == "deferred_then_fixed":
                 first = reviews.allocate("unit", "U1", head)
@@ -10688,69 +10553,62 @@ def run_case(name: str) -> None:
                 final = reviews.allocate("final", "branch", head)
                 reviews.complete(str(final["id"]), output)
                 before_events = list(reviews.events)
-                assert reviews.reuse_phase_gate(str(final["id"])) is final
+                before_ledger = path.read_bytes()
+                # Every local reuse check passes; acceptance still fails closed without a custody anchor.
+                expect_blocked(lambda: reviews.reuse_phase_gate(str(final["id"])), "custody-unproved")
                 assert reviews.events == before_events and reviews.counts()["final_passes"] == 1
+                assert path.read_bytes() == before_ledger
             elif name == "outside_diff_inventory_complete":
                 event = reviews.allocate("final", "branch", head)
-                reviews.complete(str(event["id"]), reviewer_output("actionable", review_body=("fp-body",), outside_diff=("fp-outside",), severity="P3"))
+                reviews.complete(str(event["id"]), reviewer_output("clean", review_body=("fp-body",), outside_diff=("fp-outside",), severity="P3"))
+                expect_blocked(lambda: reviews.clean_gate(str(event["id"])), "finding-actionable: fp-body")
                 reviews.set_disposition("fp-body", "deferred", str(event["id"]), "accepted minor residual")
+                expect_blocked(lambda: reviews.clean_gate(str(event["id"])), "finding-actionable: fp-outside")
                 reviews.set_disposition("fp-outside", "deferred", str(event["id"]), "accepted outside-diff residual")
-                reviews.clean_gate(str(event["id"]))
+                expect_blocked(lambda: reviews.clean_gate(str(event["id"])), "custody-unproved")
             elif name == "event_conflict":
                 event = reviews.allocate("unit", "U1", head)
                 first = reviewer_output("clean", tail=b"first result\n")
                 wrapper = reviews._wrapper(event, first)
                 publish_from_cli(repo, path, reviews._result_relative(event), wrapper, IMPLEMENTING_CLI)
-                try:
-                    reviews.complete(str(event["id"]), reviewer_output("clean", tail=b"different result\n"))
-                except Blocked as exc:
-                    assert str(exc).startswith("review-event-conflict: unit:U1:1:"), str(exc)
-                else:
-                    raise AssertionError("conflicting immutable result did not block")
+                expect_blocked(
+                    lambda: reviews.complete(str(event["id"]), reviewer_output("clean", tail=b"different result\n")),
+                    "review-event-conflict: reviews/events/unit-U1-1.md already seals different reviewer bytes",
+                )
+                assert reviews._result_path(event).read_bytes() == wrapper and reviews.event(str(event["id"]))["state"] == "started"
             elif name == "completed_result_missing":
                 event = reviews.allocate("unit", "U1", head)
                 reviews.complete(str(event["id"]), output)
                 reviews._result_path(event).unlink()
-                try:
-                    reviews.verify_result(str(event["id"]))
-                except Blocked as exc:
-                    assert str(exc) == "completed review result missing: unit:U1:1"
-                else:
-                    raise AssertionError("missing completed result did not block")
+                message = expect_blocked(lambda: reviews.verify_result(str(event["id"])), "review-event-integrity")
+                assert message == "review-event-integrity: completed review result missing: unit:U1:1", message
             elif name == "completed_digest_mismatch":
                 event = reviews.allocate("unit", "U1", head)
                 reviews.complete(str(event["id"]), output)
                 reviews._result_path(event).write_bytes(b"mutated\n")
-                try:
-                    reviews.verify_result(str(event["id"]))
-                except Blocked as exc:
-                    assert str(exc) == "completed review digest mismatch: unit:U1:1"
-                else:
-                    raise AssertionError("mismatched completed result did not block")
+                message = expect_blocked(lambda: reviews.verify_result(str(event["id"])), "review-event-integrity")
+                assert message == "review-event-integrity: completed review digest mismatch: unit:U1:1", message
             elif name == "fix_cannot_mark_fixed":
                 first = reviews.allocate("unit", "U1", head)
                 reviews.complete(str(first["id"]), reviewer_output("actionable", review_body=("fp-fix",)))
                 fix = reviews.allocate("fix", "U1", head, source_review_event="unit:U1:1")
                 reviews.complete(str(fix["id"]), output)
-                try:
-                    reviews.set_disposition("fp-fix", "fixed", str(fix["id"]))
-                except Blocked as exc:
-                    assert str(exc) == "fix event cannot change disposition"
-                else:
-                    raise AssertionError("fix event marked a finding fixed")
+                # The generic disposition operation has no fixed status, and a fix event cannot defer either.
+                expect_blocked(lambda: reviews.set_disposition("fp-fix", "fixed", str(fix["id"])), "invalid-arguments")
+                expect_blocked(
+                    lambda: reviews.set_disposition("fp-fix", "deferred", str(fix["id"]), "fixer says done"),
+                    "a fix event cannot change a disposition",
+                )
+                assert "fp-fix" not in reviews.dispositions
             elif name == "outside_diff_missing_disposition":
                 event = reviews.allocate("final", "branch", head)
-                reviews.complete(str(event["id"]), reviewer_output("actionable", outside_diff=("fp-outside",)))
-                try:
-                    reviews.clean_gate(str(event["id"]))
-                except Blocked as exc:
-                    assert str(exc) == "finding lacks terminal disposition: fp-outside"
-                else:
-                    raise AssertionError("outside-diff finding without disposition did not block")
+                reviews.complete(str(event["id"]), reviewer_output("clean", outside_diff=("fp-outside",)))
+                message = expect_blocked(lambda: reviews.clean_gate(str(event["id"])), "finding-actionable")
+                assert message == "finding-actionable: fp-outside lacks a terminal disposition", message
             elif name == "standalone_and_reuse":
                 standalone = reviews.allocate("standalone", "branch", head)
                 reviews.complete(str(standalone["id"]), output)
-                assert reviews.reuse_phase_gate(str(standalone["id"])) is standalone
+                expect_blocked(lambda: reviews.reuse_phase_gate(str(standalone["id"])), "custody-unproved")
                 assert reviews.counts() == {
                     "unit_passes": 0,
                     "fix_rounds": 0,
@@ -10761,25 +10619,15 @@ def run_case(name: str) -> None:
                 }
             elif name == "inventory_omitted_row":
                 event = reviews.allocate("final", "branch", head)
-                reviews.complete(str(event["id"]), reviewer_output("actionable", outside_diff=("fp-omitted",), severity="P3"))
+                reviews.complete(str(event["id"]), reviewer_output("clean", outside_diff=("fp-omitted",), severity="P3"))
                 reviews.set_disposition("fp-omitted", "deferred", str(event["id"]), "minor")
-                event["finding_inventory"] = []
-                try:
-                    reviews.clean_gate(str(event["id"]))
-                except Blocked as exc:
-                    assert "omitted" in str(exc), str(exc)
-                else:
-                    raise AssertionError("omitted sealed-result inventory row did not block")
+                reviews.tamper_row(str(event["id"]), finding_inventory=[])
+                expect_blocked(lambda: reviews.clean_gate(str(event["id"])), "review-event-integrity: review result ledger mismatch")
             elif name == "inventory_extra_row":
                 event = reviews.allocate("final", "branch", head)
                 reviews.complete(str(event["id"]), output)
-                event["finding_inventory"] = [{"fingerprint": "fp-extra", "severity": "P1", "source": "outside-diff"}]
-                try:
-                    reviews.clean_gate(str(event["id"]))
-                except Blocked as exc:
-                    assert "extra" in str(exc), str(exc)
-                else:
-                    raise AssertionError("extra recorded inventory row did not block")
+                reviews.tamper_row(str(event["id"]), finding_inventory=[{"fingerprint": "fp-extra", "severity": "P1", "source": "outside-diff"}])
+                expect_blocked(lambda: reviews.clean_gate(str(event["id"])), "review-event-integrity: review result ledger mismatch")
             elif name in {"wrong_source_re_review", "unrelated_later_review", "finding_still_present"}:
                 first = reviews.allocate("unit", "U1", head)
                 reviews.complete(str(first["id"]), reviewer_output("actionable", review_body=("fp-source",)))
@@ -10788,40 +10636,31 @@ def run_case(name: str) -> None:
                 current = ("fp-source",) if name == "finding_still_present" else ()
                 reviews.complete(str(second["id"]), reviewer_output("actionable" if current else "clean", review_body=current))
                 if name == "wrong_source_re_review":
-                    second["re_review_of"] = "unit:other:1"
-                try:
-                    reviews.verify_re_review(str(second["id"]))
-                except Blocked:
-                    pass
-                else:
-                    raise AssertionError(f"{name} re-review mutant did not block")
+                    reviews.tamper_row(str(second["id"]), re_review_of="unit:other:1")
+                expected = {
+                    "wrong_source_re_review": "event-unknown: unit:other:1",
+                    "unrelated_later_review": "re-review-source-mismatch",
+                    "finding_still_present": "finding-still-present: fp-source",
+                }[name]
+                expect_blocked(lambda: reviews.verify_re_review(str(second["id"])), expected)
+                assert "fp-source" not in reviews.dispositions
             elif name == "severity_deferred_gate":
                 event = reviews.allocate("final", "branch", head)
-                reviews.complete(str(event["id"]), reviewer_output("actionable", review_body=("fp-p1",)))
+                reviews.complete(str(event["id"]), reviewer_output("clean", review_body=("fp-p1",)))
                 reviews.set_disposition("fp-p1", "deferred", str(event["id"]), "not fixed")
-                try:
-                    reviews.clean_gate(str(event["id"]))
-                except Blocked as exc:
-                    assert "P1" in str(exc), str(exc)
-                else:
-                    raise AssertionError("deferred P1 finding satisfied clean")
+                expect_blocked(lambda: reviews.clean_gate(str(event["id"])), "finding-actionable: fp-p1 is P1 and not fixed")
             elif name == "ordinal_gap_rejected":
                 first = reviews.allocate("unit", "U1", head)
                 reviews.complete(str(first["id"]), output)
-                corrupt = dict(first)
+                corrupt = dict(reviews.event(str(first["id"])))
                 corrupt["id"] = "unit:U1:3"
                 corrupt["ordinal"] = 3
-                reviews.events.append(corrupt)
-                try:
-                    reviews.allocate("unit", "U1", head)
-                except Blocked as exc:
-                    assert "ordinal gap" in str(exc), str(exc)
-                else:
-                    raise AssertionError("ordinal gap did not block")
+                reviews.tamper_append(corrupt)
+                expect_blocked(lambda: reviews.allocate("unit", "U1", head), "ordinal-gap")
             elif name == "completed_full_row":
                 event = reviews.allocate("unit", "U1", head)
-                reviews.complete(str(event["id"]), reviewer_output("actionable", review_body=("fp-full",)))
-                assert event["outcome"] == "actionable"
+                event = reviews.complete(str(event["id"]), reviewer_output("actionable", review_body=("fp-full",)))
+                assert event["outcome"] == "actionable" and event["state"] == "complete"
                 assert event["finding_inventory"] == [{"fingerprint": "fp-full", "severity": "P1", "source": "review-body"}]
             elif name in {"clean_body_actionable_metadata", "actionable_body_clean_metadata"}:
                 event = reviews.allocate("unit", "U1", head)
@@ -10836,12 +10675,12 @@ def run_case(name: str) -> None:
                     metadata["outcome"] = "clean"
                     metadata["finding_inventory"] = []
                 mutant = json.dumps(metadata, sort_keys=True, separators=(",", ":")).encode() + b"\n" + raw_body
-                try:
-                    reviews._parse_wrapper(event, mutant)
-                except Blocked as exc:
-                    assert "manifest mismatch" in str(exc), str(exc)
-                else:
-                    raise AssertionError(f"{name} mutant did not block")
+                handle = reviews.prepare(str(event["id"]))
+                reviews.observer.return_body(handle, raw_body)
+                reviews.observer.record_run(handle)
+                publish_from_cli(repo, path, reviews._result_relative(event), mutant, IMPLEMENTING_CLI)
+                expect_blocked(lambda: reviews.recover(str(event["id"])), "review result wrapper manifest mismatch")
+                assert reviews.event(str(event["id"]))["state"] == "started"
             elif name == "delimiter_in_body":
                 event = reviews.allocate("unit", "U1", head)
                 body = reviewer_output("clean", tail=b"before\n--- reviewer body ---\nafter\n")
@@ -10852,35 +10691,41 @@ def run_case(name: str) -> None:
                 source = reviews.allocate("unit", "U3", head)
                 legacy = b"P0: none\n\nP1 findings\n\n1. legacy finding\n\nSPEC_VERDICT: BLOCKED\nQUALITY_VERDICT: REQUEST_CHANGES\n"
                 published = publish_from_cli(repo, path, reviews._result_relative(source), legacy, IMPLEMENTING_CLI)
-                source["state"] = "complete"
-                source["result_sha256"] = published["sha256"]
-                source["outcome"] = "blocked"
-                source["finding_inventory"] = [{"fingerprint": "fp-legacy", "source": "structured"}]
-                reviews._persist()
                 adopted_inventory = [{"fingerprint": "fp-legacy", "severity": "P1", "source": "structured"}]
-                reviews.adopt_legacy_source(str(source["id"]), "blocked", adopted_inventory)
+                # A legacy ledger row that predates wrappers; this tamper stands in for historical state.
+                reviews.tamper_row(
+                    str(source["id"]), state="complete", result_sha256=published["sha256"], outcome="blocked",
+                    finding_inventory=adopted_inventory,
+                )
+                source = reviews.event(str(source["id"]))
+                adoption = {
+                    "schema": "review-legacy-source-adoption/v1",
+                    "source_event": source["id"],
+                    "result_path": source["result_path"],
+                    "result_sha256": source["result_sha256"],
+                    "reviewed_head": source["reviewed_head"],
+                    "outcome": "blocked",
+                    "finding_inventory": adopted_inventory,
+                }
+                second = reviews.allocate("unit", "U3", head, re_review_of=str(source["id"]))
+                reviews.complete(str(second["id"]), reviewer_output("clean"))
                 if name == "legacy_adoption_mismatch":
-                    original_path = source["source_adoption_path"]
-                    source["source_adoption_path"] = ".release-loop/reviews/adoptions/wrong.json"
-                    try:
-                        reviews._source_metadata(source)
-                    except Blocked as exc:
-                        assert "adoption integrity mismatch" in str(exc), str(exc)
-                    else:
-                        raise AssertionError("legacy adoption path mismatch did not block")
-                    source["source_adoption_path"] = original_path
-                    source["result_sha256"] = "0" * 64
-                    try:
-                        reviews._source_metadata(source)
-                    except Blocked as exc:
-                        assert "mismatch" in str(exc), str(exc)
-                    else:
-                        raise AssertionError("legacy adoption source SHA mismatch did not block")
+                    expect_blocked(
+                        lambda: reviews.verify_re_review(str(second["id"]), "reviews/adoptions/missing.json"),
+                        "legacy-adoption-invalid",
+                    )
+                    wrong = dict(adoption, result_sha256="0" * 64)
+                    publish_from_cli(repo, path, "reviews/adoptions/wrong.json", json.dumps(wrong, sort_keys=True).encode(), IMPLEMENTING_CLI)
+                    expect_blocked(
+                        lambda: reviews.verify_re_review(str(second["id"]), "reviews/adoptions/wrong.json"),
+                        "legacy-adoption-invalid",
+                    )
+                    assert reviews.event(str(source["id"]))["source_adoption_path"] is None and "fp-legacy" not in reviews.dispositions
                 else:
-                    second = reviews.allocate("unit", "U3", head, re_review_of=str(source["id"]))
-                    reviews.complete(str(second["id"]), reviewer_output("clean"))
-                    reviews.verify_re_review(str(second["id"]))
+                    publish_from_cli(repo, path, "reviews/adoptions/unit-U3-1.json", json.dumps(adoption, sort_keys=True).encode(), IMPLEMENTING_CLI)
+                    reviews.verify_re_review(str(second["id"]), "reviews/adoptions/unit-U3-1.json")
                     assert reviews.dispositions["fp-legacy"]["status"] == "fixed"
+                    assert reviews.event(str(source["id"]))["source_adoption_path"] == "reviews/adoptions/unit-U3-1.json"
                     assert reviews._result_path(source).read_bytes() == legacy
             elif name == "invalid_review_outcome":
                 event = reviews.allocate("final", "branch", head)
@@ -10906,12 +10751,9 @@ def run_case(name: str) -> None:
             elif name == "source_review_self_fix":
                 event = reviews.allocate("unit", "U1", head)
                 reviews.complete(str(event["id"]), reviewer_output("actionable", review_body=("fp-self",)))
-                try:
-                    reviews.set_disposition("fp-self", "fixed", str(event["id"]))
-                except Blocked as exc:
-                    assert "verifying re-review" in str(exc), str(exc)
-                else:
-                    raise AssertionError("source review marked its own finding fixed")
+                # Only verify-re-review writes fixed; the disposition operation has no fixed status.
+                expect_blocked(lambda: reviews.set_disposition("fp-self", "fixed", str(event["id"])), "invalid-arguments")
+                assert "fp-self" not in reviews.dispositions
         elif name in VRR_CASES:
             run_vrr_case(name, tmp)
         else:

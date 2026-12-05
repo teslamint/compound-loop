@@ -7,7 +7,7 @@
       "path": "skills/release-loop/SKILL.md",
       "heading": "# Release Loop",
       "text": "| 1 | Design | `designing` | **USER** — always human, never auto-skip |",
-      "sha256": "65cd88434239a2723cdd3d9d568c3f6443822ece75a9df30a13ccc7d6c447201"
+      "sha256": "461047287ea889f399fb967f8b5bf848439887b7c705cf2adbd91ff2c6d81e63"
     },
     {
       "id": "resume-after-merge",
@@ -42,14 +42,14 @@
       "path": "skills/release-loop/references/progress-schema.md",
       "heading": "## Rules",
       "text": "- Resume sends one answer only when the gate ID, phase, answer class, issue timestamp, absent approval, and absent receipt match.",
-      "sha256": "60a01e929319cda10fe71f81a5a6cc5fd906d705c749d42f72f13d00eb646533"
+      "sha256": "7ef771df32677f52c857008d0acdbd0a98932a3c14525e5250066ca35ad4d498"
     },
     {
       "id": "recovery-root-family-distinction",
       "path": "skills/release-loop/references/progress-schema.md",
       "heading": "## Rules",
       "text": "`recovery-authority/` and `recovery-backups/` are fixed internal persistent recovery families",
-      "sha256": "60a01e929319cda10fe71f81a5a6cc5fd906d705c749d42f72f13d00eb646533"
+      "sha256": "7ef771df32677f52c857008d0acdbd0a98932a3c14525e5250066ca35ad4d498"
     },
     {
       "id": "design-pending-gate",
@@ -70,14 +70,14 @@
       "path": "skills/release-loop/references/transition-hooks.md",
       "heading": "## Approved-plan transition hooks",
       "text": "The `recovery-authority/` and `recovery-backups/` are persistent siblings too.",
-      "sha256": "1cc4539f3d5580aa14fee102d43c922fcb498af55f9ff8fdec951bc2442b1704"
+      "sha256": "71ed29e94cd82c55a55819dc74cc70a4f9353617ad706c6cc9529d4c0132591b"
     },
     {
       "id": "pre-merge-verification-v1",
       "path": "skills/release-loop/references/transition-hooks.md",
       "heading": "## Release-loop pre-merge verification V1: Produce the approved generation",
       "text": "After Review returns `clean`, the first-hand release-loop orchestrator runs the approved plan's V1 section before invoking `shipping`.",
-      "sha256": "edff2a9eaeccbc104a0303c2ea818e6c976b142a55a40ef333bd450d7438a195"
+      "sha256": "95f868a0666b63ad6648d22148791dae1e032c6d3dfedbefdf45b0121afbe5ee"
     },
     {
       "id": "pre-archive-verification-v2",

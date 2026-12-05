@@ -1,0 +1,10 @@
+{
+  "schema": "native-codex-custody-offline-regression/v1",
+  "provider_clients_started": 0,
+  "provider_executable": "nonexistent sentinel; no real provider supplied",
+  "before_source_sha256": "405e3bb76da922c2f557403cced983b905d6f03e1d90d880e81d3f6b7721a5ab",
+  "after_source_sha256": "a43f72a0c204dbdfd2bce207b3e0e73ec6aa50c1f1b1abfaf65c307bde40e483",
+  "before": "overwrote pre-existing raw stream",
+  "after": "refused existing custody before client launch; original bytes preserved",
+  "isolated_native_profile": "still requires repair and verification"
+}

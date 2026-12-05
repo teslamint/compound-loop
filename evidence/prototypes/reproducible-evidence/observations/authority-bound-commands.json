@@ -1,0 +1,34 @@
+[
+  {
+    "argv": [
+      "python3",
+      "/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence/evidence/prototypes/reproducible-evidence/authority.py",
+      "prepare",
+      "--output",
+      "/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence/.release-loop/runs/reproducible-evidence/.tmp/authority-author-3",
+      "--source-repo",
+      "/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence"
+    ],
+    "returncode": 0,
+    "stdout": "{\n  \"baseline\": \"1a031a7fb051df8abf2848276e4a6d2e15abf252\",\n  \"challenge\": \"{\\\"approval_artifact_reference\\\":{\\\"gate_id\\\":\\\"prototype-review-authority\\\",\\\"gate_issued_at\\\":\\\"2026-09-22T05:25:57Z\\\",\\\"nonce\\\":\\\"9b87fd49f6fb4059da9da467437320b9\\\",\\\"schema\\\":\\\"prototype-gate-receipt/v1\\\"},\\\"baseline_sha256\\\":\\\"1a031a7fb051df8abf2848276e4a6d2e15abf252\\\",\\\"changed_verification_asset_paths\\\":[\\\"docs/plans/review-authority-prototype.md\\\",\\\".release-loop/runs/review-authority-prototype/reviews/events/unit-review-authority-prototype-1.md\\\"],\\\"experiment\\\":3,\\\"head_sha256\\\":\\\"331ac31cc7499720fdf0d3220bed1dec06b358b4\\\",\\\"required_reviewer_class\\\":\\\"human\\\",\\\"requirement_references\\\":[\\\"issue:37/AC5\\\",\\\"issue:37/AC6\\\"],\\\"review_event\\\":{\\\"event_id\\\":\\\"unit:review-authority-prototype:1\\\",\\\"kind\\\":\\\"unit\\\",\\\"ordinal\\\":1,\\\"result_path\\\":\\\".release-loop/runs/review-authority-prototype/reviews/events/unit-review-authority-prototype-1.md\\\",\\\"result_sha256\\\":\\\"cc389fe9323bba07e99b8dc1be6ef8ddabc48bb6440574d2c0198f6e8b201d26\\\",\\\"reviewed_head\\\":\\\"331ac31cc7499720fdf0d3220bed1dec06b358b4\\\",\\\"subject\\\":\\\"review-authority-prototype\\\"},\\\"schema\\\":\\\"prototype-review-manifest/v1\\\",\\\"unit\\\":\\\"review-authority-prototype\\\"}\",\n  \"challenge_path\": \"/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence/.release-loop/runs/reproducible-evidence/.tmp/authority-author-3/challenge.json\",\n  \"gate_id\": \"prototype-review-authority\",\n  \"gate_issued_at\": \"2026-09-22T05:25:57Z\",\n  \"head\": \"331ac31cc7499720fdf0d3220bed1dec06b358b4\",\n  \"manifest_sha256\": \"0f55f20038eee74a3cf18cea44341e504b6c2e9f86c24d4864beab4f5a1fc6f9\",\n  \"nonce\": \"9b87fd49f6fb4059da9da467437320b9\",\n  \"publisher_state\": \"published\",\n  \"result_path\": \".release-loop/runs/review-authority-prototype/reviews/events/unit-review-authority-prototype-1.md\"\n}\n\nOnly a directly observed user answer can supply the trusted receipt digest.\nObtain that digest independently from the orchestrator, not the approval file.\nThis prototype checks binding; it does not authenticate a human by itself.\n",
+    "stderr": ""
+  },
+  {
+    "argv": [
+      "python3",
+      "/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence/evidence/prototypes/reproducible-evidence/authority.py",
+      "verify",
+      "--output",
+      "/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence/.release-loop/runs/reproducible-evidence/.tmp/authority-author-3",
+      "--source-repo",
+      "/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence",
+      "--manifest",
+      "/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence/.release-loop/runs/reproducible-evidence/.tmp/authority-author-3/challenge.json",
+      "--approval-record",
+      "/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence/.release-loop/runs/reproducible-evidence/.tmp/authority-author-3/synthetic-negative.json"
+    ],
+    "returncode": 0,
+    "stdout": "{\n  \"failed\": [],\n  \"output\": \"/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence/.release-loop/runs/reproducible-evidence/.tmp/authority-author-3\",\n  \"probes\": 14,\n  \"result\": \"pass\"\n}\n",
+    "stderr": ""
+  }
+]

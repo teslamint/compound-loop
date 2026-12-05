@@ -1,0 +1,16 @@
+{
+  "overall_correctness": "incorrect",
+  "explanation": "The requirements, scenario map, verdict complements, mutation rows, and carry-forward dispositions are otherwise coherent. The initial OMP support obligation still lacks a production entrypoint and owner, so one required native integration path remains unspecified.",
+  "confidence": 0.98,
+  "findings": [
+    {
+      "title": "Define the production OMP observer entrypoint",
+      "body": "The plan makes initial Claude, Codex, and OMP support a pre-approval obligation, but the only owned controller is explicitly a Claude/Codex controller and its `--harness` enum excludes OMP. The adjacent sentence says OMP will boot `ObserverSession` inside native Eval, yet no planned file, callable entrypoint, lifecycle owner, or invocation contract performs that bootstrap and carries the observer through dispatch, replay, completion, custody, and verification. U5/U7 can therefore pass the specified controller contract without implementing the required OMP path, leaving SC4/SC10 and the recorded three-harness scope incomplete. Add `omp` to a concrete owned controller interface, or define a separate OMP entrypoint with the same operation chain and native integration acceptance case.",
+      "priority": 1,
+      "confidence": 0.99,
+      "file_path": "docs/plans/2026-09-22-001-feat-reproducible-evidence-plan.md",
+      "line_start": 411,
+      "line_end": 415
+    }
+  ]
+}

@@ -1,0 +1,87 @@
+{
+  "approval_kind": "synthetic-fixture",
+  "failed": [],
+  "kind": "verify",
+  "manifest_sha256": "2849e0773ce699b37b8c660fb47bedcf9c8617afc42843180dea328c95b9b9f0",
+  "probes": [
+    {
+      "detail": "synthetic receipt rejected; live human answer pending",
+      "expected": "approval-forged",
+      "observed": "approval-forged",
+      "pass": true,
+      "probe": "approval-forged-synthetic-rejected"
+    },
+    {
+      "detail": ".release-loop/runs/review-authority-prototype/reviews/events/unit-review-authority-prototype-1.md",
+      "expected": "evidence-missing",
+      "observed": "evidence-missing",
+      "pass": true,
+      "probe": "evidence-missing"
+    },
+    {
+      "detail": "manifest digest 16b8ca9a8256",
+      "expected": "evidence-digest-mismatch",
+      "observed": "evidence-digest-mismatch",
+      "pass": true,
+      "probe": "evidence-digest-mismatch"
+    },
+    {
+      "detail": "event id 'unit:review-authority-prototype:1'",
+      "expected": "review-event-conflict",
+      "observed": "review-event-conflict",
+      "pass": true,
+      "probe": "review-event-conflict"
+    },
+    {
+      "detail": "published digest 16b8ca9a8256",
+      "expected": "review-event-integrity",
+      "observed": "review-event-integrity",
+      "pass": true,
+      "probe": "review-event-integrity"
+    },
+    {
+      "detail": "reviewed head '308230692ac78f8c00db500b4e0e8f64d367ffd1'",
+      "expected": "wrong-baseline",
+      "observed": "wrong-baseline",
+      "pass": true,
+      "probe": "wrong-baseline"
+    },
+    {
+      "detail": "recorded agent < required human",
+      "expected": "reviewer-class-downgrade",
+      "observed": "reviewer-class-downgrade",
+      "pass": true,
+      "probe": "reviewer-class-downgrade"
+    },
+    {
+      "detail": "issued nonce mismatch",
+      "expected": "approval-forged",
+      "observed": "approval-forged",
+      "pass": true,
+      "probe": "approval-forged"
+    },
+    {
+      "detail": "receipt binds a different manifest",
+      "expected": "approval-replay-changed-manifest",
+      "observed": "approval-replay-changed-manifest",
+      "pass": true,
+      "probe": "approval-replay-changed-manifest"
+    },
+    {
+      "detail": "no matching independently observed response",
+      "expected": "approval-unobserved",
+      "observed": "approval-unobserved",
+      "pass": true,
+      "probe": "approval-forged-role-strings"
+    },
+    {
+      "detail": "manifest differs from committed contract",
+      "expected": "reviewer-class-downgrade",
+      "observed": "reviewer-class-downgrade",
+      "pass": true,
+      "probe": "manifest-class-downgrade"
+    }
+  ],
+  "schema": "prototype-review-authority/v1",
+  "scope": "Prototype protocol binding; synthetic receipts never evidence human approval."
+}

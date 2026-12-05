@@ -1,0 +1,9 @@
+{
+  "schema": "private-forensic-custody/v1",
+  "original_path": "evidence/prototypes/reproducible-evidence/observations/native-codex-worker/native-codex-worker.json",
+  "private_location": "base checkout .release-loop/custody/reproducible-evidence/native-cli/initial-worker-forensics/native-codex-worker.json",
+  "sha256": "b84a4386e5f29d74a6d1eda0245d9f7745088f4eae90c78d691a575294834797",
+  "bytes": 16811085,
+  "reason": "Retain original host plugin/MCP inventories privately, outside the disposable worktree. They are not acceptance evidence.",
+  "public_reconstruction_limit": "Historical reports retain their original source paths; this record identifies the unchanged private relocation."
+}

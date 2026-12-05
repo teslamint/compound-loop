@@ -1,0 +1,19 @@
+{
+  "classification": "NEGATIVE_REGRESSION",
+  "argv": [
+    "python3",
+    "/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence/evidence/prototypes/reproducible-evidence/authority.py",
+    "verify",
+    "--output",
+    "/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence/.release-loop/runs/reproducible-evidence/.tmp/authority-author-2",
+    "--source-repo",
+    "/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence",
+    "--manifest",
+    "/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence/.release-loop/runs/reproducible-evidence/.tmp/authority-author-2/challenge.json",
+    "--approval-record",
+    "/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence/.release-loop/runs/reproducible-evidence/.tmp/authority-author-2/synthetic-negative.json"
+  ],
+  "returncode": 1,
+  "stdout": "{\n  \"failed\": [\n    {\n      \"detail\": \"no rejection surfaced\",\n      \"expected\": \"evidence-unowned\",\n      \"observed\": null,\n      \"pass\": false,\n      \"probe\": \"unowned-result\"\n    }\n  ],\n  \"output\": \"/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence/.release-loop/runs/reproducible-evidence/.tmp/authority-author-2\",\n  \"probes\": 12,\n  \"result\": \"fail\"\n}\n",
+  "stderr": ""
+}

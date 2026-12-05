@@ -1,0 +1,14 @@
+{
+  "superseded": [
+    {
+      "artifacts": "isolation-author-1/2/3 observations and original independent arithmetic replay",
+      "reason": "Arithmetic effect did not exercise the kernel isolation boundary. Retained only as experiment history; not approval evidence.",
+      "replacement": "isolation-kernel-result.json, actual read-only on/on/off writes with invariant probes"
+    },
+    {
+      "artifacts": "authority negative-only observations",
+      "reason": "They demonstrate rejection paths only. None proves a real human approved a prototype.",
+      "positive_human_approval_claim": false
+    }
+  ]
+}

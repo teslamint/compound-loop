@@ -1,0 +1,16 @@
+{
+  "schema": "native-observer-probe/v1",
+  "observer_source_sha256": "4972f9810cd4acb1132a97b2307cc6d813e7780d66192ee4f53be6b4f3565a18",
+  "recipe_source_sha256": "f775d626d843b6fbda2f848c1b89112083aefefc996c817ef5c5fc0660e6bdd7",
+  "command": [
+    "/opt/homebrew/Caskroom/miniconda/base/bin/python",
+    "/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence/evidence/prototypes/reproducible-evidence/isolation.py",
+    "--output",
+    "/Users/teslamint/workspace/compound-loop/.release-loop/custody/reproducible-evidence/native-observer-probe/kernel-run",
+    "--image-archive",
+    "/Users/teslamint/workspace/compound-loop/.release-loop/custody/reproducible-evidence/fresh-verifier/restored/payload_python-image.tar",
+    "--docker-context",
+    "colima-compound-loop-replay"
+  ],
+  "scope": "Existing Eval import + fresh agent() handle + scoped eval-defined tool; no extension/runtime service. No human approval or production acceptance inferred."
+}

@@ -1,0 +1,16 @@
+{
+  "overall_correctness": "incorrect",
+  "explanation": "The latest draft closes the previously identified human-receipt, engine trust-root, archive-bound, approval-freshness, and reusable-matrix gaps. One blocking authority gap remains: independent-agent provenance is still asserted as an observed dispatch without a non-forgeable dispatch-side state contract.",
+  "confidence": 0.97,
+  "findings": [
+    {
+      "title": "Bind independent-agent results to trusted dispatch state",
+      "body": "P1 — U6 consumes an “independently observed dispatch” and later says to record provenance, but U2 defines an orchestrator-owned, producer-inaccessible authority surface only for human gate receipts. The cheapest conforming counterexample is for the evidence author to allocate and bind an event, then publish a clean result carrying `independent-agent` strings and the correct event/manifest digests; no human gate is required, and no deterministic state proves that a fresh, different worker produced the result. This violates SC4/C4 and the design's producer-self-attestation rejection. Add a pre-dispatch receipt or opaque worker capability written by the trusted harness outside the producer's write surface, binding event, manifest, observed worker/session handle, producer exclusion, issue time, and freshness; require the sealed result to arrive through and match that observed worker channel, and add real acceptance-entrypoint mutations for missing, self, relabeled, copied, and mismatched dispatch provenance.",
+      "priority": 1,
+      "confidence": 0.98,
+      "file_path": "docs/plans/2026-09-22-001-feat-reproducible-evidence-plan.md",
+      "line_start": 463,
+      "line_end": 476
+    }
+  ]
+}

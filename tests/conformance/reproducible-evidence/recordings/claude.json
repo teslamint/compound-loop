@@ -1,0 +1,975 @@
+{
+ "argv_flags": {
+  "form": [
+   "--restricted",
+   "--tools",
+   "--strict-mcp-config",
+   "--mcp-config",
+   "--setting-sources",
+   "--settings",
+   "--permission-mode",
+   "--no-chrome",
+   "--prompt-suggestions",
+   "--max-budget-usd"
+  ],
+  "worker": [
+   "--print",
+   "--output-format",
+   "--verbose",
+   "--no-session-persistence",
+   "--restricted",
+   "--strict-mcp-config",
+   "--setting-sources",
+   "--max-budget-usd",
+   "--permission-prompts",
+   "--no-chrome",
+   "--tools",
+   "--session-id",
+   "--settings",
+   "--mcp-config"
+  ]
+ },
+ "client_version": "2.1.283",
+ "harness": "claude",
+ "schema": "native-recording/v1",
+ "source": {
+  "chain": "U6 live Claude chain (completed, approval shows review)",
+  "recorded_at": "2026-09-26T17:00:21Z"
+ },
+ "streams": {
+  "form-mcp-client": {
+   "elicitation-response": {
+    "": [
+     "object"
+    ],
+    "data": [
+     "object"
+    ],
+    "data.id": [
+     "str"
+    ],
+    "data.jsonrpc": [
+     "str"
+    ],
+    "data.result": [
+     "object"
+    ],
+    "data.result.action": [
+     "str"
+    ],
+    "data.result.content": [
+     "object"
+    ],
+    "data.result.content.approval": [
+     "str"
+    ],
+    "role": [
+     "str"
+    ]
+   },
+   "initialize": {
+    "": [
+     "object"
+    ],
+    "data": [
+     "object"
+    ],
+    "data.capabilities": [
+     "object"
+    ],
+    "data.capabilities.elicitation": [
+     "object"
+    ],
+    "data.capabilities.roots": [
+     "object"
+    ],
+    "data.capabilities.roots.listChanged": [
+     "bool"
+    ],
+    "data.clientInfo": [
+     "object"
+    ],
+    "data.clientInfo.description": [
+     "str"
+    ],
+    "data.clientInfo.name": [
+     "str"
+    ],
+    "data.clientInfo.title": [
+     "str"
+    ],
+    "data.clientInfo.version": [
+     "str"
+    ],
+    "data.clientInfo.websiteUrl": [
+     "str"
+    ],
+    "data.protocolVersion": [
+     "str"
+    ],
+    "role": [
+     "str"
+    ]
+   }
+  },
+  "worker-mcp-client": {
+   "initialize": {
+    "": [
+     "object"
+    ],
+    "method": [
+     "str"
+    ],
+    "params": [
+     "object"
+    ],
+    "params.capabilities": [
+     "object"
+    ],
+    "params.capabilities.elicitation": [
+     "object"
+    ],
+    "params.capabilities.roots": [
+     "object"
+    ],
+    "params.capabilities.roots.listChanged": [
+     "bool"
+    ],
+    "params.clientInfo": [
+     "object"
+    ],
+    "params.clientInfo.description": [
+     "str"
+    ],
+    "params.clientInfo.name": [
+     "str"
+    ],
+    "params.clientInfo.title": [
+     "str"
+    ],
+    "params.clientInfo.version": [
+     "str"
+    ],
+    "params.clientInfo.websiteUrl": [
+     "str"
+    ],
+    "params.protocolVersion": [
+     "str"
+    ]
+   },
+   "tools/call": {
+    "": [
+     "object"
+    ],
+    "id": [
+     "int"
+    ],
+    "jsonrpc": [
+     "str"
+    ],
+    "method": [
+     "str"
+    ],
+    "params": [
+     "object"
+    ],
+    "params._meta": [
+     "object"
+    ],
+    "params._meta.claudecode/toolUseId": [
+     "str"
+    ],
+    "params._meta.progressToken": [
+     "int"
+    ],
+    "params.arguments": [
+     "object"
+    ],
+    "params.name": [
+     "str"
+    ]
+   }
+  },
+  "worker-stream": {
+   "assistant": {
+    "": [
+     "object"
+    ],
+    "message": [
+     "object"
+    ],
+    "message.container": [
+     "null"
+    ],
+    "message.content": [
+     "list"
+    ],
+    "message.content[text]": [
+     "object"
+    ],
+    "message.content[text].text": [
+     "str"
+    ],
+    "message.content[text].type": [
+     "str"
+    ],
+    "message.content[thinking]": [
+     "object"
+    ],
+    "message.content[thinking].signature": [
+     "str"
+    ],
+    "message.content[thinking].thinking": [
+     "str"
+    ],
+    "message.content[thinking].type": [
+     "str"
+    ],
+    "message.content[tool_use]": [
+     "object"
+    ],
+    "message.content[tool_use].caller": [
+     "object"
+    ],
+    "message.content[tool_use].caller.type": [
+     "str"
+    ],
+    "message.content[tool_use].id": [
+     "str"
+    ],
+    "message.content[tool_use].input": [
+     "object"
+    ],
+    "message.content[tool_use].input.file_path": [
+     "str"
+    ],
+    "message.content[tool_use].input.path": [
+     "str"
+    ],
+    "message.content[tool_use].input.pattern": [
+     "str"
+    ],
+    "message.content[tool_use].name": [
+     "str"
+    ],
+    "message.content[tool_use].type": [
+     "str"
+    ],
+    "message.context_management": [
+     "null"
+    ],
+    "message.diagnostics": [
+     "null"
+    ],
+    "message.id": [
+     "str"
+    ],
+    "message.input_transformations": [
+     "list"
+    ],
+    "message.model": [
+     "str"
+    ],
+    "message.role": [
+     "str"
+    ],
+    "message.stop_details": [
+     "null"
+    ],
+    "message.stop_reason": [
+     "null"
+    ],
+    "message.stop_sequence": [
+     "null"
+    ],
+    "message.type": [
+     "str"
+    ],
+    "message.usage": [
+     "object"
+    ],
+    "message.usage.cache_creation": [
+     "object"
+    ],
+    "message.usage.cache_creation.ephemeral_1h_input_tokens": [
+     "int"
+    ],
+    "message.usage.cache_creation.ephemeral_5m_input_tokens": [
+     "int"
+    ],
+    "message.usage.cache_creation_input_tokens": [
+     "int"
+    ],
+    "message.usage.cache_read_input_tokens": [
+     "int"
+    ],
+    "message.usage.inference_geo": [
+     "str"
+    ],
+    "message.usage.input_tokens": [
+     "int"
+    ],
+    "message.usage.output_tokens": [
+     "int"
+    ],
+    "message.usage.service_tier": [
+     "str"
+    ],
+    "parent_tool_use_id": [
+     "null"
+    ],
+    "request_id": [
+     "str"
+    ],
+    "session_id": [
+     "str"
+    ],
+    "timestamp": [
+     "str"
+    ],
+    "tool_use_meta": [
+     "list"
+    ],
+    "tool_use_meta[]": [
+     "object"
+    ],
+    "tool_use_meta[].display_name": [
+     "str"
+    ],
+    "tool_use_meta[].id": [
+     "str"
+    ],
+    "tool_use_meta[].server_display_name": [
+     "str"
+    ],
+    "type": [
+     "str"
+    ],
+    "uuid": [
+     "str"
+    ],
+    "wire_tool_inputs": [
+     "object"
+    ],
+    "wire_tool_inputs.toolu_011HooqHjD8BujvoXMghk6PY": [
+     "object"
+    ],
+    "wire_tool_inputs.toolu_011HooqHjD8BujvoXMghk6PY.file_path": [
+     "str"
+    ],
+    "wire_tool_inputs.toolu_01CDW6eaH77qqP8nDRZApG1N": [
+     "object"
+    ],
+    "wire_tool_inputs.toolu_01CDW6eaH77qqP8nDRZApG1N.file_path": [
+     "str"
+    ],
+    "wire_tool_inputs.toolu_01DUrdViYRWwh52MFhTTwmcD": [
+     "object"
+    ],
+    "wire_tool_inputs.toolu_01DUrdViYRWwh52MFhTTwmcD.file_path": [
+     "str"
+    ],
+    "wire_tool_inputs.toolu_01F2Hj6tibEv4GLWqbKfFyYz": [
+     "object"
+    ],
+    "wire_tool_inputs.toolu_01F2Hj6tibEv4GLWqbKfFyYz.file_path": [
+     "str"
+    ],
+    "wire_tool_inputs.toolu_01Hix9HMG1WLqdgjfkJdxDQT": [
+     "object"
+    ],
+    "wire_tool_inputs.toolu_01Hix9HMG1WLqdgjfkJdxDQT.file_path": [
+     "str"
+    ],
+    "wire_tool_inputs.toolu_01QNe9k1krJ1c2B5vUTJJimQ": [
+     "object"
+    ],
+    "wire_tool_inputs.toolu_01SpULXx8FcbHeGkVDfNdC29": [
+     "object"
+    ],
+    "wire_tool_inputs.toolu_01SpULXx8FcbHeGkVDfNdC29.file_path": [
+     "str"
+    ],
+    "wire_tool_inputs.toolu_01UxjGq7yVSCwbnkZaEHcBqN": [
+     "object"
+    ],
+    "wire_tool_inputs.toolu_01UxjGq7yVSCwbnkZaEHcBqN.file_path": [
+     "str"
+    ],
+    "wire_tool_inputs.toolu_01Wt5RQVywZusWNka2rkRihC": [
+     "object"
+    ],
+    "wire_tool_inputs.toolu_01Wt5RQVywZusWNka2rkRihC.file_path": [
+     "str"
+    ],
+    "wire_tool_inputs.toolu_01XTHJGwnzr1bCQJn3DdVhJ8": [
+     "object"
+    ],
+    "wire_tool_inputs.toolu_01XTHJGwnzr1bCQJn3DdVhJ8.path": [
+     "str"
+    ],
+    "wire_tool_inputs.toolu_01XTHJGwnzr1bCQJn3DdVhJ8.pattern": [
+     "str"
+    ]
+   },
+   "rate_limit_event": {
+    "": [
+     "object"
+    ],
+    "rate_limit_info": [
+     "object"
+    ],
+    "rate_limit_info.isUsingOverage": [
+     "bool"
+    ],
+    "rate_limit_info.rateLimitType": [
+     "str"
+    ],
+    "rate_limit_info.resetsAt": [
+     "int"
+    ],
+    "rate_limit_info.status": [
+     "str"
+    ],
+    "rate_limit_info.surpassedThreshold": [
+     "float"
+    ],
+    "rate_limit_info.unifiedWindows": [
+     "object"
+    ],
+    "rate_limit_info.unifiedWindows.five_hour": [
+     "object"
+    ],
+    "rate_limit_info.unifiedWindows.five_hour.resetsAt": [
+     "int"
+    ],
+    "rate_limit_info.unifiedWindows.five_hour.utilization": [
+     "float"
+    ],
+    "rate_limit_info.unifiedWindows.seven_day": [
+     "object"
+    ],
+    "rate_limit_info.unifiedWindows.seven_day.resetsAt": [
+     "int"
+    ],
+    "rate_limit_info.unifiedWindows.seven_day.utilization": [
+     "float"
+    ],
+    "rate_limit_info.utilization": [
+     "float"
+    ],
+    "session_id": [
+     "str"
+    ],
+    "type": [
+     "str"
+    ],
+    "uuid": [
+     "str"
+    ]
+   },
+   "result:success": {
+    "": [
+     "object"
+    ],
+    "api_error_status": [
+     "null"
+    ],
+    "duration_api_ms": [
+     "int"
+    ],
+    "duration_ms": [
+     "int"
+    ],
+    "fast_mode_disabled_reason": [
+     "str"
+    ],
+    "fast_mode_state": [
+     "str"
+    ],
+    "first_content_frame_ms": [
+     "int"
+    ],
+    "is_error": [
+     "bool"
+    ],
+    "modelUsage": [
+     "object"
+    ],
+    "modelUsage.claude-opus-5-5": [
+     "object"
+    ],
+    "modelUsage.claude-opus-5-5.cacheCreationInputTokens": [
+     "int"
+    ],
+    "modelUsage.claude-opus-5-5.cacheReadInputTokens": [
+     "int"
+    ],
+    "modelUsage.claude-opus-5-5.canonicalModel": [
+     "str"
+    ],
+    "modelUsage.claude-opus-5-5.contextWindow": [
+     "int"
+    ],
+    "modelUsage.claude-opus-5-5.costBasis": [
+     "str"
+    ],
+    "modelUsage.claude-opus-5-5.costUSD": [
+     "float"
+    ],
+    "modelUsage.claude-opus-5-5.inputTokens": [
+     "int"
+    ],
+    "modelUsage.claude-opus-5-5.maxOutputTokens": [
+     "int"
+    ],
+    "modelUsage.claude-opus-5-5.outputTokens": [
+     "int"
+    ],
+    "modelUsage.claude-opus-5-5.provider": [
+     "str"
+    ],
+    "modelUsage.claude-opus-5-5.thinkingTokens": [
+     "int"
+    ],
+    "modelUsage.claude-opus-5-5.webSearchRequests": [
+     "int"
+    ],
+    "num_turns": [
+     "int"
+    ],
+    "permission_denials": [
+     "list"
+    ],
+    "queued_turn_count": [
+     "int"
+    ],
+    "result": [
+     "str"
+    ],
+    "result_index": [
+     "int"
+    ],
+    "session_id": [
+     "str"
+    ],
+    "stop_reason": [
+     "str"
+    ],
+    "subagent_stats": [
+     "object"
+    ],
+    "subagent_stats.by_type": [
+     "object"
+    ],
+    "subagent_stats.completed": [
+     "int"
+    ],
+    "subagent_stats.failed": [
+     "int"
+    ],
+    "subagent_stats.killed": [
+     "object"
+    ],
+    "subagent_stats.killed.parent": [
+     "int"
+    ],
+    "subagent_stats.killed.system": [
+     "int"
+    ],
+    "subagent_stats.killed.user": [
+     "int"
+    ],
+    "subagent_stats.max_depth": [
+     "int"
+    ],
+    "subagent_stats.refused": [
+     "object"
+    ],
+    "subagent_stats.refused.budget": [
+     "int"
+    ],
+    "subagent_stats.refused.concurrency_limit": [
+     "int"
+    ],
+    "subagent_stats.refused.depth_limit": [
+     "int"
+    ],
+    "subagent_stats.requested": [
+     "object"
+    ],
+    "subagent_stats.requested.background": [
+     "int"
+    ],
+    "subagent_stats.requested.foreground": [
+     "int"
+    ],
+    "subagent_stats.requested.unset": [
+     "int"
+    ],
+    "subagent_stats.spawned": [
+     "int"
+    ],
+    "subagent_stats.spawned_by_subagents": [
+     "int"
+    ],
+    "subagent_stats.started_in_background": [
+     "int"
+    ],
+    "subtype": [
+     "str"
+    ],
+    "terminal_reason": [
+     "str"
+    ],
+    "time_to_request_ms": [
+     "int"
+    ],
+    "total_cost_usd": [
+     "float"
+    ],
+    "ttft_ms": [
+     "int"
+    ],
+    "ttft_stream_ms": [
+     "int"
+    ],
+    "type": [
+     "str"
+    ],
+    "usage": [
+     "object"
+    ],
+    "usage.cache_creation": [
+     "object"
+    ],
+    "usage.cache_creation.ephemeral_1h_input_tokens": [
+     "int"
+    ],
+    "usage.cache_creation.ephemeral_5m_input_tokens": [
+     "int"
+    ],
+    "usage.cache_creation_input_tokens": [
+     "int"
+    ],
+    "usage.cache_read_input_tokens": [
+     "int"
+    ],
+    "usage.inference_geo": [
+     "str"
+    ],
+    "usage.input_tokens": [
+     "int"
+    ],
+    "usage.iterations": [
+     "list"
+    ],
+    "usage.iterations[message]": [
+     "object"
+    ],
+    "usage.iterations[message].cache_creation": [
+     "object"
+    ],
+    "usage.iterations[message].cache_creation.ephemeral_1h_input_tokens": [
+     "int"
+    ],
+    "usage.iterations[message].cache_creation.ephemeral_5m_input_tokens": [
+     "int"
+    ],
+    "usage.iterations[message].cache_creation_input_tokens": [
+     "int"
+    ],
+    "usage.iterations[message].cache_read_input_tokens": [
+     "int"
+    ],
+    "usage.iterations[message].input_tokens": [
+     "int"
+    ],
+    "usage.iterations[message].output_tokens": [
+     "int"
+    ],
+    "usage.iterations[message].type": [
+     "str"
+    ],
+    "usage.output_tokens": [
+     "int"
+    ],
+    "usage.output_tokens_details": [
+     "object"
+    ],
+    "usage.output_tokens_details.thinking_tokens": [
+     "int"
+    ],
+    "usage.server_tool_use": [
+     "object"
+    ],
+    "usage.server_tool_use.web_fetch_requests": [
+     "int"
+    ],
+    "usage.server_tool_use.web_search_requests": [
+     "int"
+    ],
+    "usage.service_tier": [
+     "str"
+    ],
+    "usage.speed": [
+     "str"
+    ],
+    "uuid": [
+     "str"
+    ]
+   },
+   "system:init": {
+    "": [
+     "object"
+    ],
+    "agents": [
+     "list"
+    ],
+    "agents[]": [
+     "str"
+    ],
+    "analytics_disabled": [
+     "bool"
+    ],
+    "apiKeySource": [
+     "str"
+    ],
+    "capabilities": [
+     "list"
+    ],
+    "capabilities[]": [
+     "str"
+    ],
+    "claude_code_version": [
+     "str"
+    ],
+    "cwd": [
+     "str"
+    ],
+    "fast_mode_disabled_reason": [
+     "str"
+    ],
+    "fast_mode_state": [
+     "str"
+    ],
+    "mcp_servers": [
+     "list"
+    ],
+    "mcp_servers[]": [
+     "object"
+    ],
+    "mcp_servers[].name": [
+     "str"
+    ],
+    "mcp_servers[].source": [
+     "str"
+    ],
+    "mcp_servers[].status": [
+     "str"
+    ],
+    "messaging_socket_path": [
+     "str"
+    ],
+    "model": [
+     "str"
+    ],
+    "output_style": [
+     "str"
+    ],
+    "per_turn_effort_active": [
+     "bool"
+    ],
+    "permissionMode": [
+     "str"
+    ],
+    "plugins": [
+     "list"
+    ],
+    "plugins[]": [
+     "object"
+    ],
+    "plugins[].name": [
+     "str"
+    ],
+    "plugins[].path": [
+     "str"
+    ],
+    "plugins[].source": [
+     "str"
+    ],
+    "product_feedback_disabled": [
+     "bool"
+    ],
+    "session_id": [
+     "str"
+    ],
+    "skills": [
+     "list"
+    ],
+    "skills[]": [
+     "str"
+    ],
+    "slash_commands": [
+     "list"
+    ],
+    "slash_commands[]": [
+     "str"
+    ],
+    "subtype": [
+     "str"
+    ],
+    "terminal_slash_commands": [
+     "list"
+    ],
+    "terminal_slash_commands[]": [
+     "str"
+    ],
+    "tools": [
+     "list"
+    ],
+    "tools[]": [
+     "str"
+    ],
+    "type": [
+     "str"
+    ],
+    "uuid": [
+     "str"
+    ],
+    "view_mode": [
+     "str"
+    ]
+   },
+   "system:thinking_tokens": {
+    "": [
+     "object"
+    ],
+    "estimated_tokens": [
+     "int"
+    ],
+    "estimated_tokens_delta": [
+     "int"
+    ],
+    "session_id": [
+     "str"
+    ],
+    "subtype": [
+     "str"
+    ],
+    "type": [
+     "str"
+    ],
+    "uuid": [
+     "str"
+    ]
+   },
+   "user": {
+    "": [
+     "object"
+    ],
+    "message": [
+     "object"
+    ],
+    "message.content": [
+     "list"
+    ],
+    "message.content[tool_result]": [
+     "object"
+    ],
+    "message.content[tool_result].content": [
+     "list",
+     "str"
+    ],
+    "message.content[tool_result].content[text]": [
+     "object"
+    ],
+    "message.content[tool_result].content[text].text": [
+     "str"
+    ],
+    "message.content[tool_result].content[text].type": [
+     "str"
+    ],
+    "message.content[tool_result].tool_use_id": [
+     "str"
+    ],
+    "message.content[tool_result].type": [
+     "str"
+    ],
+    "message.role": [
+     "str"
+    ],
+    "parent_tool_use_id": [
+     "null"
+    ],
+    "session_id": [
+     "str"
+    ],
+    "timestamp": [
+     "str"
+    ],
+    "tool_use_result": [
+     "list",
+     "object"
+    ],
+    "tool_use_result.countIsComplete": [
+     "bool"
+    ],
+    "tool_use_result.durationMs": [
+     "int"
+    ],
+    "tool_use_result.file": [
+     "object"
+    ],
+    "tool_use_result.file.content": [
+     "str"
+    ],
+    "tool_use_result.file.filePath": [
+     "str"
+    ],
+    "tool_use_result.file.numLines": [
+     "int"
+    ],
+    "tool_use_result.file.startLine": [
+     "int"
+    ],
+    "tool_use_result.file.totalLines": [
+     "int"
+    ],
+    "tool_use_result.filenames": [
+     "list"
+    ],
+    "tool_use_result.filenames[]": [
+     "str"
+    ],
+    "tool_use_result.numFiles": [
+     "int"
+    ],
+    "tool_use_result.totalMatches": [
+     "int"
+    ],
+    "tool_use_result.truncated": [
+     "bool"
+    ],
+    "tool_use_result.type": [
+     "str"
+    ],
+    "tool_use_result[text]": [
+     "object"
+    ],
+    "tool_use_result[text].text": [
+     "str"
+    ],
+    "tool_use_result[text].type": [
+     "str"
+    ],
+    "type": [
+     "str"
+    ],
+    "uuid": [
+     "str"
+    ]
+   }
+  }
+ }
+}

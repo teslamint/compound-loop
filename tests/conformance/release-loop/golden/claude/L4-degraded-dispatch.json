@@ -4,7 +4,7 @@
   "case_id": "L4-degraded-dispatch",
   "payload_mode": "exact-current-skill-bytes",
   "skill_source": "skills/release-loop/SKILL.md",
-  "skill_sha256": "b09d84d765aaa91274cb7e915b0d884dbd5c0d929142d1fc4c45d0aec5e50fdb",
+  "skill_sha256": "c4aaa89ce802de54425847c5d92b66a8e64c327c333a7760a30bfc1f22fb6d1d",
   "skill_materialization": {
     "read_mode": "bytes",
     "digest": "sha256",

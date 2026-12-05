@@ -1,0 +1,16 @@
+{
+  "overall_correctness": "incorrect",
+  "explanation": "The named `dispatch --event E` operation closes the prior command-inventory gap, and the carry-forward audit covers every current open tracker row. However, the native observer sequence still lacks a post-binding operation that starts the worker task, so T18 does not define a race-free path to fresh execution.",
+  "confidence": 0.97,
+  "findings": [
+    {
+      "title": "Start the worker task only after T18 binds the receipt",
+      "body": "`dispatch(event_binding)` starts the native context while replay is disabled, and `activate_replay` only enables replay after the event module binds the receipt; no later observer operation submits or releases the derived task. If `dispatch` also submits the task, the worker can call replay or return before T18 grants authority; if it only creates the context, the positive path never starts. This threatens R4/SC4 because fresh execution is not ordered after the authoritative event binding. Split context creation from task submission, or define an awaited post-binding `start_worker(worker, task)` operation that runs only after `activate_replay` succeeds and is cancelled by `revoke` on interruption.",
+      "priority": 1,
+      "confidence": 0.98,
+      "file_path": "docs/plans/2026-09-22-001-feat-reproducible-evidence-plan.md",
+      "line_start": 429,
+      "line_end": 430
+    }
+  ]
+}

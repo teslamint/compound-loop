@@ -1,0 +1,46 @@
+{
+  "gate": {
+    "answer": null,
+    "answer_at": null,
+    "fixture": false,
+    "gate_id": "prototype-review-authority",
+    "gate_issued_at": "2026-09-22T05:28:25Z",
+    "nonce": "79bd2b3095abed38df35d555192c639b",
+    "request_sha256": "eab3729bb116a694e452c48691da14ad38caa7693cfcd83289a6ef28032420d9",
+    "reserved_at": "2026-09-22T05:28:25Z",
+    "reviewer": null,
+    "reviewer_class": "human",
+    "session": null
+  },
+  "manifest": {
+    "approval_artifact_reference": {
+      "gate_id": "prototype-review-authority",
+      "gate_issued_at": "2026-09-22T05:28:25Z",
+      "nonce": "79bd2b3095abed38df35d555192c639b",
+      "schema": "prototype-gate-receipt/v1"
+    },
+    "baseline_sha256": "10fb73ab4f3936fe271778e6c642dfdc9bc4eca1",
+    "changed_verification_asset_paths": [
+      "docs/plans/review-authority-prototype.md",
+      ".release-loop/runs/review-authority-prototype/reviews/events/unit-review-authority-prototype-1.md"
+    ],
+    "experiment": 3,
+    "head_sha256": "9a940834341c4275ff8748c109c7bb0fdd008237",
+    "required_reviewer_class": "human",
+    "requirement_references": [
+      "issue:37/AC5",
+      "issue:37/AC6"
+    ],
+    "review_event": {
+      "event_id": "unit:review-authority-prototype:1",
+      "kind": "unit",
+      "ordinal": 1,
+      "result_path": ".release-loop/runs/review-authority-prototype/reviews/events/unit-review-authority-prototype-1.md",
+      "result_sha256": "741faecb55327185581b5972b907de421aae602e456a00c78741c169285813d2",
+      "reviewed_head": "9a940834341c4275ff8748c109c7bb0fdd008237",
+      "subject": "review-authority-prototype"
+    },
+    "schema": "prototype-review-manifest/v1",
+    "unit": "review-authority-prototype"
+  }
+}

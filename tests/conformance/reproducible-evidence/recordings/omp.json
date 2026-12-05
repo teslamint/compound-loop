@@ -1,0 +1,24 @@
+{
+ "client_version": "omp/18.3.2",
+ "harness": "omp",
+ "schema": "native-recording/v1",
+ "source": {
+  "chain": "live OMP prelude surface (no worker launched)",
+  "recorded_at": "2026-09-26T09:40:26Z"
+ },
+ "surface": {
+  "agent_signature": "(prompt, *, agent=None, label=None, schema=None, schema_mode=None, isolated=None, apply=None, merge=None, tools=None)",
+  "handle": {
+   "agent": "value",
+   "cancel": "method(self)",
+   "done": "method(self)",
+   "handle": "value",
+   "id": "value",
+   "kind": "value",
+   "output": "method(self, **kwargs)",
+   "send": "method(self, message)",
+   "status": "value",
+   "wait": "method(self, timeout=None)"
+  }
+ }
+}

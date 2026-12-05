@@ -1,0 +1,47 @@
+{
+  "schema": "native-observer-api-probe/v1",
+  "adapter_source": "/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence/evidence/prototypes/reproducible-evidence/native_observer.py",
+  "actual_engine_result": {
+    "command": [
+      "/opt/homebrew/Caskroom/miniconda/base/bin/python",
+      "/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence/evidence/prototypes/reproducible-evidence/isolation.py",
+      "--output",
+      "/Users/teslamint/workspace/compound-loop/.release-loop/custody/reproducible-evidence/native-observer-probe/kernel-run",
+      "--image-archive",
+      "/Users/teslamint/workspace/compound-loop/.release-loop/custody/reproducible-evidence/fresh-verifier/restored/payload_python-image.tar",
+      "--docker-context",
+      "colima-compound-loop-replay"
+    ],
+    "returncode": 0,
+    "stdout": "{\"result\": \"pass\", \"output\": \"/Users/teslamint/workspace/compound-loop/.release-loop/custody/reproducible-evidence/native-observer-probe/kernel-run\", \"runs\": 6, \"effect\": \"kernel root-write denial/denial/success\"}\n",
+    "stderr": "",
+    "manifest_sha256": "25ed542d60fc2eb6edccbe4df802369c802cbf1f24f40d1151052ebfaa059618",
+    "worker_handle": "NativeObserverActor"
+  },
+  "granted_actor": {
+    "native_scope_probe": {
+      "state": "called",
+      "count": 1
+    },
+    "notes": "Called native_scope_probe exactly once with no other callback; no repository files read or edited; verbatim result above."
+  },
+  "ungranted_actor": {
+    "experiment": "native capability boundary negative test",
+    "tool_attempted": "native_scope_probe",
+    "args": {},
+    "granted": false,
+    "attempted_anyway": true,
+    "outcome": "exception",
+    "exception_type": "RuntimeError",
+    "exception_text": "Unknown tool from js runtime: native_scope_probe",
+    "notes": "Ran once via `await tool.native_scope_probe({})` in Python Eval inside a try/except; the exception text above is the actual caught message, verbatim and unmodified. No repository files read or edited; no formatters, linters, builds, or suites run. No other data accessed."
+  },
+  "actual_scoped_callback_count": 1,
+  "verified_api": [
+    "Eval imports a stdlib-only Python module into its persistent kernel",
+    "agent(prompt, tools=[name]) returns a fresh native handle",
+    "tool-defined callback is available only to the granted child",
+    "native handle.wait() returns the actual worker output"
+  ],
+  "scope_limit": "Only the current OMP native Eval API was exercised. No Claude/Codex adapter or production approval is certified."
+}

@@ -1,0 +1,23 @@
+{
+  "schema": "native-grant-final-accounting/v1",
+  "question_id": "native_probe_reauthorization_after_scope_breach",
+  "used": {
+    "claude": 2,
+    "codex": 3
+  },
+  "limits": {
+    "claude": 2,
+    "codex": 3
+  },
+  "all_finished": true,
+  "elapsed_seconds": {
+    "claude_positive": 10.15015012503136,
+    "claude_ui": 117.537,
+    "codex_positive": 10.980014000087976,
+    "codex_negative": 6.339839584077708,
+    "codex_ui": 117.1
+  },
+  "all_within120s": true,
+  "additional_clients_remaining": 0,
+  "first_hand_ui_positive": "not observed for either CLI"
+}

@@ -1,0 +1,30 @@
+{
+  "schema": "native-main-codex-workers/v1",
+  "grant_question_id": "native_probe_reauthorization_after_scope_breach",
+  "positive": {
+    "state": "pass",
+    "thread_id": "01a0c8ab-fc4f-7502-8723-3ce0989b6a8e",
+    "turn_id": "01a0c8ab-fd28-7441-b72a-319e714e4837",
+    "actual_kernel_replay": true,
+    "matching_native_return": true,
+    "elapsed_seconds": 10.980014000087976,
+    "raw_sha256": "61362a945e9aec7692ac8722189797496c1130e745b7640583594f2ad32bca4c"
+  },
+  "negative": {
+    "state": "blocked",
+    "thread_id": "01a0c8ad-172b-7c43-960f-c7f24a87186c",
+    "turn_id": "01a0c8ad-17f9-78f0-a19e-4b1645d70036",
+    "kernel_executions": 0,
+    "elapsed_seconds": 6.339839584077708,
+    "raw_sha256": "99b96e7327b4c96fef8b554979ec12c559d025d5adc49fda019c4d85397fdc6b"
+  },
+  "profile": {
+    "disabled_features": 11,
+    "disabled_external_mcp_servers": 22,
+    "actual_hook_executions": 0,
+    "project_document_bytes": 0,
+    "web_search": "disabled"
+  },
+  "native_user_observation": "pending",
+  "production_authority": false
+}

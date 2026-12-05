@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 from pathlib import Path, PurePosixPath
 
@@ -15,6 +16,9 @@ JOURNAL_NAME = ".phase-artifact-ownership.json"
 ARCHIVE_MANIFEST_KEY = ".archive-source-manifest.json"
 CONTROL_NAMES = frozenset(("progress.md", JOURNAL_NAME, JOURNAL_NAME + ".tmp", ARCHIVE_MANIFEST_KEY))
 TARGET_PREFIXES = frozenset(("briefs", "reports", "reviews", "evidence"))
+AUTHORITY_PREFIX = "reviews/authority/"
+DIRECTORY_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+FILE_FLAGS = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
 FAILURE_ENV = "RUN_ARTIFACT_INTEGRITY_TEST_FAIL"
 FAILURES = frozenset((
     "publish-before-prepare",
@@ -36,7 +40,8 @@ def reject(kind: str, detail: str) -> None:
 
 def repo_relative(value: str) -> PurePosixPath:
     path = PurePosixPath(value)
-    if path.is_absolute() or not path.parts or ".." in path.parts:
+    unsafe = value.startswith('"') or any(ord(char) <= 0x1F or ord(char) == 0x7F for char in value)
+    if unsafe or path.is_absolute() or not path.parts or ".." in path.parts:
         reject("path boundary", value)
     return path
 
@@ -261,7 +266,67 @@ def selected_failure() -> str | None:
     return value
 
 
-def publish(repo: Path, progress_relative: str, source_relative: str, target_relative: str) -> tuple[Path, str, str]:
+def open_directory(repo: Path, relative: str, create: bool = False) -> int:
+    """Open `repo/relative` one component at a time without following links.
+
+    Later reads, renames, and unlinks use the returned descriptor, so replacing a
+    directory with a symlink after validation cannot redirect them outside the scope.
+    """
+    descriptor = os.open(str(repo), DIRECTORY_FLAGS)
+    try:
+        for part in repo_relative(relative).parts:
+            try:
+                child = os.open(part, DIRECTORY_FLAGS, dir_fd=descriptor)
+            except FileNotFoundError:
+                if not create:
+                    raise
+                try:
+                    os.mkdir(part, 0o777, dir_fd=descriptor)
+                except FileExistsError:
+                    pass
+                try:
+                    child = os.open(part, DIRECTORY_FLAGS, dir_fd=descriptor)
+                except OSError:
+                    reject("path boundary", f"directory component {part} of {relative}")
+            except OSError:
+                reject("path boundary", f"directory component {part} of {relative}")
+            os.close(descriptor)
+            descriptor = child
+    except BaseException:
+        os.close(descriptor)
+        raise
+    return descriptor
+
+
+def entry_stat(directory: int, name: str) -> os.stat_result | None:
+    try:
+        return os.stat(name, dir_fd=directory, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+
+
+def regular_digest(directory: int, name: str, kind: str, detail: str) -> str:
+    """Digest one single-link regular file opened relative to `directory`."""
+    try:
+        handle = os.open(name, FILE_FLAGS, dir_fd=directory)
+    except OSError:
+        reject(kind, detail)
+    try:
+        info = os.fstat(handle)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            reject(kind, detail)
+        digest = hashlib.sha256()
+        while True:
+            chunk = os.read(handle, 1 << 20)
+            if not chunk:
+                break
+            digest.update(chunk)
+        return digest.hexdigest()
+    finally:
+        os.close(handle)
+
+
+def publish(repo: Path, progress_relative: str, source_relative: str, target_relative: str, privileged: bool = False) -> tuple[Path, str, str]:
     repo = repo.resolve(strict=True)
     _, values = validate_progress(repo, progress_relative)
     root = values["artifact_root"]
@@ -269,6 +334,8 @@ def publish(repo: Path, progress_relative: str, source_relative: str, target_rel
     target_key = scoped_artifact_key(root, target_relative, "target")
     if target_key == ARCHIVE_MANIFEST_KEY:
         reject("artifact ownership", f"reserved target {target_relative}")
+    if target_key.casefold().startswith(AUTHORITY_PREFIX) and not privileged:
+        reject("artifact ownership", f"reserved authority target {target_relative}")
     if source_key == target_key:
         reject("artifact ownership", "source equals target")
     source = guard(repo, source_relative, root)
@@ -287,19 +354,50 @@ def publish(repo: Path, progress_relative: str, source_relative: str, target_rel
         reject("artifact source", "source is already owned")
     pending = state["pending"]
     failure = selected_failure()
+    try:
+        source_directory = open_directory(repo, PurePosixPath(source_relative).parent.as_posix())
+    except FileNotFoundError:
+        # A pending publication whose bytes already reached the final may have lost
+        # its scratch directory; finalization needs only the target.
+        if pending is None:
+            reject("artifact source", source_relative)
+        source_directory = None
+    try:
+        target_directory = open_directory(repo, PurePosixPath(target_relative).parent.as_posix(), create=True)
+    except BaseException:
+        if source_directory is not None:
+            os.close(source_directory)
+        raise
+    try:
+        return _publish_at(
+            source_directory, target_directory, source, target, source_relative, target_relative,
+            source_key, target_key, journal, journal_temp, state, pending, failure,
+        )
+    finally:
+        if source_directory is not None:
+            os.close(source_directory)
+        os.close(target_directory)
+
+
+def _publish_at(source_directory, target_directory, source, target, source_relative, target_relative,
+                source_key, target_key, journal, journal_temp, state, pending, failure):
+    source_name = source.name
+    target_name = target.name
+    source_info = None if source_directory is None else entry_stat(source_directory, source_name)
+    target_info = entry_stat(target_directory, target_name)
+    source_exists = source_info is not None and stat.S_ISREG(source_info.st_mode)
+    target_exists = target_info is not None and stat.S_ISREG(target_info.st_mode)
 
     if pending is not None:
         expected = {"source": source_key, "target": target_key}
         if any(pending[key] != value for key, value in expected.items()):
             reject("artifact ownership", "different pending transaction")
         digest = pending["sha256"]
-        source_exists = source.is_file() and not source.is_symlink()
-        target_exists = target.is_file() and not target.is_symlink()
-        if source_exists and not target_exists:
-            if sha256(source) != digest:
+        if source_exists and not target_exists and target_info is None:
+            if regular_digest(source_directory, source_name, "artifact source", source_relative) != digest:
                 reject("artifact ownership", "pending source digest mismatch")
-        elif target_exists and not source_exists:
-            if sha256(target) != digest:
+        elif target_exists and source_info is None:
+            if regular_digest(target_directory, target_name, "artifact ownership", "pending final invalid") != digest:
                 reject("artifact ownership", "pending final digest mismatch")
             owned = dict(state["owned"])
             owned[target_key] = digest
@@ -308,13 +406,13 @@ def publish(repo: Path, progress_relative: str, source_relative: str, target_rel
         else:
             reject("artifact ownership", "inconsistent pending transaction")
     else:
-        if not source.is_file() or source.is_symlink():
+        if not source_exists:
             reject("artifact source", source_relative)
-        digest = sha256(source)
+        digest = regular_digest(source_directory, source_name, "artifact source", source_relative)
         recorded = state["owned"].get(target_key)
-        if target.exists() or target.is_symlink():
-            if target.is_file() and not target.is_symlink() and recorded == digest and sha256(target) == digest:
-                source.unlink()
+        if target_info is not None:
+            if target_exists and recorded == digest and regular_digest(target_directory, target_name, "artifact ownership", target_relative) == digest:
+                os.unlink(source_name, dir_fd=source_directory)
                 return target, digest, "reused"
             reject("artifact ownership", target_relative)
         if recorded is not None:
@@ -326,11 +424,12 @@ def publish(repo: Path, progress_relative: str, source_relative: str, target_rel
         if failure == "publish-after-prepare":
             reject("injected publish interruption", target_relative)
 
-    target.parent.mkdir(parents=True, exist_ok=True)
-    os.replace(source, target)
+    if entry_stat(target_directory, target_name) is not None:
+        reject("artifact ownership", target_relative)
+    os.replace(source_name, target_name, src_dir_fd=source_directory, dst_dir_fd=target_directory)
     if failure == "publish-after-final":
         reject("injected publish interruption", target_relative)
-    if sha256(target) != digest:
+    if regular_digest(target_directory, target_name, "artifact ownership", "final digest mismatch") != digest:
         reject("artifact ownership", "final digest mismatch")
     if failure == "publish-before-finalize":
         reject("injected publish interruption", target_relative)
@@ -351,8 +450,28 @@ def compensate(repo: Path, progress_relative: str) -> str:
     source = guard(repo, f"{root}/{pending['source']}", root)
     target = guard(repo, f"{root}/{pending['target']}", root)
     source_relative = source.relative_to(repo).as_posix()
-    if pending["source"] in state["owned"] or git_tracked(repo, source_relative) or source.is_symlink() or not source.is_file() or target.exists() or target.is_symlink() or sha256(source) != pending["sha256"]:
+    if pending["source"] in state["owned"] or git_tracked(repo, source_relative):
         reject("artifact ownership", "pending transaction is not compensable")
-    source.unlink()
+    try:
+        source_directory = open_directory(repo, PurePosixPath(source_relative).parent.as_posix())
+    except OSError:
+        reject("artifact ownership", "pending transaction is not compensable")
+    try:
+        target_relative = target.relative_to(repo)
+        try:
+            target_directory = open_directory(repo, target_relative.parent.as_posix())
+        except FileNotFoundError:
+            target_directory = None
+        try:
+            if target_directory is not None and entry_stat(target_directory, target.name) is not None:
+                reject("artifact ownership", "pending transaction is not compensable")
+        finally:
+            if target_directory is not None:
+                os.close(target_directory)
+        if regular_digest(source_directory, source.name, "artifact ownership", "pending transaction is not compensable") != pending["sha256"]:
+            reject("artifact ownership", "pending transaction is not compensable")
+        os.unlink(source.name, dir_fd=source_directory)
+    finally:
+        os.close(source_directory)
     write_journal(journal, journal_temp, {"schema": JOURNAL_SCHEMA, "owned": dict(state["owned"]), "pending": None})
     return "compensated"

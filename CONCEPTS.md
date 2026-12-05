@@ -72,6 +72,16 @@ Shared vocabulary for this repo. One canonical term per concept; definitions sta
 
 - **Injection granularity** — the match between a fault injection's interrupt boundary and the recovery unit's operational boundary. When the injection interrupts at top-level-child level but the recovery code distinguishes individual files within directories, the injection cannot create the partial state the recovery path handles. *Avoid: injection coverage* — granularity is about where the break falls, not how many paths run.
 
+## Replay evidence
+
+- **Replay manifest** — the canonical event-bound record of claims, materials, verification inputs, and reviewer requirements for one approval decision.
+- **Generation** — an immutable custody snapshot of one event's journal-owned evidence, addressed by its SHA-256 digest.
+- **Custody anchor** — a privileged record that binds one event and authority record to an archived evidence generation.
+- **Historical-uncertified** — readable evidence that cannot certify current acceptance because custody is unproved or its plan predates the claim-inventory contract.
+- **Causal control pair** — two runs under the same recipe differ only by defect-bearing versus corrected source or one causal input; setup succeeds in both.
+- **Restore claim** — a destination-bound record of device, inode, owner UID, and nonce that authorizes cleanup of an interrupted restore.
+- **Observer authority record** — a privileged record sealed by a live observer, binding an event's reviewed head, manifest, inventory, native dispatch, replay-result digest, returned-body digest, and any required human approval.
+
 ## Carry-forward triggers
 
 - **Edit-based trigger** — a carry-forward trigger that fires when a named file or section is touched by planned or actual work; detected by diffing a plan's file list against the trigger's named targets.
