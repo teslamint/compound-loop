@@ -2,7 +2,8 @@
 schema: plan/v1
 title: Batch the owned-final git index check
 type: refactor
-status: approved
+status: done
+completed_by: 376912c705bf389f3cb8c946acd9f89ecf74c7b0
 date: 2026-12-02
 execution: code
 body_seal: 8065219facc422c4c8bafe404765d452695753ba94fcbef341f4e4f09a486e75
