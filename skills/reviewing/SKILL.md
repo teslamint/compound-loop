@@ -67,8 +67,11 @@ The generic disposition operation may record only reasoned `deferred`; it reject
 A bound ledger has an event row carrying `requirements_source` (allocated by `review-event-integrity.py allocate`). Run implementing's event command; it also verifies the bound manifest and authority record, and refuses an unbound event with `event-unbound`. It is all-or-nothing: any source finding still present refuses the whole call with `finding-still-present`; otherwise every source finding becomes `fixed` in one atomic edit. Legacy adoption and recovery enter that same verification path through `--legacy-adoption`:
 
 ```
+python3 "$release_loop_skill_root/../implementing/scripts/review-event-integrity.py" verify-re-review --repo . --progress-path <progress_path> --event <id> [--legacy-adoption <scope-relative-adoption-path>]
 python3 "$implementing_skill_root/scripts/review-event-integrity.py" verify-re-review --repo . --progress-path <progress_path> --event <id> [--legacy-adoption <scope-relative-adoption-path>]
 ```
+
+Use the first form under `release-loop` and the second under standalone `implementing`. The bound command refuses `standalone:external-cli` events with `external-cli-unsupported`. Its `allocate` refuses to add a bound row to a ledger that already holds unbound rows, so finish an unbound run with its own commands.
 
 An unbound ledger (no row carries `requirements_source`; pre-cutover runs) uses the caller's own packaged command. Use the first command under `release-loop` and the second under standalone `implementing`:
 

@@ -2086,6 +2086,22 @@ def vrr_case_unbound_refused_by_bound_verifier(context):
     assert refused.returncode != 0, "review-event-integrity.py verified an unbound chain"
     assert json.loads(refused.stdout)["diagnostic"] == "event-unbound", refused.stdout
     assert context.path.read_bytes() == before, "the bound verifier wrote an unbound ledger"
+    # The bound allocator refuses to put a bound row beside unbound ones; otherwise the
+    # unbound commands could no longer read the ledger and these findings could never be fixed.
+    refused = subprocess.run(
+        (
+            sys.executable, str(ROOT / "skills/implementing/scripts/review-event-integrity.py"),
+            "allocate",
+            "--repo", str(context.repo),
+            "--progress-path", context.path.relative_to(context.repo).as_posix(),
+            "--kind", "unit", "--subject", "U2", "--head", context.head,
+        ),
+        text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+    )
+    assert refused.returncode != 0, "the bound allocator joined an unbound ledger"
+    envelope = json.loads(refused.stdout)
+    assert envelope["diagnostic"] == "progress-invalid" and "unbound event rows" in envelope["detail"], refused.stdout
+    assert context.path.read_bytes() == before, "the bound allocator wrote an unbound ledger"
     vrr_succeed(context, "unit:U1:2")
 
 
@@ -10825,9 +10841,15 @@ def run_case(name: str) -> None:
                 second = reviews.allocate("unit", "U1", head, re_review_of=str(first["id"]))
                 reviews.complete(str(second["id"]), reviewer_output("clean"))
                 assert "requirements_source" in reviews.event(str(second["id"])), "bound row lacks requirements_source"
+                # The unbound parser's first complaint depends on which bound field it meets first
+                # (unknown key or a bound-format value), so pin the refusal to a line inside the
+                # review_events block rather than to one message.
+                ledger_lines = path.read_text(encoding="utf-8").splitlines()
+                events_start = ledger_lines.index("review_events:") + 1
+                events_end = next(i for i in range(events_start, len(ledger_lines)) if not ledger_lines[i].startswith(" "))
                 for cli in (CLI, IMPLEMENTING_CLI):
                     ledger_before = path.read_bytes()
-                    expect_blocked(
+                    message = expect_blocked(
                         lambda cli=cli: run_cli(
                             "verify-re-review", "--repo", str(repo),
                             "--progress-path", path.relative_to(repo).as_posix(),
@@ -10835,10 +10857,22 @@ def run_case(name: str) -> None:
                         ),
                         "progress-invalid",
                     )
+                    reported = re.search(r"line (\d+):", message)
+                    assert reported is not None, message
+                    assert events_start < int(reported.group(1)) <= events_end, (message, events_start, events_end)
                     assert path.read_bytes() == ledger_before, f"{cli.name} wrote a bound ledger"
                 assert "fp-route" not in reviews.dispositions
                 reviews.verify_re_review(str(second["id"]))
                 assert reviews.dispositions["fp-route"]["status"] == "fixed", reviews.dispositions
+                # The bound verifier refuses an external-cli chain by name before any other check,
+                # even when that chain is complete, sealed, and carries plain string fingerprints.
+                cli_source = reviews.allocate("standalone", "external-cli", head)
+                reviews.complete(str(cli_source["id"]), reviewer_output("actionable", review_body=("fp-cli",)))
+                cli_rereview = reviews.allocate("standalone", "external-cli", head, re_review_of=str(cli_source["id"]))
+                reviews.complete(str(cli_rereview["id"]), reviewer_output("clean"))
+                ledger_before = path.read_bytes()
+                expect_blocked(lambda: reviews.verify_re_review(str(cli_rereview["id"])), "external-cli-unsupported")
+                assert path.read_bytes() == ledger_before and "fp-cli" not in reviews.dispositions
         elif name in VRR_CASES:
             run_vrr_case(name, tmp)
         else:
