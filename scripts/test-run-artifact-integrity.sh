@@ -2086,22 +2086,6 @@ def vrr_case_unbound_refused_by_bound_verifier(context):
     assert refused.returncode != 0, "review-event-integrity.py verified an unbound chain"
     assert json.loads(refused.stdout)["diagnostic"] == "event-unbound", refused.stdout
     assert context.path.read_bytes() == before, "the bound verifier wrote an unbound ledger"
-    # The bound allocator refuses to put a bound row beside unbound ones; otherwise the
-    # unbound commands could no longer read the ledger and these findings could never be fixed.
-    refused = subprocess.run(
-        (
-            sys.executable, str(ROOT / "skills/implementing/scripts/review-event-integrity.py"),
-            "allocate",
-            "--repo", str(context.repo),
-            "--progress-path", context.path.relative_to(context.repo).as_posix(),
-            "--kind", "unit", "--subject", "U2", "--head", context.head,
-        ),
-        text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
-    )
-    assert refused.returncode != 0, "the bound allocator joined an unbound ledger"
-    envelope = json.loads(refused.stdout)
-    assert envelope["diagnostic"] == "progress-invalid" and "unbound event rows" in envelope["detail"], refused.stdout
-    assert context.path.read_bytes() == before, "the bound allocator wrote an unbound ledger"
     vrr_succeed(context, "unit:U1:2")
 
 

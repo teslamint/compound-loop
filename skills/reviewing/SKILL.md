@@ -71,7 +71,7 @@ python3 "$release_loop_skill_root/../implementing/scripts/review-event-integrity
 python3 "$implementing_skill_root/scripts/review-event-integrity.py" verify-re-review --repo . --progress-path <progress_path> --event <id> [--legacy-adoption <scope-relative-adoption-path>]
 ```
 
-Use the first form under `release-loop` and the second under standalone `implementing`. The bound command refuses `standalone:external-cli` events with `external-cli-unsupported`. Its `allocate` refuses to add a bound row to a ledger that already holds unbound rows, so finish an unbound run with its own commands.
+Use the first form under `release-loop` and the second under standalone `implementing`. The bound command refuses `standalone:external-cli` events with `external-cli-unsupported`. Never mix formats in one ledger: neither command can verify a re-review in a ledger that holds both bound and unbound rows, so finish an unbound run with its own commands.
 
 An unbound ledger (no row carries `requirements_source`; pre-cutover runs) uses the caller's own packaged command. Use the first command under `release-loop` and the second under standalone `implementing`:
 

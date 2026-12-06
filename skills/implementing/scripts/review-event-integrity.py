@@ -493,12 +493,6 @@ def allocate(repo, progress_path, kind, subject, head, re_review_of, source_revi
     if head != current:
         reject("stale-head", "reviewed head " + head + " is not current HEAD " + current)
     root, values, events = _load(repo, progress_path)
-    unbound = [str(event.get("id")) for event in events if event.get("requirements_source") is None]
-    if unbound:
-        # A bound row would make the whole ledger unreadable to the unbound verify-re-review
-        # commands, while this verifier refuses the unbound rows: their findings could never
-        # become fixed. Finish an unbound run with its own commands.
-        reject("progress-invalid", "ledger holds unbound event rows " + ",".join(unbound) + "; a bound row cannot join them")
     siblings = [event for event in events if event.get("kind") == kind and event.get("subject") == subject]
     ordinals = sorted(_ordinal_of(event) for event in siblings)
     if ordinals != list(range(1, len(ordinals) + 1)):
