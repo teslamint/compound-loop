@@ -123,6 +123,11 @@ write("agent-weird-severity.txt", [
     '{"type":"finding","severity":"nitpick","fileName":"calc.py","codegenInstructions":"Minor taste remark.","suggestions":[]}',
     completion(1),
 ])
+# CLI 0.9.8 shape when `auth status` still exits 0 but the stored session is stale:
+# the review call prints one error line and exits 1 (docs/research/coderabbit-cli-0.9.8-probes/auth-error.raw.txt).
+write("agent-auth-error.txt", [
+    '{"type":"error","errorType":"auth","code":"reauthentication_required","retryable":false,"actionRequired":true,"message":"Authentication required. Please run \'coderabbit auth login --agent\' or provide --api-key.","recoverable":false}',
+])
 # One finding, regraded between two runs on the same head.
 regraded = '{"type":"finding","severity":"%s","fileName":"calc.py","codegenInstructions":"Gamma: the subtraction breaks add at line 2.","suggestions":["return a + b"]}'
 write("agent-regrade-major.txt", [regraded % "major", completion(1)])
@@ -155,7 +160,7 @@ if [ -n "${ERF_CALL_LOG:-}" ]; then
   esac
 fi
 if [ "$1" = "auth" ]; then exit "${CODERABBIT_SHIM_AUTH_EXIT:-%(healthy)s}"; fi
-if [ "$1" = "--version" ]; then printf '%%s\\n' "${CODERABBIT_SHIM_VERSION:-0.7.6}"; exit %(healthy)s; fi
+if [ "$1" = "--version" ]; then printf '%%s\\n' "${CODERABBIT_SHIM_VERSION:-0.9.8}"; exit %(healthy)s; fi
 if [ "$1" = "review" ] && [ "$2" = "--help" ]; then printf '%%s\\n' "--agent   Emit structured findings for agents"; exit %(healthy)s; fi
 if [ "$1" = "review" ]; then
   if [ -n "${CODERABBIT_SHIM_FIXTURE:-}" ]; then cat "$CODERABBIT_SHIM_FIXTURE"; fi
@@ -286,7 +291,7 @@ for index in range(int(count)):
     rows.append(
         "- %s ship: external-review \u2014 reviewer=fixture; reviews=0; threads=0; "
         "status=DONE; bucket=pending; attempts=2; pr_head=feedface; decision=local-fallback; "
-        "adapter=coderabbit@0.7.6; evidence=e; adoption=a; event=%s"
+        "adapter=coderabbit@0.9.8; evidence=e; adoption=a; event=%s"
         % (stamp, event)
     )
 with open(book, "a", encoding="utf-8") as stream:
@@ -1541,6 +1546,34 @@ case_unavailable_cli() {
   finish_case
 }
 
+case_adapter_auth_error() {
+  # 0.9.8 passes `auth status` with a stale session; the review call then reports an
+  # auth error. That is the adapter being unavailable, never an incomplete review.
+  start_case adapter-auth-error
+  local repo
+  repo="$(clone_repository stranded-auth moving)"
+  captured_stdout="$(PATH="$mock_bin:$PATH" ERF_TARGET_REPO="$repo" CODERABBIT_SHIM_VERSION=0.9.8 CODERABBIT_SHIM_FIXTURE="$DATA/agent-auth-error.txt" CODERABBIT_SHIM_EXIT=1 "$PYTHON" "$STATE" adopt --repo "$repo" --progress-path "$PROGRESS" --pr-number 021 --adapter coderabbit 2>"$FIXTURE/auth-error.err")"
+  captured_status=$?
+  captured_stderr="$(cat "$FIXTURE/auth-error.err")"
+  assert_equal unavailable "$(adopted_outcome)" "adopt outcome (stderr=$captured_stderr rc=$captured_status)"
+  assert_equal "" "$(adopted_artifact)" "no adoption for an auth error"
+  assert_contains "$(cat "$repo/$(adopted_evidence)")" "reauthentication_required" "evidence names the auth code"
+  finish_case
+}
+
+case_adapter_version_range() {
+  # The pinned range starts at the probed 0.9.8: it refuses unprobed 0.9.7, the retired 0.7.x, and the next minor.
+  start_case adapter-version-range
+  local repo version expected
+  for pair in 0.9.8:match 0.9.9:match 0.9.7:unavailable 0.7.6:unavailable 0.10.0:unavailable; do
+    version="${pair%%:*}" expected="${pair##*:}"
+    repo="$(clone_repository "ranged-${version//./-}" moving)"
+    captured_stdout="$(PATH="$mock_bin:$PATH" ERF_TARGET_REPO="$repo" CODERABBIT_SHIM_VERSION="$version" CODERABBIT_SHIM_FIXTURE="$DATA/agent-two-findings.txt" "$PYTHON" "$STATE" adopt --repo "$repo" --progress-path "$PROGRESS" --pr-number 021 --adapter coderabbit 2>/dev/null)"
+    assert_equal "$expected" "$(adopted_outcome)" "version $version"
+  done
+  finish_case
+}
+
 case_incomplete_review() {
   start_case incomplete-review
   local repo current_sha input_path
@@ -2123,6 +2156,8 @@ exercise_everything() {
   case_readonly_ledger
   case_manifest_path
   case_unavailable_cli
+  case_adapter_auth_error
+  case_adapter_version_range
   case_incomplete_review
   case_declared_incomplete_outcome
   case_wrong_base_empty

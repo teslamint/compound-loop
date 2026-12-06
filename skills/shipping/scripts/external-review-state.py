@@ -96,8 +96,12 @@ PUBLIC_VISIBILITY = "PUBLIC"
 BINDING_EVENT = re.compile(r"standalone:external-cli:(\d+)\Z")
 
 ADAPTER = "coderabbit"
-ADAPTER_MINIMUM = (0, 7, 6)
-ADAPTER_CEILING = (0, 8)
+ADAPTER_MINIMUM = (0, 9, 8)
+ADAPTER_CEILING = (0, 10)
+ADAPTER_RANGE = ">=0.9.8,<0.10"
+# 0.9.8 keeps a stale session past `auth status`; the review call then prints this
+# line prefix and exits 1 (docs/research/coderabbit-cli-0.9.8-probes/auth-error.raw.txt).
+PINNED_AUTH_ERROR = '{"type":"error","errorType":"auth"'
 ADAPTER_HELP = "--agent"
 RECIPE = "coderabbit review --committed --base <base_ref> --agent"
 
@@ -1184,7 +1188,7 @@ def run_adopt(options):
             else:
                 version_tuple = tuple(int(part) for part in version_match.groups())
                 if not (ADAPTER_MINIMUM <= version_tuple < ADAPTER_CEILING):
-                    preflight_issue = "coderabbit version %s is outside >=0.7.6,<0.8" % version_match.group(0)
+                    preflight_issue = "coderabbit version %s is outside %s" % (version_match.group(0), ADAPTER_RANGE)
                 else:
                     adapter_version = version_match.group(0)
 
@@ -1230,7 +1234,12 @@ def run_adopt(options):
             standard_output = adapter_run.stdout or ""
             diagnostic_output = adapter_run.stderr or ""
             reported_total, findings, completion_seen, zero_marker = parse_adapter_output(standard_output)
-            if adapter_exit < 0:
+            auth_line = next((line for line in standard_output.splitlines() if line.startswith(PINNED_AUTH_ERROR)), None)
+            if auth_line is not None and not completion_seen:
+                # Not a review at all: the adapter could not authenticate.
+                outcome = "unavailable"
+                preflight_issue = "adapter authentication failed: " + auth_line
+            elif adapter_exit < 0:
                 outcome = "failed"
             elif reported_total is None or not completion_seen:
                 outcome = "incomplete"

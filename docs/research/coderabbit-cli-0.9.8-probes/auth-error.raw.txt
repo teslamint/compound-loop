@@ -1,0 +1,11 @@
+# coderabbit 0.9.8 review --committed --base main --agent with a stale stored session
+# observed: 2026-12-06T03:20:49Z and 03:24:58Z, both P1 and P3 attempts; exit 1
+# command: the P1 and P3 commands in P1.raw.txt and P3.raw.txt of this directory
+# `coderabbit auth status` exited 0 in the same minute (cached account only)
+# provenance: NOT a raw capture. The successful reruns overwrote these attempt files.
+# The lines below are retyped from the session transcript that printed them, character
+# for character; the error line was printed whole there, untruncated.
+# --- output ---
+0.9.8
+gh version 2.106.1 (2026-12-03)
+{"type":"error","errorType":"auth","code":"reauthentication_required","retryable":false,"actionRequired":true,"message":"Authentication required. Please run 'coderabbit auth login --agent' or provide --api-key.","recoverable":false}

@@ -1,0 +1,12 @@
+# probe P3 on coderabbit 0.9.8
+# started: 2026-12-06T03:29:40Z
+# exit: 0
+# command (byte-equal to the 0.7.6 probe P3 of the review-fallback-and-probe-gates run):
+# bash -c 'set -e; R="$(mktemp -d "${TMPDIR:-/tmp}/p3.XXXXXX")"; trap "rm -rf \"$R\"" EXIT; coderabbit auth status >/dev/null 2>&1 || exit 127; coderabbit --version; gh --version | head -n 1; cd "$R"; git init -q -b main; git config user.email p3@example.invalid; git config user.name p3; printf "def add(a, b):\n    return a + b\n" > calc.py; git add calc.py; git commit -q -m base; git checkout -q -b probe; printf "# adds two numbers\ndef add(a, b):\n    return a + b\n" > calc.py; git commit -q -am comment-only; coderabbit review --committed --base main --agent'
+# redaction: the temp workingDirectory path is replaced by <tmp>; no other output byte is changed
+# --- output ---
+0.9.8
+gh version 2.106.1 (2026-12-03)
+{"type":"review_context","reviewType":"committed","currentBranch":"probe","baseBranch":"main","workingDirectory":"<tmp>","expectedDuration":"Reviews usually take 2-6 minutes and can take up to 15. Keep this command running for at least 15 minutes or run it in the background; stopping it early discards the review."}
+{"type":"status","phase":"setup","status":"setting_up","message":"CodeRabbit couldn't find a Git remote for this repository, so it can't match the review to one of your organizations. This review will use the free CLI allowance, even if you're signed in.\n\nNext: add a remote, push the repository to your Git provider, then install CodeRabbit for it at https://app.coderabbit.ai"}
+{"type":"complete","status":"review_completed","findings":0,"reviewedFiles":["calc.py"],"outcome":"completed","message":"Review completed"}
