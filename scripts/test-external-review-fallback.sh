@@ -398,6 +398,12 @@ adoption = json.load(open(adoption_path, encoding="utf-8"))
 ordered = []
 for item in adoption["findings"]:
     ordered.append({"fingerprint": dict(item["fingerprint"]), "severity": item["severity"]})
+# ERF_LANE_ALSO: space-separated other adoptions on the head whose findings the lane
+# also dispositions, as decide requires when several adoptions share a head.
+import os
+for extra in os.environ.get("ERF_LANE_ALSO", "").split():
+    for item in json.load(open(os.path.join(repo, extra), encoding="utf-8"))["findings"]:
+        ordered.append({"fingerprint": dict(item["fingerprint"]), "severity": item["severity"]})
 
 grades = {"P0": 3999, "P1": 3899, "P2": 3750, "P3": 3749}
 
@@ -2014,11 +2020,52 @@ case_recorded_rerun_covers_same_head() {
   if [ -z "$SETUP_FIRST" ] || [ -z "$SETUP_SECOND" ]; then fail_case "adoption failed"; finish_case; return; fi
   SETUP_ADOPTION="$SETUP_SECOND"
   SETUP_EVENT="standalone:external-cli:082"
-  publish_review_event "$SETUP_REPO" "$(make_tag recorded-rerun event)" "$SETUP_EVENT" full "$SETUP_SECOND" >/dev/null
+  # The lane dispositions both adoptions on the head, so run 1's findings (reworded,
+  # different rule_ids) are handled even though run 2's locations cover them.
+  ERF_LANE_ALSO="$SETUP_FIRST" publish_review_event "$SETUP_REPO" "$(make_tag recorded-rerun event)" "$SETUP_EVENT" full "$SETUP_SECOND" >/dev/null
   if [ ! -e "$SETUP_REPO/$ARTIFACT_ROOT/evidence/ship/bindings/standalone-external-cli-082.json" ]; then fail_case "bind refused the recorded rerun"; fi
   seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "60" "2"
   refresh_decision_input recorded-rerun "$SETUP_REPO" "$SETUP_HEAD" ""
   assert_decision "$SETUP_REPO" "$FIXTURE/recorded-rerun.decision.json" stuck local-fallback -
+  finish_case
+  # The same pair, but the lane handles only the bound run 2: location coverage let run 2
+  # stand in for run 1 at bind, yet run 1's own findings were never dispositioned.
+  start_case recorded-rerun-lane-skips-earlier
+  SETUP_REPO="$(clone_repository arranged-recorded-skip moving)"
+  SETUP_HEAD="$(current_head "$SETUP_REPO")"
+  capture_adoption "$SETUP_REPO" recorded-run-1.txt
+  SETUP_FIRST="$SETUP_ADOPTION"
+  capture_adoption "$SETUP_REPO" recorded-run-2.txt
+  SETUP_SECOND="$SETUP_ADOPTION"
+  SETUP_ADOPTION="$SETUP_SECOND"
+  SETUP_EVENT="standalone:external-cli:087"
+  # bind names every other adoption on the head, so shipping can hand them to the lane.
+  append_review_event "$SETUP_REPO" standalone:external-cli:088 "$(make_tag recorded-skip bound)" started - - "$SETUP_SECOND"
+  run_bind "$SETUP_REPO" standalone:external-cli:088 "$SETUP_SECOND"
+  assert_equal 0 "$captured_status" "bind exit ($captured_stderr)"
+  assert_equal "$SETUP_FIRST=$(file_hash "$SETUP_REPO/$SETUP_FIRST")" "$("$PYTHON" -c 'import json,sys; print(" ".join("%s=%s" % (s["path"], s["sha256"]) for s in json.load(sys.stdin)["same_head_adoptions"]))' <<<"$captured_stdout" 2>/dev/null)" "bind lists the same-head adoption"
+  publish_review_event "$SETUP_REPO" "$(make_tag recorded-skip event)" "$SETUP_EVENT" full "$SETUP_SECOND" >/dev/null
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "60" "2"
+  refresh_decision_input recorded-skip "$SETUP_REPO" "$SETUP_HEAD" ""
+  assert_decision "$SETUP_REPO" "$FIXTURE/recorded-skip.decision.json" stuck blocked manifest-shrink
+  assert_equal "the lane inventory omits or downgrades a finding of same-head adoption $SETUP_FIRST" "$(decision_field next)" "names the skipped adoption"
+  finish_case
+  # An adoption that lands on the head after the lane result is sealed: the sealed result
+  # cannot list it, so decide blocks and names it; the remedy is a new event.
+  start_case late-same-head-adoption-blocks
+  SETUP_REPO="$(clone_repository arranged-late-adoption moving)"
+  SETUP_HEAD="$(current_head "$SETUP_REPO")"
+  capture_adoption "$SETUP_REPO" recorded-run-1.txt
+  SETUP_FIRST="$SETUP_ADOPTION"
+  SETUP_EVENT="standalone:external-cli:089"
+  publish_review_event "$SETUP_REPO" "$(make_tag late-adoption event)" "$SETUP_EVENT" full "$SETUP_FIRST" >/dev/null
+  capture_adoption "$SETUP_REPO" recorded-run-2.txt
+  SETUP_SECOND="$SETUP_ADOPTION"
+  SETUP_ADOPTION="$SETUP_FIRST"
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "60" "2"
+  refresh_decision_input late-adoption "$SETUP_REPO" "$SETUP_HEAD" ""
+  assert_decision "$SETUP_REPO" "$FIXTURE/late-adoption.decision.json" stuck blocked manifest-shrink
+  assert_contains "$(decision_field next)" "$SETUP_SECOND" "names the late adoption"
   finish_case
   # The reverse is a shrink: run 2 reports two findings at line 3, run 1 only one.
   start_case recorded-run-subset-rejected

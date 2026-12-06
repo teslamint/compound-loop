@@ -532,15 +532,10 @@ ADOPTION_PREFIX = "evidence/ship/"
 ADOPTION_SUFFIX = "-adoption.json"
 
 
-def same_head_shortfall(ledger, bound_key, bound_document):
-    """(cause, next) when a journal-owned adoption on the bound adoption's
-    pr_head is damaged or holds a finding the bound adoption does not cover.
-
-    A same-head rerun may report fewer findings; binding it must not drop the
-    earlier adoption's findings from the gate.
-    """
-    bound_head = bound_document.get("pr_head")
-    bound_findings = bound_document.get("findings")
+def same_head_siblings(ledger, bound_key, bound_head):
+    """((path, document) list, None) for every other journal-owned adoption on
+    bound_head, or (None, (cause, next)) when a candidate is damaged."""
+    siblings = []
     for key in sorted(ledger.owned_digests):
         name = key[len(ADOPTION_PREFIX):]
         if key == bound_key or not key.startswith(ADOPTION_PREFIX) or "/" in name or not name.endswith(ADOPTION_SUFFIX):
@@ -553,14 +548,43 @@ def same_head_shortfall(ledger, bound_key, bound_document):
         except (OSError, UnicodeError, json.JSONDecodeError):
             sibling = None
         if not isinstance(sibling, dict) or not isinstance(sibling.get("findings"), list):
-            return CAUSE_UNOWNED, "same-head adoption candidate %s no longer matches its journal digest" % sibling_path
-        if sibling.get("pr_head") != bound_head:
-            continue
+            return None, (CAUSE_UNOWNED, "same-head adoption candidate %s no longer matches its journal digest" % sibling_path)
+        if sibling.get("pr_head") == bound_head:
+            siblings.append((sibling_path, sibling))
+    return siblings, None
+
+
+def same_head_shortfall(ledger, bound_key, bound_document):
+    """(cause, next) when a journal-owned adoption on the bound adoption's
+    pr_head is damaged or holds a finding the bound adoption does not cover.
+
+    A same-head rerun may report fewer findings; binding it must not drop the
+    earlier adoption's findings from the gate.
+    """
+    bound_findings = bound_document.get("findings")
+    siblings, problem = same_head_siblings(ledger, bound_key, bound_document.get("pr_head"))
+    if problem is not None:
+        return problem
+    for sibling_path, sibling in siblings:
         # Two adoptions on one head come from separate adapter runs that reword every
         # finding, so compare them by location: each earlier finding needs one at the
         # same path and line at an equal or higher grade, counting multiplicity.
         if not isinstance(bound_findings, list) or not covers(bound_findings, sibling["findings"], location_key):
             return CAUSE_SHRINK, "the bound adoption omits or downgrades a finding of same-head adoption %s; run the review as a new event bound to an adoption that covers it" % sibling_path
+    return None
+
+
+def same_head_lane_shortfall(ledger, bound_key, bound_head, lane_rows):
+    """next text when the lane result misses an exact fingerprint of another
+    adoption on the same head. Location coverage between adoptions lets a
+    different defect at the same line stand in for an earlier one; the lane must
+    still disposition every adopted finding on the head by its own fingerprint."""
+    siblings, problem = same_head_siblings(ledger, bound_key, bound_head)
+    if problem is not None:
+        return problem[1]
+    for sibling_path, sibling in siblings:
+        if not covers(lane_rows, sibling["findings"]):
+            return "the lane inventory omits or downgrades a finding of same-head adoption %s" % sibling_path
     return None
 
 
@@ -798,6 +822,9 @@ def closed_decision(ledger, payload, local_review, ledger_lines, fetched_pr_head
 
     if not covers(raw_result_rows, adoption_findings):
         return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_SHRINK, "the lane inventory omits or downgrades an adopted finding")
+    lane_gap = same_head_lane_shortfall(ledger, scoped_adoption, adoption_head, raw_result_rows)
+    if lane_gap is not None:
+        return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_SHRINK, lane_gap)
     return decision_payload(LABEL_STUCK, LOCAL_FALLBACK, None, "apply finding dispositions before merge")
 
 
@@ -912,6 +939,7 @@ def run_bind(options):
     sibling_problem = same_head_shortfall(ledger, scoped, adoption_document)
     if sibling_problem is not None:
         raise CliError("%s: %s" % sibling_problem)
+    siblings, _ = same_head_siblings(ledger, scoped, adoption_document.get("pr_head"))
     staging_directory = ledger.repository / ledger.artifact_root / ".tmp"
     staging_directory.mkdir(parents=True, exist_ok=True)
     staged = staging_directory / Path(key).name
@@ -924,6 +952,12 @@ def run_bind(options):
         "binding": target,
         "source_adoption_path": canonical_path,
         "source_adoption_sha256": adoption_sha256,
+        # Every other journal-owned adoption on this head: the lane takes these as inputs
+        # too, because decide requires the result to list their fingerprints as well.
+        "same_head_adoptions": [
+            {"path": sibling_path, "sha256": ledger.owned_digests[sibling_path[len(ledger.artifact_root) + 1:]]}
+            for sibling_path, _ in siblings
+        ],
     })
     return 0
 
