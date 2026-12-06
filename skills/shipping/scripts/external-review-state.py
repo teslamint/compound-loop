@@ -483,7 +483,8 @@ def misspelled_fingerprint(entries):
     return False
 
 
-def severity_counts(items):
+def severity_counts(items, keyed=None):
+    keyed = keyed or fingerprint_key
     severity_map = {}
     for item in items or []:
         if not isinstance(item, dict):
@@ -491,19 +492,35 @@ def severity_counts(items):
         grade = RANKS.get(str(item.get("severity")))
         if grade is None:
             continue
-        severity_map.setdefault(fingerprint_key(item.get("fingerprint")), []).append(grade)
+        severity_map.setdefault(keyed(item.get("fingerprint")), []).append(grade)
     return severity_map
 
 
-def covers(available_items, required_items):
-    """True when available_items hold every required finding by fingerprint at
-    an equal-or-higher severity rank, counting multiplicity."""
-    known_severity_ranks = severity_counts(available_items)
+def location_key(value):
+    """A finding's location (path and line) without its rule_id.
+
+    Two runs of the adapter on one head reword every finding, so their rule_ids
+    never match (docs/research/coderabbit-cli-0.9.8-probes/P1.raw.txt and
+    P1-rerun.raw.txt shared none); the location is what stays put. A finding
+    with no path or no line has no location: it keeps its full fingerprint, so
+    it is covered only by itself and never by another line-less finding.
+    """
+    if isinstance(value, dict) and value.get("path") is not None and value.get("line") is not None:
+        return fingerprint_key({"path": value.get("path"), "line": value.get("line"), "rule_id": None})
+    return fingerprint_key(value)
+
+
+def covers(available_items, required_items, keyed=None):
+    """True when available_items hold every required finding by key at an
+    equal-or-higher severity rank, counting multiplicity. The key is the full
+    fingerprint unless keyed (such as location_key) narrows it."""
+    keyed = keyed or fingerprint_key
+    known_severity_ranks = severity_counts(available_items, keyed)
     for required in required_items:
         if not isinstance(required, dict):
             return False
         requested_rank = RANKS.get(str(required.get("severity")))
-        available_ranks = known_severity_ranks.get(fingerprint_key(required.get("fingerprint")), [])
+        available_ranks = known_severity_ranks.get(keyed(required.get("fingerprint")), [])
         sufficient_ranks = [grade for grade in available_ranks if requested_rank is not None and grade <= requested_rank]
         if not sufficient_ranks:
             return False
@@ -539,7 +556,10 @@ def same_head_shortfall(ledger, bound_key, bound_document):
             return CAUSE_UNOWNED, "same-head adoption candidate %s no longer matches its journal digest" % sibling_path
         if sibling.get("pr_head") != bound_head:
             continue
-        if not isinstance(bound_findings, list) or not covers(bound_findings, sibling["findings"]):
+        # Two adoptions on one head come from separate adapter runs that reword every
+        # finding, so compare them by location: each earlier finding needs one at the
+        # same path and line at an equal or higher grade, counting multiplicity.
+        if not isinstance(bound_findings, list) or not covers(bound_findings, sibling["findings"], location_key):
             return CAUSE_SHRINK, "the bound adoption omits or downgrades a finding of same-head adoption %s; run the review as a new event bound to an adoption that covers it" % sibling_path
     return None
 
@@ -1050,8 +1070,11 @@ def parse_adapter_output(text):
                 continue
             file_path = finding_item.get("fileName")
             line_hint = None
+            start_line = finding_item.get("startLine")
             instructions = finding_item.get("codegenInstructions")
-            if isinstance(instructions, str):
+            if isinstance(start_line, int) and not isinstance(start_line, bool):
+                line_hint = start_line
+            elif isinstance(instructions, str):
                 hint_match = re.search(r"line (\d+)", instructions)
                 if hint_match:
                     line_hint = int(hint_match.group(1))
