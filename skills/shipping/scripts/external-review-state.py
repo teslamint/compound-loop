@@ -524,7 +524,11 @@ def covers(available_items, required_items, keyed=None):
         sufficient_ranks = [grade for grade in available_ranks if requested_rank is not None and grade <= requested_rank]
         if not sufficient_ranks:
             return False
-        available_ranks.remove(min(sufficient_ranks))
+        # Spend the weakest sufficient grade (highest rank number). The sets a requirement
+        # accepts are nested, so this matching succeeds whenever any matching does, in any
+        # order; spending the strongest one could starve a later, stricter requirement
+        # under one location key.
+        available_ranks.remove(max(sufficient_ranks))
     return True
 
 

@@ -145,6 +145,15 @@ write("agent-located-major.txt", [located % ("major", "Second wording"), complet
 lineless = '{"type":"finding","severity":"major","fileName":"calc.py","codegenInstructions":"%s","suggestions":[]}'
 write("agent-lineless-alpha.txt", [lineless % "Alpha has no line hint.", completion(1)])
 write("agent-lineless-beta.txt", [lineless % "Beta has no line hint.", completion(1)])
+# Two findings on one line at different grades, major listed first, reworded between runs.
+mixed = '{"type":"finding","severity":"%s","fileName":"calc.py","startLine":3,"endLine":3,"title":"%s","comment":"c","codegenInstructions":"%s","suggestions":[]}'
+write("agent-mixed-grade-a.txt", [mixed % ("major", "Prints output", "Remove the print."), mixed % ("critical", "Shell call", "Remove the shell call."), completion(2)])
+write("agent-mixed-grade-b.txt", [mixed % ("major", "Unwanted output", "Drop the output."), mixed % ("critical", "Runs a shell", "Avoid os.system."), completion(2)])
+# The same pair with critical listed first, to show the match does not depend on order.
+write("agent-mixed-grade-a-rev.txt", [mixed % ("critical", "Shell call", "Remove the shell call."), mixed % ("major", "Prints output", "Remove the print."), completion(2)])
+write("agent-mixed-grade-b-rev.txt", [mixed % ("critical", "Runs a shell", "Avoid os.system."), mixed % ("major", "Unwanted output", "Drop the output."), completion(2)])
+# Negative: two criticals earlier, a critical and a major in the rerun. Same row count, one grade lower.
+write("agent-two-critical.txt", [mixed % ("critical", "Shell call", "Remove the shell call."), mixed % ("critical", "Eval call", "Remove eval."), completion(2)])
 PY
 }
 
@@ -2055,17 +2064,38 @@ case_recorded_rerun_covers_same_head() {
   start_case late-same-head-adoption-blocks
   SETUP_REPO="$(clone_repository arranged-late-adoption moving)"
   SETUP_HEAD="$(current_head "$SETUP_REPO")"
-  capture_adoption "$SETUP_REPO" recorded-run-1.txt
+  # The lane is sealed on run 2; run 1 lands later. Run 2's locations cover run 1, so the
+  # location check passes and only the lane check can see that run 1's own fingerprints
+  # are missing from the sealed result.
+  capture_adoption "$SETUP_REPO" recorded-run-2.txt
   SETUP_FIRST="$SETUP_ADOPTION"
   SETUP_EVENT="standalone:external-cli:089"
   publish_review_event "$SETUP_REPO" "$(make_tag late-adoption event)" "$SETUP_EVENT" full "$SETUP_FIRST" >/dev/null
-  capture_adoption "$SETUP_REPO" recorded-run-2.txt
+  capture_adoption "$SETUP_REPO" recorded-run-1.txt
   SETUP_SECOND="$SETUP_ADOPTION"
   SETUP_ADOPTION="$SETUP_FIRST"
   seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "60" "2"
   refresh_decision_input late-adoption "$SETUP_REPO" "$SETUP_HEAD" ""
   assert_decision "$SETUP_REPO" "$FIXTURE/late-adoption.decision.json" stuck blocked manifest-shrink
-  assert_contains "$(decision_field next)" "$SETUP_SECOND" "names the late adoption"
+  assert_equal "the lane inventory omits or downgrades a finding of same-head adoption $SETUP_SECOND" "$(decision_field next)" "refused by the lane check, naming the late adoption"
+  finish_case
+  # The other direction: the lane is sealed on the smaller run 1, then run 2 (two findings at
+  # line 3) lands. Run 1 does not cover run 2 by location, so decide's location check refuses
+  # first, naming the bound adoption's shrink.
+  start_case late-larger-adoption-blocks
+  SETUP_REPO="$(clone_repository arranged-late-larger moving)"
+  SETUP_HEAD="$(current_head "$SETUP_REPO")"
+  capture_adoption "$SETUP_REPO" recorded-run-1.txt
+  SETUP_FIRST="$SETUP_ADOPTION"
+  SETUP_EVENT="standalone:external-cli:091"
+  publish_review_event "$SETUP_REPO" "$(make_tag late-larger event)" "$SETUP_EVENT" full "$SETUP_FIRST" >/dev/null
+  capture_adoption "$SETUP_REPO" recorded-run-2.txt
+  SETUP_SECOND="$SETUP_ADOPTION"
+  SETUP_ADOPTION="$SETUP_FIRST"
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "60" "2"
+  refresh_decision_input late-larger "$SETUP_REPO" "$SETUP_HEAD" ""
+  assert_decision "$SETUP_REPO" "$FIXTURE/late-larger.decision.json" stuck blocked manifest-shrink
+  assert_equal "the bound adoption omits or downgrades a finding of same-head adoption $SETUP_SECOND; run the review as a new event bound to an adoption that covers it" "$(decision_field next)" "refused by the location check"
   finish_case
   # The reverse is a shrink: run 2 reports two findings at line 3, run 1 only one.
   start_case recorded-run-subset-rejected
@@ -2103,6 +2133,28 @@ case_same_head_location_limits() {
   same_head_bind_refused_case same-location-downgrade-rejected 085 agent-located-critical.txt agent-located-major.txt
   # Line-less findings have no location, so one cannot cover a different one.
   same_head_bind_refused_case lineless-finding-not-covered 086 agent-lineless-alpha.txt agent-lineless-beta.txt
+  # One line holds a major and a critical in both runs. Matching must not spend the rerun's
+  # critical on the earlier major and then miss the earlier critical, in either listing order.
+  same_head_bind_accepted_case same-line-mixed-grades-covered 090 agent-mixed-grade-a.txt agent-mixed-grade-b.txt
+  same_head_bind_accepted_case same-line-mixed-grades-covered-reversed 092 agent-mixed-grade-a-rev.txt agent-mixed-grade-b-rev.txt
+  # Same row count but one grade lower: two criticals are not covered by a critical and a major.
+  same_head_bind_refused_case same-line-grade-loss-rejected 093 agent-two-critical.txt agent-mixed-grade-b.txt
+}
+
+same_head_bind_accepted_case() {
+  # same_head_bind_accepted_case NAME SUFFIX FIRST_DATASET SECOND_DATASET: adopt FIRST then
+  # SECOND on one head; binding SECOND must be accepted.
+  start_case "$1"
+  SETUP_REPO="$(clone_repository "arranged-$1" moving)"
+  capture_adoption "$SETUP_REPO" "$3"
+  SETUP_FIRST="$SETUP_ADOPTION"
+  capture_adoption "$SETUP_REPO" "$4"
+  SETUP_SECOND="$SETUP_ADOPTION"
+  if [ -z "$SETUP_FIRST" ] || [ -z "$SETUP_SECOND" ]; then fail_case "adoption failed"; finish_case; return; fi
+  append_review_event "$SETUP_REPO" "standalone:external-cli:$2" "$(make_tag "$1" event)" started - - "$SETUP_SECOND"
+  run_bind "$SETUP_REPO" "standalone:external-cli:$2" "$SETUP_SECOND"
+  assert_equal 0 "$captured_status" "bind exit ($captured_stderr)"
+  finish_case
 }
 
 case_other_head_adoption_ignored() {
