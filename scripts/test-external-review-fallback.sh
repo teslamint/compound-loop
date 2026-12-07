@@ -123,6 +123,11 @@ write("agent-weird-severity.txt", [
     '{"type":"finding","severity":"nitpick","fileName":"calc.py","codegenInstructions":"Minor taste remark.","suggestions":[]}',
     completion(1),
 ])
+# CLI 0.9.8 shape when `auth status` still exits 0 but the stored session is stale:
+# the review call prints one error line and exits 1 (docs/research/coderabbit-cli-0.9.8-probes/auth-error.raw.txt).
+write("agent-auth-error.txt", [
+    '{"type":"error","errorType":"auth","code":"reauthentication_required","retryable":false,"actionRequired":true,"message":"Authentication required. Please run \'coderabbit auth login --agent\' or provide --api-key.","recoverable":false}',
+])
 # One finding, regraded between two runs on the same head.
 regraded = '{"type":"finding","severity":"%s","fileName":"calc.py","codegenInstructions":"Gamma: the subtraction breaks add at line 2.","suggestions":["return a + b"]}'
 write("agent-regrade-major.txt", [regraded % "major", completion(1)])
@@ -132,6 +137,23 @@ write("agent-same-line.txt", [
     '{"type":"finding","severity":"major","fileName":"calc.py","codegenInstructions":"Beta defect at line 4.","suggestions":["beta"]}',
     completion(2),
 ])
+# Same-head location limits. A finding at startLine 7, first critical then major.
+located = '{"type":"finding","severity":"%s","fileName":"calc.py","startLine":7,"endLine":7,"title":"%s","comment":"c","codegenInstructions":"Fix the defect.","suggestions":[]}'
+write("agent-located-critical.txt", [located % ("critical", "First wording"), completion(1)])
+write("agent-located-major.txt", [located % ("major", "Second wording"), completion(1)])
+# Two line-less findings with different text: neither may stand in for the other.
+lineless = '{"type":"finding","severity":"major","fileName":"calc.py","codegenInstructions":"%s","suggestions":[]}'
+write("agent-lineless-alpha.txt", [lineless % "Alpha has no line hint.", completion(1)])
+write("agent-lineless-beta.txt", [lineless % "Beta has no line hint.", completion(1)])
+# Two findings on one line at different grades, major listed first, reworded between runs.
+mixed = '{"type":"finding","severity":"%s","fileName":"calc.py","startLine":3,"endLine":3,"title":"%s","comment":"c","codegenInstructions":"%s","suggestions":[]}'
+write("agent-mixed-grade-a.txt", [mixed % ("major", "Prints output", "Remove the print."), mixed % ("critical", "Shell call", "Remove the shell call."), completion(2)])
+write("agent-mixed-grade-b.txt", [mixed % ("major", "Unwanted output", "Drop the output."), mixed % ("critical", "Runs a shell", "Avoid os.system."), completion(2)])
+# The same pair with critical listed first, to show the match does not depend on order.
+write("agent-mixed-grade-a-rev.txt", [mixed % ("critical", "Shell call", "Remove the shell call."), mixed % ("major", "Prints output", "Remove the print."), completion(2)])
+write("agent-mixed-grade-b-rev.txt", [mixed % ("critical", "Runs a shell", "Avoid os.system."), mixed % ("major", "Unwanted output", "Drop the output."), completion(2)])
+# Negative: two criticals earlier, a critical and a major in the rerun. Same row count, one grade lower.
+write("agent-two-critical.txt", [mixed % ("critical", "Shell call", "Remove the shell call."), mixed % ("critical", "Eval call", "Remove eval."), completion(2)])
 PY
 }
 
@@ -155,7 +177,7 @@ if [ -n "${ERF_CALL_LOG:-}" ]; then
   esac
 fi
 if [ "$1" = "auth" ]; then exit "${CODERABBIT_SHIM_AUTH_EXIT:-%(healthy)s}"; fi
-if [ "$1" = "--version" ]; then printf '%%s\\n' "${CODERABBIT_SHIM_VERSION:-0.7.6}"; exit %(healthy)s; fi
+if [ "$1" = "--version" ]; then printf '%%s\\n' "${CODERABBIT_SHIM_VERSION:-0.9.8}"; exit %(healthy)s; fi
 if [ "$1" = "review" ] && [ "$2" = "--help" ]; then printf '%%s\\n' "--agent   Emit structured findings for agents"; exit %(healthy)s; fi
 if [ "$1" = "review" ]; then
   if [ -n "${CODERABBIT_SHIM_FIXTURE:-}" ]; then cat "$CODERABBIT_SHIM_FIXTURE"; fi
@@ -286,7 +308,7 @@ for index in range(int(count)):
     rows.append(
         "- %s ship: external-review \u2014 reviewer=fixture; reviews=0; threads=0; "
         "status=DONE; bucket=pending; attempts=2; pr_head=feedface; decision=local-fallback; "
-        "adapter=coderabbit@0.7.6; evidence=e; adoption=a; event=%s"
+        "adapter=coderabbit@0.9.8; evidence=e; adoption=a; event=%s"
         % (stamp, event)
     )
 with open(book, "a", encoding="utf-8") as stream:
@@ -385,6 +407,12 @@ adoption = json.load(open(adoption_path, encoding="utf-8"))
 ordered = []
 for item in adoption["findings"]:
     ordered.append({"fingerprint": dict(item["fingerprint"]), "severity": item["severity"]})
+# ERF_LANE_ALSO: space-separated other adoptions on the head whose findings the lane
+# also dispositions, as decide requires when several adoptions share a head.
+import os
+for extra in os.environ.get("ERF_LANE_ALSO", "").split():
+    for item in json.load(open(os.path.join(repo, extra), encoding="utf-8"))["findings"]:
+        ordered.append({"fingerprint": dict(item["fingerprint"]), "severity": item["severity"]})
 
 grades = {"P0": 3999, "P1": 3899, "P2": 3750, "P3": 3749}
 
@@ -397,6 +425,12 @@ elif transformation == "downgrade":
 elif transformation.startswith("omit"):
     index = int(transformation[len("omit"):])
     ordered = ordered[:index] + ordered[index + 1:]
+elif transformation == "relabel":
+    # Same path and line, different rule_id: the lane must carry the adopted
+    # fingerprint through, never re-derive it.
+    if ordered:
+        moved = dict(ordered[0]["fingerprint"], rule_id="lane-relabelled")
+        ordered[0] = {"fingerprint": moved, "severity": ordered[0]["severity"]}
 elif transformation == "dedup":
     folded = {}
     order = []
@@ -408,7 +442,7 @@ elif transformation == "dedup":
         elif grades[row["severity"]] > grades[folded[slot]["severity"]]:
             folded[slot] = row
     ordered = [folded[key] for key in order]
-elif transformation not in ("full", "results-hidden", "started", "body-downgrade", "body-foreign", "body-digest-forged", "body-length-forged", "body-unbound", "body-digest-unbound", "body-length-unbound"):
+elif transformation not in ("full", "results-hidden", "started", "body-downgrade", "body-foreign", "body-digest-forged", "body-length-forged", "body-unbound", "body-digest-unbound", "body-length-unbound", "relabel"):
     raise SystemExit("unknown event transformation %s" % transformation)
 
 document_rows = [] if transformation == "results-hidden" else ordered
@@ -920,6 +954,18 @@ case_manifest_shrink() {
 
 case_manifest_downgrade() {
   shrinkage_case manifest-downgrade-rejected 013 downgrade manifest-shrink
+}
+
+case_manifest_relabel() {
+  # The same-head check compares adoptions by location; the lane check stays on the
+  # full fingerprint, so a lane that re-derives a finding's rule_id is refused, and
+  # by the lane check itself, not by an earlier guard.
+  start_case manifest-relabel-rejected
+  setup_adoption manifest-relabel-rejected moving agent-two-findings.txt 084 relabel ""
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "60" "2"
+  assert_decision "$SETUP_REPO" "$SETUP_INPUT" stuck blocked manifest-shrink
+  assert_equal "the lane inventory omits or downgrades an adopted finding" "$(decision_field next)" "refused by the lane check"
+  finish_case
 }
 
 case_manifest_started() {
@@ -1541,6 +1587,34 @@ case_unavailable_cli() {
   finish_case
 }
 
+case_adapter_auth_error() {
+  # 0.9.8 passes `auth status` with a stale session; the review call then reports an
+  # auth error. That is the adapter being unavailable, never an incomplete review.
+  start_case adapter-auth-error
+  local repo
+  repo="$(clone_repository stranded-auth moving)"
+  captured_stdout="$(PATH="$mock_bin:$PATH" ERF_TARGET_REPO="$repo" CODERABBIT_SHIM_VERSION=0.9.8 CODERABBIT_SHIM_FIXTURE="$DATA/agent-auth-error.txt" CODERABBIT_SHIM_EXIT=1 "$PYTHON" "$STATE" adopt --repo "$repo" --progress-path "$PROGRESS" --pr-number 021 --adapter coderabbit 2>"$FIXTURE/auth-error.err")"
+  captured_status=$?
+  captured_stderr="$(cat "$FIXTURE/auth-error.err")"
+  assert_equal unavailable "$(adopted_outcome)" "adopt outcome (stderr=$captured_stderr rc=$captured_status)"
+  assert_equal "" "$(adopted_artifact)" "no adoption for an auth error"
+  assert_contains "$(cat "$repo/$(adopted_evidence)")" "reauthentication_required" "evidence names the auth code"
+  finish_case
+}
+
+case_adapter_version_range() {
+  # The pinned range starts at the probed 0.9.8: it refuses unprobed 0.9.7, the retired 0.7.x, and the next minor.
+  start_case adapter-version-range
+  local repo version expected
+  for pair in 0.9.8:match 0.9.9:match 0.9.7:unavailable 0.7.6:unavailable 0.10.0:unavailable; do
+    version="${pair%%:*}" expected="${pair##*:}"
+    repo="$(clone_repository "ranged-${version//./-}" moving)"
+    captured_stdout="$(PATH="$mock_bin:$PATH" ERF_TARGET_REPO="$repo" CODERABBIT_SHIM_VERSION="$version" CODERABBIT_SHIM_FIXTURE="$DATA/agent-two-findings.txt" "$PYTHON" "$STATE" adopt --repo "$repo" --progress-path "$PROGRESS" --pr-number 021 --adapter coderabbit 2>/dev/null)"
+    assert_equal "$expected" "$(adopted_outcome)" "version $version"
+  done
+  finish_case
+}
+
 case_incomplete_review() {
   start_case incomplete-review
   local repo current_sha input_path
@@ -1935,6 +2009,154 @@ case_allocation_dominating_adoption_accepted() {
   finish_case
 }
 
+recorded_run_dataset() {
+  # recorded_run_dataset NAME PROBE_FILE: the JSON lines of a committed 0.9.8 probe as a dataset.
+  grep '^{' "$ROOT/docs/research/coderabbit-cli-0.9.8-probes/$2" > "$DATA/$1"
+}
+
+case_recorded_rerun_covers_same_head() {
+  # Two real 0.9.8 runs of one input reworded every finding and added one. A same-head
+  # rerun that still reports every earlier location at an equal or higher grade covers it.
+  start_case recorded-rerun-covers-same-head
+  recorded_run_dataset recorded-run-1.txt P1.raw.txt
+  recorded_run_dataset recorded-run-2.txt P1-rerun.raw.txt
+  SETUP_REPO="$(clone_repository arranged-recorded-rerun moving)"
+  SETUP_HEAD="$(current_head "$SETUP_REPO")"
+  capture_adoption "$SETUP_REPO" recorded-run-1.txt
+  SETUP_FIRST="$SETUP_ADOPTION"
+  capture_adoption "$SETUP_REPO" recorded-run-2.txt
+  SETUP_SECOND="$SETUP_ADOPTION"
+  if [ -z "$SETUP_FIRST" ] || [ -z "$SETUP_SECOND" ]; then fail_case "adoption failed"; finish_case; return; fi
+  SETUP_ADOPTION="$SETUP_SECOND"
+  SETUP_EVENT="standalone:external-cli:082"
+  # The lane dispositions both adoptions on the head, so run 1's findings (reworded,
+  # different rule_ids) are handled even though run 2's locations cover them.
+  ERF_LANE_ALSO="$SETUP_FIRST" publish_review_event "$SETUP_REPO" "$(make_tag recorded-rerun event)" "$SETUP_EVENT" full "$SETUP_SECOND" >/dev/null
+  if [ ! -e "$SETUP_REPO/$ARTIFACT_ROOT/evidence/ship/bindings/standalone-external-cli-082.json" ]; then fail_case "bind refused the recorded rerun"; fi
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "60" "2"
+  refresh_decision_input recorded-rerun "$SETUP_REPO" "$SETUP_HEAD" ""
+  assert_decision "$SETUP_REPO" "$FIXTURE/recorded-rerun.decision.json" stuck local-fallback -
+  finish_case
+  # The same pair, but the lane handles only the bound run 2: location coverage let run 2
+  # stand in for run 1 at bind, yet run 1's own findings were never dispositioned.
+  start_case recorded-rerun-lane-skips-earlier
+  SETUP_REPO="$(clone_repository arranged-recorded-skip moving)"
+  SETUP_HEAD="$(current_head "$SETUP_REPO")"
+  capture_adoption "$SETUP_REPO" recorded-run-1.txt
+  SETUP_FIRST="$SETUP_ADOPTION"
+  capture_adoption "$SETUP_REPO" recorded-run-2.txt
+  SETUP_SECOND="$SETUP_ADOPTION"
+  SETUP_ADOPTION="$SETUP_SECOND"
+  SETUP_EVENT="standalone:external-cli:087"
+  # bind names every other adoption on the head, so shipping can hand them to the lane.
+  append_review_event "$SETUP_REPO" standalone:external-cli:088 "$(make_tag recorded-skip bound)" started - - "$SETUP_SECOND"
+  run_bind "$SETUP_REPO" standalone:external-cli:088 "$SETUP_SECOND"
+  assert_equal 0 "$captured_status" "bind exit ($captured_stderr)"
+  assert_equal "$SETUP_FIRST=$(file_hash "$SETUP_REPO/$SETUP_FIRST")" "$("$PYTHON" -c 'import json,sys; print(" ".join("%s=%s" % (s["path"], s["sha256"]) for s in json.load(sys.stdin)["same_head_adoptions"]))' <<<"$captured_stdout" 2>/dev/null)" "bind lists the same-head adoption"
+  publish_review_event "$SETUP_REPO" "$(make_tag recorded-skip event)" "$SETUP_EVENT" full "$SETUP_SECOND" >/dev/null
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "60" "2"
+  refresh_decision_input recorded-skip "$SETUP_REPO" "$SETUP_HEAD" ""
+  assert_decision "$SETUP_REPO" "$FIXTURE/recorded-skip.decision.json" stuck blocked manifest-shrink
+  assert_equal "the lane inventory omits or downgrades a finding of same-head adoption $SETUP_FIRST" "$(decision_field next)" "names the skipped adoption"
+  finish_case
+  # An adoption that lands on the head after the lane result is sealed: the sealed result
+  # cannot list it, so decide blocks and names it; the remedy is a new event.
+  start_case late-same-head-adoption-blocks
+  SETUP_REPO="$(clone_repository arranged-late-adoption moving)"
+  SETUP_HEAD="$(current_head "$SETUP_REPO")"
+  # The lane is sealed on run 2; run 1 lands later. Run 2's locations cover run 1, so the
+  # location check passes and only the lane check can see that run 1's own fingerprints
+  # are missing from the sealed result.
+  capture_adoption "$SETUP_REPO" recorded-run-2.txt
+  SETUP_FIRST="$SETUP_ADOPTION"
+  SETUP_EVENT="standalone:external-cli:089"
+  publish_review_event "$SETUP_REPO" "$(make_tag late-adoption event)" "$SETUP_EVENT" full "$SETUP_FIRST" >/dev/null
+  capture_adoption "$SETUP_REPO" recorded-run-1.txt
+  SETUP_SECOND="$SETUP_ADOPTION"
+  SETUP_ADOPTION="$SETUP_FIRST"
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "60" "2"
+  refresh_decision_input late-adoption "$SETUP_REPO" "$SETUP_HEAD" ""
+  assert_decision "$SETUP_REPO" "$FIXTURE/late-adoption.decision.json" stuck blocked manifest-shrink
+  assert_equal "the lane inventory omits or downgrades a finding of same-head adoption $SETUP_SECOND" "$(decision_field next)" "refused by the lane check, naming the late adoption"
+  finish_case
+  # The other direction: the lane is sealed on the smaller run 1, then run 2 (two findings at
+  # line 3) lands. Run 1 does not cover run 2 by location, so decide's location check refuses
+  # first, naming the bound adoption's shrink.
+  start_case late-larger-adoption-blocks
+  SETUP_REPO="$(clone_repository arranged-late-larger moving)"
+  SETUP_HEAD="$(current_head "$SETUP_REPO")"
+  capture_adoption "$SETUP_REPO" recorded-run-1.txt
+  SETUP_FIRST="$SETUP_ADOPTION"
+  SETUP_EVENT="standalone:external-cli:091"
+  publish_review_event "$SETUP_REPO" "$(make_tag late-larger event)" "$SETUP_EVENT" full "$SETUP_FIRST" >/dev/null
+  capture_adoption "$SETUP_REPO" recorded-run-2.txt
+  SETUP_SECOND="$SETUP_ADOPTION"
+  SETUP_ADOPTION="$SETUP_FIRST"
+  seed_wait_rows "$SETUP_REPO" "$SETUP_HEAD" "2" "60" "2"
+  refresh_decision_input late-larger "$SETUP_REPO" "$SETUP_HEAD" ""
+  assert_decision "$SETUP_REPO" "$FIXTURE/late-larger.decision.json" stuck blocked manifest-shrink
+  assert_equal "the bound adoption omits or downgrades a finding of same-head adoption $SETUP_SECOND; run the review as a new event bound to an adoption that covers it" "$(decision_field next)" "refused by the location check"
+  finish_case
+  # The reverse is a shrink: run 2 reports two findings at line 3, run 1 only one.
+  start_case recorded-run-subset-rejected
+  SETUP_REPO="$(clone_repository arranged-recorded-subset moving)"
+  capture_adoption "$SETUP_REPO" recorded-run-2.txt
+  SETUP_FIRST="$SETUP_ADOPTION"
+  capture_adoption "$SETUP_REPO" recorded-run-1.txt
+  SETUP_SECOND="$SETUP_ADOPTION"
+  SETUP_EVENT="standalone:external-cli:083"
+  append_review_event "$SETUP_REPO" "$SETUP_EVENT" "$(make_tag recorded-subset event)" started - - "$SETUP_SECOND"
+  run_bind "$SETUP_REPO" "$SETUP_EVENT" "$SETUP_SECOND"
+  assert_bind_refused "manifest-shrink: the bound adoption omits or downgrades a finding of same-head adoption $SETUP_FIRST"
+  finish_case
+}
+
+same_head_bind_refused_case() {
+  # same_head_bind_refused_case NAME SUFFIX FIRST_DATASET SECOND_DATASET: adopt FIRST
+  # then SECOND on one head; binding SECOND must be refused as a shrink of FIRST.
+  start_case "$1"
+  SETUP_REPO="$(clone_repository "arranged-$1" moving)"
+  capture_adoption "$SETUP_REPO" "$3"
+  SETUP_FIRST="$SETUP_ADOPTION"
+  capture_adoption "$SETUP_REPO" "$4"
+  SETUP_SECOND="$SETUP_ADOPTION"
+  if [ -z "$SETUP_FIRST" ] || [ -z "$SETUP_SECOND" ]; then fail_case "adoption failed"; finish_case; return; fi
+  SETUP_EVENT="standalone:external-cli:$2"
+  append_review_event "$SETUP_REPO" "$SETUP_EVENT" "$(make_tag "$1" event)" started - - "$SETUP_SECOND"
+  run_bind "$SETUP_REPO" "$SETUP_EVENT" "$SETUP_SECOND"
+  assert_bind_refused "manifest-shrink: the bound adoption omits or downgrades a finding of same-head adoption $SETUP_FIRST"
+  finish_case
+}
+
+case_same_head_location_limits() {
+  # Same location, lower grade: the location key never absorbs a downgrade.
+  same_head_bind_refused_case same-location-downgrade-rejected 085 agent-located-critical.txt agent-located-major.txt
+  # Line-less findings have no location, so one cannot cover a different one.
+  same_head_bind_refused_case lineless-finding-not-covered 086 agent-lineless-alpha.txt agent-lineless-beta.txt
+  # One line holds a major and a critical in both runs. Matching must not spend the rerun's
+  # critical on the earlier major and then miss the earlier critical, in either listing order.
+  same_head_bind_accepted_case same-line-mixed-grades-covered 090 agent-mixed-grade-a.txt agent-mixed-grade-b.txt
+  same_head_bind_accepted_case same-line-mixed-grades-covered-reversed 092 agent-mixed-grade-a-rev.txt agent-mixed-grade-b-rev.txt
+  # Same row count but one grade lower: two criticals are not covered by a critical and a major.
+  same_head_bind_refused_case same-line-grade-loss-rejected 093 agent-two-critical.txt agent-mixed-grade-b.txt
+}
+
+same_head_bind_accepted_case() {
+  # same_head_bind_accepted_case NAME SUFFIX FIRST_DATASET SECOND_DATASET: adopt FIRST then
+  # SECOND on one head; binding SECOND must be accepted.
+  start_case "$1"
+  SETUP_REPO="$(clone_repository "arranged-$1" moving)"
+  capture_adoption "$SETUP_REPO" "$3"
+  SETUP_FIRST="$SETUP_ADOPTION"
+  capture_adoption "$SETUP_REPO" "$4"
+  SETUP_SECOND="$SETUP_ADOPTION"
+  if [ -z "$SETUP_FIRST" ] || [ -z "$SETUP_SECOND" ]; then fail_case "adoption failed"; finish_case; return; fi
+  append_review_event "$SETUP_REPO" "standalone:external-cli:$2" "$(make_tag "$1" event)" started - - "$SETUP_SECOND"
+  run_bind "$SETUP_REPO" "standalone:external-cli:$2" "$SETUP_SECOND"
+  assert_equal 0 "$captured_status" "bind exit ($captured_stderr)"
+  finish_case
+}
+
 case_other_head_adoption_ignored() {
   # A two-finding adoption on the previous head does not bind a subset
   # adoption on the fetched head.
@@ -2123,6 +2345,8 @@ exercise_everything() {
   case_readonly_ledger
   case_manifest_path
   case_unavailable_cli
+  case_adapter_auth_error
+  case_adapter_version_range
   case_incomplete_review
   case_declared_incomplete_outcome
   case_wrong_base_empty
@@ -2138,6 +2362,7 @@ exercise_everything() {
   case_fallback_success_zero
   case_manifest_shrink
   case_manifest_downgrade
+  case_manifest_relabel
   case_manifest_started
   case_manifest_digest
   case_adoption_severity_edit
@@ -2185,6 +2410,8 @@ exercise_everything() {
   case_bind_second_adoption_refused
   case_allocation_subset_adoption_rejected
   case_allocation_dominating_adoption_accepted
+  case_recorded_rerun_covers_same_head
+  case_same_head_location_limits
   case_other_head_adoption_ignored
   case_auto_private
   case_auto_internal
