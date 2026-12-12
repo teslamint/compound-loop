@@ -96,8 +96,12 @@ PUBLIC_VISIBILITY = "PUBLIC"
 BINDING_EVENT = re.compile(r"standalone:external-cli:(\d+)\Z")
 
 ADAPTER = "coderabbit"
-ADAPTER_MINIMUM = (0, 7, 6)
-ADAPTER_CEILING = (0, 8)
+ADAPTER_MINIMUM = (0, 9, 8)
+ADAPTER_CEILING = (0, 10)
+ADAPTER_RANGE = ">=0.9.8,<0.10"
+# 0.9.8 keeps a stale session past `auth status`; the review call then prints this
+# line prefix and exits 1 (docs/research/coderabbit-cli-0.9.8-probes/auth-error.raw.txt).
+PINNED_AUTH_ERROR = '{"type":"error","errorType":"auth"'
 ADAPTER_HELP = "--agent"
 RECIPE = "coderabbit review --committed --base <base_ref> --agent"
 
@@ -479,7 +483,8 @@ def misspelled_fingerprint(entries):
     return False
 
 
-def severity_counts(items):
+def severity_counts(items, keyed=None):
+    keyed = keyed or fingerprint_key
     severity_map = {}
     for item in items or []:
         if not isinstance(item, dict):
@@ -487,23 +492,43 @@ def severity_counts(items):
         grade = RANKS.get(str(item.get("severity")))
         if grade is None:
             continue
-        severity_map.setdefault(fingerprint_key(item.get("fingerprint")), []).append(grade)
+        severity_map.setdefault(keyed(item.get("fingerprint")), []).append(grade)
     return severity_map
 
 
-def covers(available_items, required_items):
-    """True when available_items hold every required finding by fingerprint at
-    an equal-or-higher severity rank, counting multiplicity."""
-    known_severity_ranks = severity_counts(available_items)
+def location_key(value):
+    """A finding's location (path and line) without its rule_id.
+
+    Two runs of the adapter on one head reword every finding, so their rule_ids
+    never match (docs/research/coderabbit-cli-0.9.8-probes/P1.raw.txt and
+    P1-rerun.raw.txt shared none); the location is what stays put. A finding
+    with no path or no line has no location: it keeps its full fingerprint, so
+    it is covered only by itself and never by another line-less finding.
+    """
+    if isinstance(value, dict) and value.get("path") is not None and value.get("line") is not None:
+        return fingerprint_key({"path": value.get("path"), "line": value.get("line"), "rule_id": None})
+    return fingerprint_key(value)
+
+
+def covers(available_items, required_items, keyed=None):
+    """True when available_items hold every required finding by key at an
+    equal-or-higher severity rank, counting multiplicity. The key is the full
+    fingerprint unless keyed (such as location_key) narrows it."""
+    keyed = keyed or fingerprint_key
+    known_severity_ranks = severity_counts(available_items, keyed)
     for required in required_items:
         if not isinstance(required, dict):
             return False
         requested_rank = RANKS.get(str(required.get("severity")))
-        available_ranks = known_severity_ranks.get(fingerprint_key(required.get("fingerprint")), [])
+        available_ranks = known_severity_ranks.get(keyed(required.get("fingerprint")), [])
         sufficient_ranks = [grade for grade in available_ranks if requested_rank is not None and grade <= requested_rank]
         if not sufficient_ranks:
             return False
-        available_ranks.remove(min(sufficient_ranks))
+        # Spend the weakest sufficient grade (highest rank number). The sets a requirement
+        # accepts are nested, so this matching succeeds whenever any matching does, in any
+        # order; spending the strongest one could starve a later, stricter requirement
+        # under one location key.
+        available_ranks.remove(max(sufficient_ranks))
     return True
 
 
@@ -511,15 +536,10 @@ ADOPTION_PREFIX = "evidence/ship/"
 ADOPTION_SUFFIX = "-adoption.json"
 
 
-def same_head_shortfall(ledger, bound_key, bound_document):
-    """(cause, next) when a journal-owned adoption on the bound adoption's
-    pr_head is damaged or holds a finding the bound adoption does not cover.
-
-    A same-head rerun may report fewer findings; binding it must not drop the
-    earlier adoption's findings from the gate.
-    """
-    bound_head = bound_document.get("pr_head")
-    bound_findings = bound_document.get("findings")
+def same_head_siblings(ledger, bound_key, bound_head):
+    """((path, document) list, None) for every other journal-owned adoption on
+    bound_head, or (None, (cause, next)) when a candidate is damaged."""
+    siblings = []
     for key in sorted(ledger.owned_digests):
         name = key[len(ADOPTION_PREFIX):]
         if key == bound_key or not key.startswith(ADOPTION_PREFIX) or "/" in name or not name.endswith(ADOPTION_SUFFIX):
@@ -532,11 +552,43 @@ def same_head_shortfall(ledger, bound_key, bound_document):
         except (OSError, UnicodeError, json.JSONDecodeError):
             sibling = None
         if not isinstance(sibling, dict) or not isinstance(sibling.get("findings"), list):
-            return CAUSE_UNOWNED, "same-head adoption candidate %s no longer matches its journal digest" % sibling_path
-        if sibling.get("pr_head") != bound_head:
-            continue
-        if not isinstance(bound_findings, list) or not covers(bound_findings, sibling["findings"]):
+            return None, (CAUSE_UNOWNED, "same-head adoption candidate %s no longer matches its journal digest" % sibling_path)
+        if sibling.get("pr_head") == bound_head:
+            siblings.append((sibling_path, sibling))
+    return siblings, None
+
+
+def same_head_shortfall(ledger, bound_key, bound_document):
+    """(cause, next) when a journal-owned adoption on the bound adoption's
+    pr_head is damaged or holds a finding the bound adoption does not cover.
+
+    A same-head rerun may report fewer findings; binding it must not drop the
+    earlier adoption's findings from the gate.
+    """
+    bound_findings = bound_document.get("findings")
+    siblings, problem = same_head_siblings(ledger, bound_key, bound_document.get("pr_head"))
+    if problem is not None:
+        return problem
+    for sibling_path, sibling in siblings:
+        # Two adoptions on one head come from separate adapter runs that reword every
+        # finding, so compare them by location: each earlier finding needs one at the
+        # same path and line at an equal or higher grade, counting multiplicity.
+        if not isinstance(bound_findings, list) or not covers(bound_findings, sibling["findings"], location_key):
             return CAUSE_SHRINK, "the bound adoption omits or downgrades a finding of same-head adoption %s; run the review as a new event bound to an adoption that covers it" % sibling_path
+    return None
+
+
+def same_head_lane_shortfall(ledger, bound_key, bound_head, lane_rows):
+    """next text when the lane result misses an exact fingerprint of another
+    adoption on the same head. Location coverage between adoptions lets a
+    different defect at the same line stand in for an earlier one; the lane must
+    still disposition every adopted finding on the head by its own fingerprint."""
+    siblings, problem = same_head_siblings(ledger, bound_key, bound_head)
+    if problem is not None:
+        return problem[1]
+    for sibling_path, sibling in siblings:
+        if not covers(lane_rows, sibling["findings"]):
+            return "the lane inventory omits or downgrades a finding of same-head adoption %s" % sibling_path
     return None
 
 
@@ -774,6 +826,9 @@ def closed_decision(ledger, payload, local_review, ledger_lines, fetched_pr_head
 
     if not covers(raw_result_rows, adoption_findings):
         return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_SHRINK, "the lane inventory omits or downgrades an adopted finding")
+    lane_gap = same_head_lane_shortfall(ledger, scoped_adoption, adoption_head, raw_result_rows)
+    if lane_gap is not None:
+        return decision_payload(LABEL_STUCK, BLOCKED, CAUSE_SHRINK, lane_gap)
     return decision_payload(LABEL_STUCK, LOCAL_FALLBACK, None, "apply finding dispositions before merge")
 
 
@@ -888,6 +943,7 @@ def run_bind(options):
     sibling_problem = same_head_shortfall(ledger, scoped, adoption_document)
     if sibling_problem is not None:
         raise CliError("%s: %s" % sibling_problem)
+    siblings, _ = same_head_siblings(ledger, scoped, adoption_document.get("pr_head"))
     staging_directory = ledger.repository / ledger.artifact_root / ".tmp"
     staging_directory.mkdir(parents=True, exist_ok=True)
     staged = staging_directory / Path(key).name
@@ -900,6 +956,12 @@ def run_bind(options):
         "binding": target,
         "source_adoption_path": canonical_path,
         "source_adoption_sha256": adoption_sha256,
+        # Every other journal-owned adoption on this head: the lane takes these as inputs
+        # too, because decide requires the result to list their fingerprints as well.
+        "same_head_adoptions": [
+            {"path": sibling_path, "sha256": ledger.owned_digests[sibling_path[len(ledger.artifact_root) + 1:]]}
+            for sibling_path, _ in siblings
+        ],
     })
     return 0
 
@@ -1046,8 +1108,11 @@ def parse_adapter_output(text):
                 continue
             file_path = finding_item.get("fileName")
             line_hint = None
+            start_line = finding_item.get("startLine")
             instructions = finding_item.get("codegenInstructions")
-            if isinstance(instructions, str):
+            if isinstance(start_line, int) and not isinstance(start_line, bool):
+                line_hint = start_line
+            elif isinstance(instructions, str):
                 hint_match = re.search(r"line (\d+)", instructions)
                 if hint_match:
                     line_hint = int(hint_match.group(1))
@@ -1184,7 +1249,7 @@ def run_adopt(options):
             else:
                 version_tuple = tuple(int(part) for part in version_match.groups())
                 if not (ADAPTER_MINIMUM <= version_tuple < ADAPTER_CEILING):
-                    preflight_issue = "coderabbit version %s is outside >=0.7.6,<0.8" % version_match.group(0)
+                    preflight_issue = "coderabbit version %s is outside %s" % (version_match.group(0), ADAPTER_RANGE)
                 else:
                     adapter_version = version_match.group(0)
 
@@ -1230,7 +1295,12 @@ def run_adopt(options):
             standard_output = adapter_run.stdout or ""
             diagnostic_output = adapter_run.stderr or ""
             reported_total, findings, completion_seen, zero_marker = parse_adapter_output(standard_output)
-            if adapter_exit < 0:
+            auth_line = next((line for line in standard_output.splitlines() if line.startswith(PINNED_AUTH_ERROR)), None)
+            if auth_line is not None and not completion_seen:
+                # Not a review at all: the adapter could not authenticate.
+                outcome = "unavailable"
+                preflight_issue = "adapter authentication failed: " + auth_line
+            elif adapter_exit < 0:
                 outcome = "failed"
             elif reported_total is None or not completion_seen:
                 outcome = "incomplete"
