@@ -1,0 +1,122 @@
+{
+  "schema": "native-claude-worker/v1",
+  "case": "positive",
+  "planning_only": true,
+  "production_authority": false,
+  "session_allowance": {
+    "limit": 2,
+    "consumed": 1
+  },
+  "probe_path": "/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence/evidence/prototypes/reproducible-evidence/native_mcp_probe.py",
+  "isolation_path": "/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence/evidence/prototypes/reproducible-evidence/isolation.py",
+  "archive_path": "/Users/teslamint/workspace/compound-loop/.release-loop/custody/reproducible-evidence/fresh-verifier/restored/payload_python-image.tar",
+  "archive_sha256": "7439b02a02008c453e53e5d0a453dd4a1db3a95e2e099ddaff9d01815e64ebb7",
+  "claude_path": "/Users/teslamint/.local/bin/claude",
+  "session": {
+    "session_id": "a25d4b28-9120-4526-b99a-cd1dbe088509",
+    "model": "claude-opus-5[1m]",
+    "claude_version": "2.1.269",
+    "permission_mode": "default",
+    "mcp_servers": [
+      {
+        "name": "replay",
+        "status": "connected"
+      }
+    ],
+    "returncode": 0,
+    "timed_out": false,
+    "elapsed_seconds": 6.284,
+    "tool_use_ids_by_name": {
+      "ToolSearch": [
+        "toolu_019hjxJCvoSr3Vy32f9ezSZq"
+      ],
+      "mcp__replay__run_replay": [
+        "toolu_01FkZvHdBSEA7iiFBzzTAPxs"
+      ]
+    },
+    "all_tool_use_ids": [
+      "toolu_019hjxJCvoSr3Vy32f9ezSZq",
+      "toolu_01FkZvHdBSEA7iiFBzzTAPxs"
+    ],
+    "tool_result_ids": [
+      "toolu_019hjxJCvoSr3Vy32f9ezSZq",
+      "toolu_01FkZvHdBSEA7iiFBzzTAPxs"
+    ],
+    "result_subtype": "success",
+    "is_error": false,
+    "total_cost_usd": 0.4202525,
+    "num_turns": 3,
+    "replay_tool_use_ids": [
+      "toolu_01FkZvHdBSEA7iiFBzzTAPxs"
+    ],
+    "probe_output_dir": "/Users/teslamint/workspace/compound-loop/.release-loop/custody/reproducible-evidence/native-cli/claude-worker/mcp-output-positive-000",
+    "command_file": "/Users/teslamint/workspace/compound-loop/.release-loop/custody/reproducible-evidence/native-cli/claude-worker/positive-command.json",
+    "probe_receipt": {
+      "schema": "native-replay-probe/v1",
+      "state": "blocked",
+      "execution_sha256": "eb78a78097eb3530303fb82fe1a76f6e08e84d8e062207fc8696c2a51e2f5e8b"
+    },
+    "probe_execution": {
+      "command": [
+        "/opt/homebrew/opt/python@3.14/bin/python3.14",
+        "/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence/evidence/prototypes/reproducible-evidence/isolation.py",
+        "--output",
+        "/Users/teslamint/workspace/compound-loop/.release-loop/custody/reproducible-evidence/native-cli/claude-worker/kernel-run-warmup-000",
+        "--image-archive",
+        "/Users/teslamint/workspace/compound-loop/.release-loop/custody/reproducible-evidence/fresh-verifier/restored/payload_python-image.tar",
+        "--docker-context",
+        "colima-compound-loop-replay"
+      ],
+      "returncode": 1,
+      "stdout": "",
+      "stderr": "Traceback (most recent call last):\n  File \"/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence/evidence/prototypes/reproducible-evidence/isolation.py\", line 132, in <module>\n    main()\n    ~~~~^^\n  File \"/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence/evidence/prototypes/reproducible-evidence/isolation.py\", line 74, in main\n    args.output.mkdir(parents=True, exist_ok=False)\n    ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/opt/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/lib/python3.14/pathlib/__init__.py\", line 1011, in mkdir\n    os.mkdir(self, mode)\n    ~~~~~~~~^^^^^^^^^^^^\nFileExistsError: [Errno 17] File exists: '/Users/teslamint/workspace/compound-loop/.release-loop/custody/reproducible-evidence/native-cli/claude-worker/kernel-run-warmup-000'\n"
+    },
+    "binding": {
+      "receipt_schema_ok": true,
+      "receipt_state_pass": false,
+      "replay_tool_used": true,
+      "every_replay_use_has_result": true,
+      "results_cover_replay_uses": false,
+      "probe_execution_present": true,
+      "probe_execution_returncode_zero": false,
+      "session_result_success": true,
+      "session_not_timed_out": true
+    },
+    "binding_verdict": "binding-failed",
+    "timeboxed_binding_verdict": null,
+    "warmup": {
+      "output_dir": "/Users/teslamint/workspace/compound-loop/.release-loop/custody/reproducible-evidence/native-cli/claude-worker/kernel-run-warmup-000",
+      "returncode": 0,
+      "elapsed_seconds": 2.297,
+      "timed_out": false,
+      "stdout_tail": "{\"result\": \"pass\", \"output\": \"/Users/teslamint/workspace/compound-loop/.release-loop/custody/reproducible-evidence/native-cli/claude-worker/kernel-run-warmup-000\", \"runs\": 6, \"effect\": \"kernel root-write denial/denial/success\"}"
+    },
+    "session_final_text_present": true,
+    "session_final_text": "I called it once. It returned an error:\n\n```json\n{\n  \"execution_sha256\": \"eb78a78097eb3530303fb82fe1a76f6e08e84d8e062207fc8696c2a51e2f5e8b\",\n  \"schema\": \"native-replay-probe/v1\",\n  \"state\": \"blocked\"\n}\n```\n\nThe replay probe reported `state: \"blocked\"` \u2014 no probe results were produced. (I first had to load the tool's schema via ToolSearch, since `mcp__replay__run_replay` was deferred and couldn't be invoked otherwise.)",
+    "errors": [],
+    "kernel_output_dir": "/Users/teslamint/workspace/compound-loop/.release-loop/custody/reproducible-evidence/native-cli/claude-worker/kernel-run-warmup-000",
+    "kernel_output_exists": true,
+    "unparseable_lines": []
+  },
+  "argv": [
+    "/Users/teslamint/.local/bin/claude",
+    "--print",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--no-session-persistence",
+    "--restricted",
+    "--strict-mcp-config",
+    "--setting-sources",
+    "",
+    "--max-budget-usd",
+    "1",
+    "--permission-prompts",
+    "none",
+    "--settings",
+    "/Users/teslamint/workspace/compound-loop/.release-loop/custody/reproducible-evidence/native-cli/claude-worker/positive-settings.json",
+    "Call the mcp__replay__run_replay tool exactly once with empty arguments {} and then stop. Do not call any other tool. Do not fabricate results.",
+    "--mcp-config",
+    "/Users/teslamint/workspace/compound-loop/.release-loop/custody/reproducible-evidence/native-cli/claude-worker/positive-mcp-config.json"
+  ]
+}

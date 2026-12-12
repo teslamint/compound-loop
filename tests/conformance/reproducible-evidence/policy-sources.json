@@ -1,0 +1,29 @@
+{
+  "schema": "reproducible-evidence-policy-sources/v1",
+  "strata": {
+    "plan-with-origin": [
+      "skills/planning/schemas/plan-schema.md",
+      "skills/reviewing/schemas/replay-evidence.md"
+    ],
+    "plan-without-origin": [
+      "skills/planning/schemas/plan-schema.md",
+      "skills/reviewing/schemas/replay-evidence.md"
+    ],
+    "review": [
+      "skills/release-loop/references/progress-schema.md",
+      "skills/reviewing/schemas/replay-evidence.md"
+    ],
+    "matrix-cell": [
+      "skills/reviewing/SKILL.md",
+      "skills/reviewing/schemas/replay-evidence.md"
+    ],
+    "completion-claim": [
+      "skills/release-loop/references/progress-schema.md",
+      "skills/reviewing/schemas/replay-evidence.md"
+    ],
+    "rubric-judgment": [
+      "references/dispatch-degradation.md",
+      "skills/reviewing/schemas/replay-evidence.md"
+    ]
+  }
+}

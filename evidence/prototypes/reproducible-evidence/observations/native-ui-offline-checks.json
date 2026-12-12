@@ -1,0 +1,8 @@
+{
+  "schema": "native-ui-offline-checks/v1",
+  "provider_clients_started": 0,
+  "source_sha256": "1badbb9fc6791df86142594b2969e84b8971e8ef6972a718e73fd0d3fcab0562",
+  "no_answer": "blocked; no observed response artifact",
+  "oversize": "rejected at bounded readline",
+  "native_human_observation": "not tested"
+}

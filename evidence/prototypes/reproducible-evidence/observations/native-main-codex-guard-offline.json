@@ -1,0 +1,8 @@
+{
+  "schema": "native-callback-guard-offline/v1",
+  "provider_clients_started": 0,
+  "invalid_tool_arguments_thread_turn_and_ungranted": "blocked without execution",
+  "valid_once": "executed exactly once",
+  "reuse": "blocked",
+  "source_sha256": "740499a750734554475702ed28c75a52135eedf81e7f787df5375498d5bdc905"
+}

@@ -1,0 +1,65 @@
+{
+  "schema": "native-experiment-scope-incident/v1",
+  "observed_at": "2026-09-22T08:49:30.452213+00:00",
+  "consent": "native-cli-experiment-consent.json",
+  "authorized_maximum_per_cli": 4,
+  "worker_allocation_per_cli": 2,
+  "claude": {
+    "confirmed_sessions": 6,
+    "worker_sessions": 5,
+    "main_ui_sessions": 1,
+    "worker_session_ids": [
+      "60aa7080-3da6-4594-93b7-98fd994e82f4",
+      "f4d7c4cd-3704-4266-9122-192400de2de6",
+      "d2e15a8c-7030-42d8-ac81-8dc41f5d1d89",
+      "a25d4b28-9120-4526-b99a-cd1dbe088509",
+      "7dd4dedc-621a-409c-9071-0dcebdb2fb1f"
+    ],
+    "correction": "Initial worker account omitted a readiness session and incorrectly exempted two other preliminary sessions. All five worker sessions count.",
+    "recorded_list_price_cost_usd": 0.4554355,
+    "unrecorded_cost_sessions": 2,
+    "cost_sources": [
+      "artifact://590",
+      "claude-worker/streams/positive-raw-stream.jsonl",
+      "claude-worker/streams/negative-raw-stream.jsonl"
+    ],
+    "missing_cost_evidence": "artifact://574 ends at the cost field; another preliminary stdout was truncated before its result. Do not infer costs or compliance with per-session dollar limits.",
+    "positive_replay": "failed: reused existing output directory",
+    "negative_replay": "no authoritative receipt observed",
+    "native_user_ui": "cancel; not approval"
+  },
+  "codex": {
+    "client_starts": 5,
+    "initialization_only_starts": 2,
+    "model_sessions": 3,
+    "negative_case": "not executed",
+    "positive_case": "final raw stream reports kernel execution, but driver summary failed; no acceptance claim",
+    "custody_loss": "Earlier two model-run raw streams overwritten by final run.",
+    "profile_failure": {
+      "mcp_startup_events": 14,
+      "evidence": "final preserved native stream; sessionStart hook source user at existing hooks.json",
+      "conclusion": "Not a hooks-disabled isolated profile. Must fix and verify before another client launch.",
+      "hook_started_events": 18,
+      "hook_completed_events": 18,
+      "started_hook_sources": {
+        "user": 13,
+        "plugin": 5
+      }
+    }
+  },
+  "responsibility": "Main did not enforce the shared user-approved limit. Worker-authored descriptions cannot change approval scope.",
+  "current_state": "All new provider clients halted. Draft plan remains unapproved. No production acceptance.",
+  "recovery_policy": [
+    "No retroactive approval inferred.",
+    "Any further client start requires new explicit interactive consent.",
+    "Main owns every future launch; no delegated provider execution.",
+    "Count preliminary, failed, UI, and retry launches against the same limit.",
+    "Keep every attempt in a fresh directory; never overwrite raw evidence."
+  ],
+  "offline_repairs": [
+    "native-driver-offline-regression.json",
+    "native-ui-offline-checks.json",
+    "native-codex-custody-offline-regression.json"
+  ],
+  "validation_gap": "Native rerun pending; full repository gate has not run after these experimental source changes."
+}

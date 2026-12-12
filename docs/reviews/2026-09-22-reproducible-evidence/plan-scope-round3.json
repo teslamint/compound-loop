@@ -1,0 +1,16 @@
+{
+  "overall_correctness": "incorrect",
+  "explanation": "The previous matrix and carry-forward findings are resolved, and T18 has complete outcome and fault-control rows. One blocking interface gap remains: the observer-backed dispatch transition has no callable operation that can perform it before the worker receives replay authority.",
+  "confidence": 0.98,
+  "findings": [
+    {
+      "title": "Expose the pre-dispatch observer binding operation",
+      "body": "T18 requires the native observer to publish and bind a dispatch receipt before granting the fresh worker its scoped replay capability, but U2's complete command/API inventory has no operation for that transition. `bind-manifest` runs before worker observation, while `complete` runs after worker output, so neither can perform T18 at the required point; merely exposing `invoke(argv, observer=None)` does not identify an argv operation that the orchestrator can call. This leaves SC4/R4's fresh challenge-bound execution path unimplementable despite the new matrix row. Define an observer-only callable operation with exact inputs/results and failure behavior, or explicitly assign T18 to an existing operation and specify how it binds the observed worker before issuing the capability.",
+      "priority": 1,
+      "confidence": 0.99,
+      "file_path": "docs/plans/2026-09-22-001-feat-reproducible-evidence-plan.md",
+      "line_start": 369,
+      "line_end": 378
+    }
+  ]
+}

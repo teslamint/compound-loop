@@ -1,0 +1,21 @@
+# Semantic evaluation overlay: one provider request per case, no rerouting,
+# no harness-injected turns. Passed via `omp --config` by semantic-eval.py run;
+# its digest is recorded per response.
+retry:
+  enabled: false
+  maxRetries: 0
+  modelFallback: false
+  usageAwareFallback: false
+  waitForUsageReset: false
+advisor:
+  enabled: false
+prewalk:
+  enabled: false
+autolearn:
+  enabled: false
+recap:
+  enabled: false
+compaction:
+  enabled: false
+todo:
+  reminders: false

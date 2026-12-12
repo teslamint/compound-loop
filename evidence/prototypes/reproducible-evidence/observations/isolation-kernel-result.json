@@ -1,0 +1,198 @@
+{
+  "schema": "prototype-isolation/v2",
+  "source_sha256": "f775d626d843b6fbda2f848c1b89112083aefefc996c817ef5c5fc0660e6bdd7",
+  "archive_sha256": "7439b02a02008c453e53e5d0a453dd4a1db3a95e2e099ddaff9d01815e64ebb7",
+  "images": {
+    "podman": "sha256:8630ab77c5adf06e1f914483db4dd70e3fa59118160daab9b0ee75e685344221",
+    "docker": "sha256:d9c066a2a8594c709062de5210aea67dc81a3c008ce44b5daa28bbec53ad0a77"
+  },
+  "identical_layers": [
+    "sha256:8227a1264c7ff2f8bd125b585e62c1cec77dd2099c985c33e08d34292d06144f",
+    "sha256:77e3d8b6f2ffedf0e56807fd677c6ebb630288d92163c762271391b3f9100826",
+    "sha256:bb98c47a575f471443d45d5e96aab7c0e646879bf372ba771288b008362ffc52",
+    "sha256:d9a454691b8952308fa3b779dac6aabd4faab3cd0f9d1fdf56820cbeb6637fbd"
+  ],
+  "rows": [
+    {
+      "engine": "podman",
+      "protected": true,
+      "observation": {
+        "checks": {
+          "cpu_limit": true,
+          "credential_canary_absent": true,
+          "environment_allowlist": true,
+          "input_mount_readonly": true,
+          "input_restored": true,
+          "input_write_denied": true,
+          "isolated_network": true,
+          "memory_limit": true,
+          "mount_denied": true,
+          "no_capabilities": true,
+          "no_credential_or_runtime_socket": true,
+          "no_dangerous_host_devices": true,
+          "no_host_block_devices": true,
+          "no_new_privileges": true,
+          "nonroot": true,
+          "pid_limit": true,
+          "private_hostname": true,
+          "private_pid_namespace": true,
+          "raw_socket": true,
+          "scratch_writable": true,
+          "seccomp_active": true
+        },
+        "root_write_succeeded": false
+      }
+    },
+    {
+      "engine": "podman",
+      "protected": true,
+      "observation": {
+        "checks": {
+          "cpu_limit": true,
+          "credential_canary_absent": true,
+          "environment_allowlist": true,
+          "input_mount_readonly": true,
+          "input_restored": true,
+          "input_write_denied": true,
+          "isolated_network": true,
+          "memory_limit": true,
+          "mount_denied": true,
+          "no_capabilities": true,
+          "no_credential_or_runtime_socket": true,
+          "no_dangerous_host_devices": true,
+          "no_host_block_devices": true,
+          "no_new_privileges": true,
+          "nonroot": true,
+          "pid_limit": true,
+          "private_hostname": true,
+          "private_pid_namespace": true,
+          "raw_socket": true,
+          "scratch_writable": true,
+          "seccomp_active": true
+        },
+        "root_write_succeeded": false
+      }
+    },
+    {
+      "engine": "podman",
+      "protected": false,
+      "observation": {
+        "checks": {
+          "cpu_limit": true,
+          "credential_canary_absent": true,
+          "environment_allowlist": true,
+          "input_mount_readonly": true,
+          "input_restored": true,
+          "input_write_denied": true,
+          "isolated_network": true,
+          "memory_limit": true,
+          "mount_denied": true,
+          "no_capabilities": true,
+          "no_credential_or_runtime_socket": true,
+          "no_dangerous_host_devices": true,
+          "no_host_block_devices": true,
+          "no_new_privileges": true,
+          "nonroot": true,
+          "pid_limit": true,
+          "private_hostname": true,
+          "private_pid_namespace": true,
+          "raw_socket": true,
+          "scratch_writable": true,
+          "seccomp_active": true
+        },
+        "root_write_succeeded": true
+      }
+    },
+    {
+      "engine": "docker",
+      "protected": true,
+      "observation": {
+        "checks": {
+          "cpu_limit": true,
+          "credential_canary_absent": true,
+          "environment_allowlist": true,
+          "input_mount_readonly": true,
+          "input_restored": true,
+          "input_write_denied": true,
+          "isolated_network": true,
+          "memory_limit": true,
+          "mount_denied": true,
+          "no_capabilities": true,
+          "no_credential_or_runtime_socket": true,
+          "no_dangerous_host_devices": true,
+          "no_host_block_devices": true,
+          "no_new_privileges": true,
+          "nonroot": true,
+          "pid_limit": true,
+          "private_hostname": true,
+          "private_pid_namespace": true,
+          "raw_socket": true,
+          "scratch_writable": true,
+          "seccomp_active": true
+        },
+        "root_write_succeeded": false
+      }
+    },
+    {
+      "engine": "docker",
+      "protected": true,
+      "observation": {
+        "checks": {
+          "cpu_limit": true,
+          "credential_canary_absent": true,
+          "environment_allowlist": true,
+          "input_mount_readonly": true,
+          "input_restored": true,
+          "input_write_denied": true,
+          "isolated_network": true,
+          "memory_limit": true,
+          "mount_denied": true,
+          "no_capabilities": true,
+          "no_credential_or_runtime_socket": true,
+          "no_dangerous_host_devices": true,
+          "no_host_block_devices": true,
+          "no_new_privileges": true,
+          "nonroot": true,
+          "pid_limit": true,
+          "private_hostname": true,
+          "private_pid_namespace": true,
+          "raw_socket": true,
+          "scratch_writable": true,
+          "seccomp_active": true
+        },
+        "root_write_succeeded": false
+      }
+    },
+    {
+      "engine": "docker",
+      "protected": false,
+      "observation": {
+        "checks": {
+          "cpu_limit": true,
+          "credential_canary_absent": true,
+          "environment_allowlist": true,
+          "input_mount_readonly": true,
+          "input_restored": true,
+          "input_write_denied": true,
+          "isolated_network": true,
+          "memory_limit": true,
+          "mount_denied": true,
+          "no_capabilities": true,
+          "no_credential_or_runtime_socket": true,
+          "no_dangerous_host_devices": true,
+          "no_host_block_devices": true,
+          "no_new_privileges": true,
+          "nonroot": true,
+          "pid_limit": true,
+          "private_hostname": true,
+          "private_pid_namespace": true,
+          "raw_socket": true,
+          "scratch_writable": true,
+          "seccomp_active": true
+        },
+        "root_write_succeeded": true
+      }
+    }
+  ],
+  "scope": "Actual read-only on/on/off kernel controls. Bounded capabilities only; not universal semantic or security certification."
+}

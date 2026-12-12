@@ -1,0 +1,52 @@
+{
+  "findings": [
+    {
+      "title": "Replace the self-fulfilling causal oracle",
+      "body": "The isolation experiment derives `effect` directly from the same `axis` argument and then accepts exactly `int(axis) * 7`; the repeated control and changed case therefore only prove Python multiplication. The `constant-effect` mutation edits a captured result after execution, so it cannot detect a recipe that hard-codes the expected mapping. This is the fixture-label/hard-coded-effect pattern the approved spec requires a fresh reviewer to reject, so experiment 2 does not establish a meaningful causal signal across either engine and blocks plan approval.",
+      "priority": 1,
+      "confidence": 0.99,
+      "file_path": "evidence/prototypes/reproducible-evidence/isolation.py",
+      "line_start": 10,
+      "line_end": 15
+    },
+    {
+      "title": "Probe every required isolation capability class",
+      "body": "The container run checks network interfaces, root writes, raw sockets, mounting, cgroup limits, capabilities, and socket paths, but it never probes the declared credential, process/namespace, or device classes, nor a read-only staged input mount. The approved isolation contract says omitted capability classes block, so six green runs cannot establish the required common Podman/Docker boundary until those missing classes are exercised on both engines.",
+      "priority": 1,
+      "confidence": 0.97,
+      "file_path": "evidence/prototypes/reproducible-evidence/isolation.py",
+      "line_start": 85,
+      "line_end": 88
+    },
+    {
+      "title": "Require the positive first-hand approval run",
+      "body": "The only preserved authority verification takes the synthetic branch, records that live human approval is pending, and still returns an overall `pass` because successful rejection counts as a passing probe. This is useful as a negative control, but it does not satisfy mandatory experiment 3, which requires one first-hand approval for the exact manifest and a changed-manifest rejection. Plan approval remains blocked until Main supplies the independently observed receipt digest and the non-synthetic branch completes.",
+      "priority": 1,
+      "confidence": 1,
+      "file_path": "evidence/prototypes/reproducible-evidence/authority.py",
+      "line_start": 481,
+      "line_end": 489
+    },
+    {
+      "title": "Verify the manifest through publisher ownership",
+      "body": "Verify mode trusts whichever JSON is passed through `--manifest`; it never compares those bytes or their digest with `MANIFEST_EVIDENCE_REL`, even though prepare publishes that canonical manifest through the real publisher. A separately observed approval for an otherwise valid unowned manifest can therefore pass while bypassing the publisher journal. This leaves the proposed manifest-ownership binding unproven; verification must load or match the publisher-owned manifest and its journal entry.",
+      "priority": 1,
+      "confidence": 0.98,
+      "file_path": "evidence/prototypes/reproducible-evidence/authority.py",
+      "line_start": 471,
+      "line_end": 475
+    },
+    {
+      "title": "Derive the approved requirement set before issuing the gate",
+      "body": "The manifest hard-codes two requirement strings, while verification derives only `required_reviewer_class` from the committed plan and never checks `requirement_references` against an authoritative contract set. A trusted orchestrator can therefore obtain a genuine first-hand approval for a manifest that omitted an applicable requirement before the trust boundary; the receipt digest only proves approval of that incomplete manifest. Derive and compare the canonical requirement set before accepting the observed response.",
+      "priority": 1,
+      "confidence": 0.97,
+      "file_path": "evidence/prototypes/reproducible-evidence/authority.py",
+      "line_start": 231,
+      "line_end": 235
+    }
+  ],
+  "overall_correctness": "incorrect",
+  "explanation": "Transport establishes its bounded local ref/bundle custody claim, including removal of the original fixture and an unchanged reviewed HEAD. Isolation remains tautological and does not cover the declared capability classes, while authority lacks the required positive human observation and does not bind the submitted manifest or requirement set to publisher-owned canonical evidence; these gaps block planning approval.",
+  "confidence": 0.98
+}

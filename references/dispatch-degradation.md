@@ -30,6 +30,7 @@ Harness offers no subagent capability at all (or a strict dispatch budget applie
 - **Malformed output**: a worker whose structured output does not parse gets one re-dispatch with the parse error included; a second failure is a lane/worker failure handled per severity rules (critical lanes kept-but-marked-degraded, advisory lanes dropped with a coverage note).
 - **Timeout / permission failure**: treated the same as worker failure — never as an empty (clean) result.
 - **Partial completion**: report what ran and what did not; silence about missing coverage is a defect.
+- **Evidence authority is tier-independent.** A worker's returned body is candidate evidence only. A durable review event is accepted only after the orchestrator records the observed native dispatch of a fresh worker, distinct from the producer, with `review-event-integrity.py dispatch`, and `replay-evidence.py verify` returns `accepted`. A pass that runs in the producer's own context, a relayed result, or a worker's self-reported verdict never satisfies an independent-agent or human requirement at any tier. A tier without an observable native dispatch blocks acceptance; it never degrades to self-attestation.
 
 ## Anti-patterns
 

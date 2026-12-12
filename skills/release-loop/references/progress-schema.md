@@ -126,6 +126,23 @@ review_events:
     re_review_of: <prior unit, final, or standalone event ID; otherwise null>
     source_adoption_path: <immutable adoption path or null>   # required on standalone:external-cli events: the `adoption` path shipping's `adopt` printed; otherwise the legacy-source adoption path or null
     source_adoption_sha256: <64-char lowercase SHA-256 or null>   # required on standalone:external-cli events: that path's digest in the publisher journal; otherwise the legacy-source adoption digest or null
+    requirements_source: plan | caller-requirements  # fixed at allocation
+    manifest_path: <scope-relative path or null>
+    manifest_sha256: <64-char lowercase SHA-256 or null>
+    source_inventory_sha256: <64-char lowercase SHA-256 or null>
+    dispatch_attempts: <integer; 0 at allocation>
+    dispatch_receipt_path: <scope-relative latest bound receipt path or null>
+    dispatch_receipt_sha256: <64-char lowercase SHA-256 or null>
+    approval_state: null | issued | reserved | consumed | cancelled
+    approval_requests: <integer; 0 at allocation>
+    approval_request_path: <scope-relative path or null>
+    approval_request_sha256: <64-char lowercase SHA-256 or null>
+    approval_receipt_path: <scope-relative path or null>
+    approval_receipt_sha256: <64-char lowercase SHA-256 or null>
+    approval_path: <scope-relative path or null>
+    approval_sha256: <64-char lowercase SHA-256 or null>
+    authority_path: <scope-relative observer-authority/v1 path or null while started>
+    authority_sha256: <64-char lowercase SHA-256 or null>
 finding_dispositions:
   - fingerprint: <stable reviewing fingerprint>
     severity: P0 | P1 | P2 | P3
@@ -215,6 +232,20 @@ The CLI path is `skills/release-loop/scripts/run-artifact-integrity.py`.
 - `review_events` is append-only. Derive the next ordinal from the ledger: the first is 1, then each kind and subject advances without gaps. Only a matching started row replays. Duplicate, conflicting, or gapped rows block.
 - Reserve one round-specific `result_path` in the started row. Persist `outcome: null` before dispatch. A `fix` row names `source_review_event`; a source re-review names `re_review_of`. A completed row never dispatches again.
 - Persist a started `fix` row before each fixer dispatch. A fixer invocation without that durable row blocks before dispatch.
+- `requirements_source` is fixed at allocation: `plan` when the ledger `plan:` is non-null, else `caller-requirements`. Reject every later change.
+- Bind the manifest before dispatch. An identical rebind is idempotent. A different rebind blocks.
+- Dispatch requires a live native observer. Missing observer authority blocks before any write.
+- A dispatch receipt is one immutable owned file. Never rewrite a published receipt.
+- A redispatch revokes the prior worker first. Retain every prior receipt.
+- Dispatch arms the scoped replay capability only. It never submits the task.
+- Approval applies only to a bound manifest whose `required_reviewer_class` is `human`.
+- Issuing one approval request binds the manifest, source inventory, reviewed head, nonce, and expiry.
+- Present, reserve, and consume require the live native observer. No caller supplies an answer or a session identity.
+- Reservation is at-most-once. A second reservation blocks as replay, and the observer must still observe the answer.
+- Consumption validates the owning digests, bindings, expiry, and session. It publishes the manifest `approval_reference` once.
+- Cancellation invalidates only an unaccepted request. It retains every file and never claims an answer.
+- Standalone initialization supports `phase: plan` and `phase: review`. Plan accepts a draft plan/v1; review takes a subject and writes `plan: null`.
+- `release-reservation` removes one scope only when it is a real empty directory without a ledger. Otherwise it blocks and changes nothing.
 - A historical fix-event migration uses one publisher-owned `review-fix-event-migration/v1` adoption. Validate it with `validate-fix-event-migration.py` before editing the ledger.
 - Each migrated row binds one source review, one signed full fix commit, and one publisher-owned fixer report. The adoption binds all rows by path and SHA-256.
 - Reject a missing adoption, a wrong source, an unsigned commit, a report mismatch, a duplicate row, an ordinal gap, and a conflicting replay.
@@ -229,7 +260,7 @@ The CLI path is `skills/release-loop/scripts/run-artifact-integrity.py`.
 - A foreign or different final result blocks with `review-event-conflict`. Never allocate another event to bypass the conflict.
 - A complete event must have its immutable result. A missing file blocks with `review-event-integrity: completed review result missing`. A digest mismatch blocks with `review-event-integrity: completed review digest mismatch`.
 - A pre-wrapper source may be adopted once through `review-legacy-source-adoption/v1`. The immutable adoption binds source event, exact result path and SHA-256, reviewed head, outcome, and full severity inventory. Preserve the legacy result bytes. Persist the adoption path and SHA-256 on the source event.
-- Re-review resolves an adopted source only after validating both immutable digests and every adoption field. A mismatched path, result digest, head, outcome, inventory, or source event blocks. The packaged command refuses such sources with `legacy-source-unsupported` until a binder exists.
+- Re-review resolves an adopted source only after validating both immutable digests and every adoption field. A mismatched path, result digest, head, outcome, inventory, or source event blocks. On a bound ledger, `review-event-integrity.py verify-re-review --legacy-adoption <path>` binds and verifies such a source. The unbound-ledger commands refuse such sources with `legacy-source-unsupported`.
 - Phase-gate reuse requires sealed outcome `clean` and a successful exact inventory/disposition clean gate. `actionable` and `blocked` events never reuse.
 - `current_commit_range.base` is `git merge-base <base_branch> HEAD`. Its `head` is the full `git rev-parse HEAD` object ID. Validate both on resume, Retro entry, and each shipping rebase.
 - A descendant head refreshes `current_commit_range`. Any head change clears `review_gate`, even when the new head descends from the old head.
@@ -242,10 +273,16 @@ The CLI path is `skills/release-loop/scripts/run-artifact-integrity.py`.
 - Persist reviewer output verbatim. Parsing may validate its shape, but no caller may rewrite the authoritative result bytes.
 - Each finding uses the reviewing contract's stable fingerprint. `finding_dispositions` contains at most one current row per fingerprint.
 - The generic disposition operation records only reasoned `deferred`. It rejects `fixed` from every caller, including the source review itself and fix events.
-- Only the verifying re-review operation writes `fixed` (`verify-re-review --repo . --progress-path <progress_path> --event <id>`). It first validates explicit `re_review_of`, matching kind and subject, sequential source, sealed source and current inventories, and finding absence. It judges each finding on its own. A source finding absent from the re-review inventory becomes `fixed`. A finding that is still present stays `still_present` and gains no row. The governing event is the newest complete re-review of the same kind and subject, skipping a blocked one with no findings; a byte-equal replay is never withheld. Any candidate the governing event still reports gets no row; the command returns it in `superseded`. Every owned symlink in the result scan blocks. It writes the rows, the derived counters, and the Log line in one atomic edit. Legacy-adopted and `external-cli` sources are not yet verifiable; the command refuses them by name.
+- Only a verifying re-review operation writes `fixed`. A ledger with any event row carrying `requirements_source` is bound and uses implementing's `review-event-integrity.py verify-re-review --repo . --progress-path <progress_path> --event <id> [--legacy-adoption <path>]`; an unbound ledger uses `run-artifact-integrity.py` or `phase-artifact-integrity.py verify-re-review --repo . --progress-path <progress_path> --event <id>`. Each refuses the other's ledger and never falls back. A ledger that holds both bound and unbound rows has no verifier; never mix formats in one ledger. Each first validates explicit `re_review_of`, matching kind and subject, sequential source, and sealed source and current inventories. The bound command is all-or-nothing: any source finding still present refuses the call with `finding-still-present`; otherwise every source finding becomes `fixed` in one atomic edit. The unbound commands judge each finding on its own. A source finding absent from the re-review inventory becomes `fixed`. A finding that is still present stays `still_present` and gains no row. The governing event is the newest complete re-review of the same kind and subject, skipping a blocked one with no findings; a byte-equal replay is never withheld. Any candidate the governing event still reports gets no row; the command returns it in `superseded`. Every owned symlink in the result scan blocks. It writes the rows, the derived counters, and the Log line in one atomic edit. The unbound-ledger commands refuse legacy-adopted sources by name. Every command refuses `external-cli` sources with `external-cli-unsupported`; none verifies them yet.
 - Terminal triage may set `deferred` only with a rationale. Record its original severity. Deferred findings remain in accounting, but only deferred P3 may satisfy a clean gate. P0-P2 require `fixed`.
 - Derive `review_counts` after every registry transition. Count complete events by kind. Derive finding totals from current disposition rows. Never increment these counters directly.
 - Write the event or disposition transition, derived counters, result pointer, and evidence Log line in one ledger edit. Replaying one event ID changes none of them.
+- `finding_inventory` in an event row is one line of canonical JSON. Each `finding_dispositions` value is canonical JSON, so rationale text needs no escaping.
+- Completion needs the live observer. The sealed body must equal the bytes the bound worker returned, and the replay run must be observed.
+- Completion publishes one `observer-authority/v1` record sealed by that observer through the privileged publisher. Ordinary publication cannot write `reviews/authority/`. An owned record is adopted only when the live observer re-seals the same record, apart from its seal time.
+- `set-gate` and `verify-gate` check the clean exact-head event, terminal dispositions, authority, human approval, and the restored generation under `<restored>/members/`.
+- Local copies and ordinarily published files are not a trust root. The gate reads the custody anchor from the live `refs/notes/compound-loop-evidence` ref and the durable bundle from the closed custody profile only. Without that anchor, both gate commands block with `custody-unproved` and write nothing.
+- With the anchor, `set-gate` persists `review_gate {event_id, head}` in one ledger edit and reuses an identical gate. `verify-gate` never writes and blocks with `gate-absent` unless the stored gate names this event and the current HEAD.
 - `final_action.status` has exactly three transitions: `predicted → determined` in the same edit as its Log line, when the exact command becomes knowable; `determined → predicted` on invalidation (PR closed, new commits on the branch) with the reason logged in the same edit; `determined → executed` in the same edit as the evidence Log line and `merged: true` — the two fields never disagree across a write.
 - The `feature:` field stores one validated `feature_slug`. Consumers reject empty, uppercase, separator, dot-segment, or reserved `resume` values. They never silently normalize a stored value.
 - The canonical destination evidence is one Log line with the exact marker `archive-destination: <path>`. For interrupted reruns, that logged path is authoritative and must be reused without recalculating a collision suffix.

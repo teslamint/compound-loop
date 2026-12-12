@@ -46,6 +46,8 @@ Parse tokens, stripping each before treating the remainder as a PR number/URL/br
 - **Standalone**: direct invocation per the trigger taxonomy above.
 - **Phase-gate** (`release-loop`'s Review phase): deliberately redundant with `implementing`'s final task-level review -- it catches issues surviving all fix rounds and gives the user a clean checkpoint between "code complete" and "ready to ship." Reuse requires sealed outcome `clean`, a successful exact inventory/disposition clean gate, and a full `reviewed_head` that equals the current full `HEAD`. Persist that event ID and head as `review_gate`. `actionable` and `blocked` never reuse. Any head change clears the gate. Successful phase-gate reuse does not allocate another event or increment a review count.
 
+The gate write is `python3 skills/implementing/scripts/review-event-integrity.py set-gate --repo . --progress-path <repo-relative-progress-path> --event <id> --restored <scope-relative-restored-dir>`. It repeats every acceptance check of `replay-evidence.py verify` and then requires the independent custody anchor; a gate never rests on ledger text, a copied restored directory, or the reviewer's own verdict. A standalone event follows implementing's step 11 before its verdict is reported as accepted. When the envelope names evidence, its `evidence` field only references the event and generation; callers rerun `verify` and advance only on `accepted`.
+
 ## Durable standalone event
 
 When a standalone dispatch receives a valid `progress_path`, derive its next sequential ordinal and allocate `standalone:<subject>:<ordinal>`. Persist `state: started`, `outcome: null`, the full reviewed head, and one round-specific result path before any lane dispatch. Only a matching started event resumes with the same ID and path. Duplicate, conflicting, or gapped ordinals block.
@@ -60,16 +62,27 @@ For a local CLI review adopted by `shipping`, the inputs of standalone subject `
 
 A standalone review without `progress_path` remains report-only. It returns the report to its caller and creates no run event or artifact.
 
-The generic disposition operation may record only reasoned `deferred`; it rejects every `fixed` request. Only the caller's packaged verifying re-review command writes `fixed`. The caller supplies its own skill root:
+The generic disposition operation may record only reasoned `deferred`; it rejects every `fixed` request. Only a packaged verifying re-review command writes `fixed`. Choose it by the ledger's event rows; the commands accept disjoint ledgers and never fall back to each other.
+
+A bound ledger has an event row carrying `requirements_source` (allocated by `review-event-integrity.py allocate`). Run implementing's event command; it also verifies the bound manifest and authority record, and refuses an unbound event with `event-unbound`. It is all-or-nothing: any source finding still present refuses the whole call with `finding-still-present`; otherwise every source finding becomes `fixed` in one atomic edit. Legacy adoption and recovery enter that same verification path through `--legacy-adoption`:
+
+```
+python3 "$release_loop_skill_root/../implementing/scripts/review-event-integrity.py" verify-re-review --repo . --progress-path <progress_path> --event <id> [--legacy-adoption <scope-relative-adoption-path>]
+python3 "$implementing_skill_root/scripts/review-event-integrity.py" verify-re-review --repo . --progress-path <progress_path> --event <id> [--legacy-adoption <scope-relative-adoption-path>]
+```
+
+Use the first form under `release-loop` and the second under standalone `implementing`. The bound command refuses `standalone:external-cli` events with `external-cli-unsupported`. Never mix formats in one ledger: neither command can verify a re-review in a ledger that holds both bound and unbound rows, so finish an unbound run with its own commands.
+
+An unbound ledger (no row carries `requirements_source`; pre-cutover runs) uses the caller's own packaged command. Use the first command under `release-loop` and the second under standalone `implementing`:
 
 ```
 python3 "$release_loop_skill_root/scripts/run-artifact-integrity.py" verify-re-review --repo . --progress-path <progress_path> --event <id>
 python3 "$implementing_skill_root/scripts/phase-artifact-integrity.py" verify-re-review --repo . --progress-path <progress_path> --event <id>
 ```
 
-Use the first command under `release-loop` and the second under standalone `implementing`.
+These two refuse a bound ledger with `progress-invalid` and write nothing, and they refuse legacy-adopted and `external-cli` sources by name.
 
-The command validates the explicit source relationship, both sealed inventories, and finding absence before the write. It judges each finding on its own. A source finding absent from the re-review inventory becomes `fixed`. A finding that is still present stays `still_present` and gains no row. The governing event is the newest complete re-review of the same kind and subject, skipping a blocked one with no findings; a byte-equal replay is never withheld. Any candidate the governing event still reports gets no row; the command returns it in `superseded`. Every owned symlink in the result scan blocks. Legacy-adopted and `external-cli` sources are not yet verifiable; the command refuses them by name.
+The unbound commands validate the explicit source relationship, both sealed inventories, and finding absence before the write, and judge each finding on its own. A source finding absent from the re-review inventory becomes `fixed`. A finding that is still present stays `still_present` and gains no row. The governing event is the newest complete re-review of the same kind and subject, skipping a blocked one with no findings; a byte-equal replay is never withheld. Any candidate the governing event still reports gets no row; the command returns it in `superseded`. Every owned symlink in the result scan blocks.
 
 ## Step 1: Scope Discovery
 

@@ -1,0 +1,21 @@
+{
+  "schema": "first-hand-scope-decision/v1",
+  "question_id": "reproducible_evidence_harness_scope",
+  "source": "actual await tool.ask return in the orchestrator Eval kernel",
+  "recorded_at": "2026-09-22T07:18:43Z",
+  "answer": {
+    "text": "User selected: Claude·Codex도 동시 지원",
+    "details": {
+      "question": "새 재현 증거 인증을 처음부터 어느 하네스까지 지원할까요? 이는 지원 범위 결정이며, Plan 승인이나 구현 승인은 아닙니다.",
+      "options": [
+        "Claude·Codex도 동시 지원",
+        "OMP만 우선 지원"
+      ],
+      "multi": false,
+      "selectedOptions": [
+        "Claude·Codex도 동시 지원"
+      ]
+    }
+  },
+  "meaning": "Keep Claude, Codex, and OMP in initial support. This is not Plan approval, production approval, provider-call consent, or publication consent."
+}

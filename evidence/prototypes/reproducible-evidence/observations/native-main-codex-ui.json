@@ -1,0 +1,23 @@
+{
+  "schema": "native-main-codex-ui/v1",
+  "grant_question_id": "native_probe_reauthorization_after_scope_breach",
+  "native_mcp_initialized": true,
+  "native_form_displayed": false,
+  "native_user_response_observed": false,
+  "outcome": "model did not call the tool; timeout; no approval",
+  "launcher": {
+    "schema": "native-ui-probe/v1",
+    "harness": "codex0.155.1",
+    "pid": 46270,
+    "profile_sha256": "6087685335923bc101aab65cf4cfdd650db756f7321b657c22abc6f3ab47e153",
+    "limit_seconds": 120,
+    "automated_input": false,
+    "state": "blocked",
+    "diagnostic": "native-ui-timeout",
+    "returncode": -15,
+    "elapsed_seconds": 117.1
+  },
+  "terminal_handle": "term_8100b576-5ec4-42a1-b838-bd3dcb19d25d",
+  "no_automated_answer": true,
+  "diagnosis": "native-ui-diagnosis.json"
+}

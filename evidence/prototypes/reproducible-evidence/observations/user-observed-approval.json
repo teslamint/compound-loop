@@ -1,0 +1,25 @@
+{
+  "state": "observed",
+  "manifest_sha256": "eab3729bb116a694e452c48691da14ad38caa7693cfcd83289a6ef28032420d9",
+  "record": {
+    "schema": "prototype-gate-receipt/v1",
+    "gate_id": "prototype-review-authority",
+    "gate_issued_at": "2026-09-22T05:28:25Z",
+    "answer": "approved",
+    "session": "observed:omp-Main-prototype_review_authority_eab3729",
+    "nonce": "79bd2b3095abed38df35d555192c639b",
+    "request_sha256": "eab3729bb116a694e452c48691da14ad38caa7693cfcd83289a6ef28032420d9",
+    "reserved_at": "2026-09-22T05:45:03Z",
+    "answer_at": "2026-09-22T05:45:03Z",
+    "reviewer": "current-interactive-user",
+    "reviewer_class": "human",
+    "fixture": false
+  },
+  "receipt_sha256": "de0de9361d7dc18cedb65907e6b9c183da81406ad09d10962c4873a465041146",
+  "observation": {
+    "tool": "functions.ask",
+    "question_id": "prototype_review_authority_eab3729",
+    "user_selection": "이 프로토타입 증거 승인",
+    "observed_at": "2026-09-22T05:45:03Z"
+  }
+}

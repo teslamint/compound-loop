@@ -1,0 +1,43 @@
+{
+  "findings": [
+    {
+      "title": "Point U2 at the existing progress schema",
+      "body": "P2 — U2’s file map names `skills/release-loop/schemas/progress-schema.md`, but this checkout stores the authoritative schema at `skills/release-loop/references/progress-schema.md`. Following the plan literally would create a second schema or fail to update the consumer-read contract, threatening SC4/SC6/SC10 and U2’s acceptance. Correct the File structure and U2 file list to name the existing `references/progress-schema.md` path.",
+      "priority": 2,
+      "confidence": 0.99,
+      "file_path": "docs/plans/2026-09-22-001-feat-reproducible-evidence-plan.md",
+      "line_start": 188,
+      "line_end": 188
+    },
+    {
+      "title": "Define executable restore and archive CLI selectors",
+      "body": "P1 — The declared single entrypoint lists `archive` and `restore`, but it does not specify how either command receives the generation, empty destination, durable bundle, remote, or evidence ref. The only exception says a named-generation restore may omit repo/progress/manifest, while U4 requires fresh restoration from a bundle or fetched ref and safe destination ownership. An implementer therefore cannot construct the S3 fresh-clone command or distinguish local-only archive state from durable retrieval, threatening R3/R5, SC2/SC5, and U4 acceptance. Add exact flags, JSON outputs, exit behavior, and mutually exclusive remote-versus-bundle inputs for these subcommands.",
+      "priority": 1,
+      "confidence": 0.96,
+      "file_path": "docs/plans/2026-09-22-001-feat-reproducible-evidence-plan.md",
+      "line_start": 98,
+      "line_end": 105
+    },
+    {
+      "title": "Bind candidate policy bytes to the changed consumers",
+      "body": "P1 — The semantic harness disables skills, rules, and extensions, so the file passed through `--system-prompt` is the candidate’s entire policy. The plan defines `policy-baseline.txt`, but never defines a candidate-policy path or a deterministic transformation from the modified planning/reviewing/implementing/release-loop/shipping bytes into that file. U7 merely says it consumes exact candidate skill bytes. Consequently, a hand-written policy can pass holdout without evaluating the shipped consumer contracts, threatening SC1/SC9 and U7 acceptance. Define the candidate policy artifact, its deterministic source inventory and serialization, and require the harness to verify its digest against those exact changed bytes before `run`.",
+      "priority": 1,
+      "confidence": 0.97,
+      "file_path": "docs/plans/2026-09-22-001-feat-reproducible-evidence-plan.md",
+      "line_start": 164,
+      "line_end": 175
+    },
+    {
+      "title": "Reconcile the already-implemented handoff carry-forwards",
+      "body": "P2 — The audit marks rows 67 and 68 “Not fired,” but the current source already implements both requested artifacts: `legacy_handoff_source_changed`, `legacy_handoff_complete_rerun`, and the `handoff-after-copy-one-file` injection exist in `scripts/test-run-artifact-integrity.sh`, while the production runner recognizes that injection. Leaving these rows open contradicts the plan’s claim that it re-derived every open tracker row and makes U7’s ROADMAP disposition step non-executable as written. Record the existing evidence and close or otherwise reconcile both rows; do not schedule duplicate legacy-handoff work.",
+      "priority": 2,
+      "confidence": 0.99,
+      "file_path": "docs/plans/2026-09-22-001-feat-reproducible-evidence-plan.md",
+      "line_start": 519,
+      "line_end": 520
+    }
+  ],
+  "overall_correctness": "incorrect",
+  "explanation": "The plan is not yet buildable from its declared interfaces. Restore/archive lack executable selectors, the semantic eval is not bound to shipped candidate bytes, one file path is wrong, and the carry-forward audit misclassifies two already-completed rows.",
+  "confidence": 0.97
+}

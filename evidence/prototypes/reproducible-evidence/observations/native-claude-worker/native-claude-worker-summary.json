@@ -1,0 +1,25 @@
+{
+  "schema": "native-claude-worker/v1-summary",
+  "planning_only": true,
+  "production_authority": false,
+  "success_line": "result pass,runs6,effect kernel root-write denial/denial/success",
+  "allowance": {
+    "limit": 2,
+    "consumed": 2,
+    "remaining": 0
+  },
+  "positive_binding_verdict": "binding-failed",
+  "negative_binding_verdict": "no-authoritative-receipt-as-designed",
+  "positive_session_id": "a25d4b28-9120-4526-b99a-cd1dbe088509",
+  "negative_session_id": "7dd4dedc-621a-409c-9071-0dcebdb2fb1f",
+  "claude_version": "2.1.269",
+  "warmup_returncode": 0,
+  "warmup_success": true,
+  "warmup_output_dir": "/Users/teslamint/workspace/compound-loop/.release-loop/custody/reproducible-evidence/native-cli/claude-worker/kernel-run-warmup-000",
+  "positive_probe_execution_diagnostic": null,
+  "total_cost_usd": {
+    "positive": 0.4202525,
+    "negative": 0.028563500000000002
+  },
+  "elapsed_seconds_total": 12.381
+}

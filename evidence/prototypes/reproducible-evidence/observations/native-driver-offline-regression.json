@@ -1,0 +1,36 @@
+{
+  "schema": "native-driver-offline-regression/v1",
+  "provider_clients_started": 0,
+  "method": "Executed pre-fix command-generation prefix without its provider-launch block; applied the two changed command-generation statements; executed both generated isolation commands.",
+  "before_source_sha256": "5e39e43fd90338dd733f115e260b7e6b778dcc5724a46694b6111bc843c13da8",
+  "after_source_sha256": "82a4cea49986f63c057616990bf4118e53166ee7f3e7f135f8cff0ecb3d01a9f",
+  "red": {
+    "argv": [
+      "/opt/homebrew/Caskroom/miniconda/base/bin/python",
+      "/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence/evidence/prototypes/reproducible-evidence/isolation.py",
+      "--output",
+      "/Users/teslamint/workspace/compound-loop/.release-loop/custody/reproducible-evidence/native-cli/offline-main-fix/custody/kernel-run-warmup-000",
+      "--image-archive",
+      "/Users/teslamint/workspace/compound-loop/.release-loop/custody/reproducible-evidence/fresh-verifier/restored/payload_python-image.tar",
+      "--docker-context",
+      "colima-compound-loop-replay"
+    ],
+    "returncode": 1,
+    "stderr": "Traceback (most recent call last):\n  File \"/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence/evidence/prototypes/reproducible-evidence/isolation.py\", line 132, in <module>\n    main()\n    ~~~~^^\n  File \"/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence/evidence/prototypes/reproducible-evidence/isolation.py\", line 74, in main\n    args.output.mkdir(parents=True, exist_ok=False)\n    ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/opt/homebrew/Caskroom/miniconda/base/lib/python3.14/pathlib/__init__.py\", line 1011, in mkdir\n    os.mkdir(self, mode)\n    ~~~~~~~~^^^^^^^^^^^^\nFileExistsError: [Errno 17] File exists: '/Users/teslamint/workspace/compound-loop/.release-loop/custody/reproducible-evidence/native-cli/offline-main-fix/custody/kernel-run-warmup-000'\n"
+  },
+  "green": {
+    "argv": [
+      "/opt/homebrew/Caskroom/miniconda/base/bin/python",
+      "/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence/evidence/prototypes/reproducible-evidence/isolation.py",
+      "--output",
+      "/Users/teslamint/workspace/compound-loop/.release-loop/custody/reproducible-evidence/native-cli/offline-main-fix/custody/kernel-run-native-000",
+      "--image-archive",
+      "/Users/teslamint/workspace/compound-loop/.release-loop/custody/reproducible-evidence/fresh-verifier/restored/payload_python-image.tar",
+      "--docker-context",
+      "colima-compound-loop-replay"
+    ],
+    "returncode": 0,
+    "stdout": "{\"result\": \"pass\", \"output\": \"/Users/teslamint/workspace/compound-loop/.release-loop/custody/reproducible-evidence/native-cli/offline-main-fix/custody/kernel-run-native-000\", \"runs\": 6, \"effect\": \"kernel root-write denial/denial/success\"}\n"
+  },
+  "native_claude_replay_still_unverified": true
+}

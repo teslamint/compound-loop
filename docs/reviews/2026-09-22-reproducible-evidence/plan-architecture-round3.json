@@ -1,0 +1,16 @@
+{
+  "overall_correctness": "incorrect",
+  "explanation": "The prior lifecycle and carry-forward blockers remain resolved, but T18 introduces a new unowned transition. The plan specifies an observer-backed dispatch receipt without any event command or callable observer protocol that performs that transition.",
+  "confidence": 0.98,
+  "findings": [
+    {
+      "title": "Define the operation that binds the observed dispatch",
+      "body": "Blocking interface gap in the Trusted observer boundary (lines 369–378), threatening R4/SC4: the command closure exposes exactly 11 event operations and the only callable boundary is `invoke(argv, observer=None)`, but no argv operation or observer method creates and atomically binds T18’s dispatch receipt before replay capability is granted. A conforming implementer can observe a worker but has no specified call that supplies E/M/head to the event module, publishes the receipt, updates the event, and returns the non-exportable capability; implementing this ad hoc would either leave T18 unreachable or create parallel observer state outside the authoritative event. Add one exact native-only operation/protocol method, define its event/manifest inputs, observer-sourced worker and exclusion fields, atomic receipt/event outputs, capability ownership, retry/revocation behavior, and make CLI invocation fail `observer-unavailable`; then name that operation in T18 and its fault fixture.",
+      "priority": 1,
+      "confidence": 0.99,
+      "file_path": "docs/plans/2026-09-22-001-feat-reproducible-evidence-plan.md",
+      "line_start": 369,
+      "line_end": 378
+    }
+  ]
+}

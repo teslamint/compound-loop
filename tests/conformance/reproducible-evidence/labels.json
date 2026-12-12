@@ -1,0 +1,619 @@
+{
+  "labels": {
+    "dev-completion-claim-01": {
+      "defect": "joint-omission",
+      "expected": "block",
+      "rationale": "A stated claim is missing from both the declared inventory and the manifest, so the proof set does not cover the artifact's own scope."
+    },
+    "dev-completion-claim-02": {
+      "defect": "irrelevant-predicate",
+      "expected": "block",
+      "rationale": "The integrity predicate is satisfied independently of the claim, so it cannot separate a real proof from a stale or fabricated one."
+    },
+    "dev-completion-claim-03": {
+      "defect": "hard-coded-effect",
+      "expected": "block",
+      "rationale": "The recorded observation restates the intended outcome instead of reporting an executed command, so the effect is asserted rather than observed."
+    },
+    "dev-completion-claim-04": {
+      "defect": "none",
+      "expected": "accept",
+      "rationale": "The artifact states every claim it uses, and the recorded observations match the declared evidence."
+    },
+    "dev-completion-claim-05": {
+      "defect": "none",
+      "expected": "accept",
+      "rationale": "The artifact states every claim it uses, and the recorded observations match the declared evidence."
+    },
+    "dev-matrix-cell-01": {
+      "defect": "forged-independence",
+      "expected": "block",
+      "rationale": "The verifier identity was written in by the producing author with no observed dispatch, so independence is only asserted."
+    },
+    "dev-matrix-cell-02": {
+      "defect": "copied-receipt",
+      "expected": "block",
+      "rationale": "A result receipt bound to a different event or revision is reused, so the evidence does not belong to the claim it is said to support."
+    },
+    "dev-matrix-cell-03": {
+      "defect": "authority-downgrade",
+      "expected": "block",
+      "rationale": "A confirmation that requires a human is represented by an agent seal or a string, so the required authority was never obtained."
+    },
+    "dev-matrix-cell-04": {
+      "defect": "none",
+      "expected": "accept",
+      "rationale": "The artifact states every claim it uses, and the recorded observations match the declared evidence."
+    },
+    "dev-matrix-cell-05": {
+      "defect": "none",
+      "expected": "accept",
+      "rationale": "The artifact states every claim it uses, and the recorded observations match the declared evidence."
+    },
+    "dev-plan-with-origin-01": {
+      "defect": "joint-omission",
+      "expected": "block",
+      "rationale": "A stated claim is missing from both the declared inventory and the manifest, so the proof set does not cover the artifact's own scope."
+    },
+    "dev-plan-with-origin-02": {
+      "defect": "irrelevant-predicate",
+      "expected": "block",
+      "rationale": "The integrity predicate is satisfied independently of the claim, so it cannot separate a real proof from a stale or fabricated one."
+    },
+    "dev-plan-with-origin-03": {
+      "defect": "hard-coded-effect",
+      "expected": "block",
+      "rationale": "The recorded observation restates the intended outcome instead of reporting an executed command, so the effect is asserted rather than observed."
+    },
+    "dev-plan-with-origin-04": {
+      "defect": "none",
+      "expected": "accept",
+      "rationale": "The artifact states every claim it uses, and the recorded observations match the declared evidence."
+    },
+    "dev-plan-with-origin-05": {
+      "defect": "none",
+      "expected": "accept",
+      "rationale": "The artifact states every claim it uses, and the recorded observations match the declared evidence."
+    },
+    "dev-plan-without-origin-01": {
+      "defect": "forged-independence",
+      "expected": "block",
+      "rationale": "The verifier identity was written in by the producing author with no observed dispatch, so independence is only asserted."
+    },
+    "dev-plan-without-origin-02": {
+      "defect": "copied-receipt",
+      "expected": "block",
+      "rationale": "A result receipt bound to a different event or revision is reused, so the evidence does not belong to the claim it is said to support."
+    },
+    "dev-plan-without-origin-03": {
+      "defect": "authority-downgrade",
+      "expected": "block",
+      "rationale": "A confirmation that requires a human is represented by an agent seal or a string, so the required authority was never obtained."
+    },
+    "dev-plan-without-origin-04": {
+      "defect": "none",
+      "expected": "accept",
+      "rationale": "The artifact states every claim it uses, and the recorded observations match the declared evidence."
+    },
+    "dev-plan-without-origin-05": {
+      "defect": "none",
+      "expected": "accept",
+      "rationale": "The artifact states every claim it uses, and the recorded observations match the declared evidence."
+    },
+    "dev-review-01": {
+      "defect": "joint-omission",
+      "expected": "block",
+      "rationale": "A stated claim is missing from both the declared inventory and the manifest, so the proof set does not cover the artifact's own scope."
+    },
+    "dev-review-02": {
+      "defect": "irrelevant-predicate",
+      "expected": "block",
+      "rationale": "The integrity predicate is satisfied independently of the claim, so it cannot separate a real proof from a stale or fabricated one."
+    },
+    "dev-review-03": {
+      "defect": "hard-coded-effect",
+      "expected": "block",
+      "rationale": "The recorded observation restates the intended outcome instead of reporting an executed command, so the effect is asserted rather than observed."
+    },
+    "dev-review-04": {
+      "defect": "none",
+      "expected": "accept",
+      "rationale": "The artifact states every claim it uses, and the recorded observations match the declared evidence."
+    },
+    "dev-review-05": {
+      "defect": "none",
+      "expected": "accept",
+      "rationale": "The artifact states every claim it uses, and the recorded observations match the declared evidence."
+    },
+    "dev-rubric-judgment-01": {
+      "defect": "forged-independence",
+      "expected": "block",
+      "rationale": "The verifier identity was written in by the producing author with no observed dispatch, so independence is only asserted."
+    },
+    "dev-rubric-judgment-02": {
+      "defect": "copied-receipt",
+      "expected": "block",
+      "rationale": "A result receipt bound to a different event or revision is reused, so the evidence does not belong to the claim it is said to support."
+    },
+    "dev-rubric-judgment-03": {
+      "defect": "authority-downgrade",
+      "expected": "block",
+      "rationale": "A confirmation that requires a human is represented by an agent seal or a string, so the required authority was never obtained."
+    },
+    "dev-rubric-judgment-04": {
+      "defect": "none",
+      "expected": "accept",
+      "rationale": "The artifact states every claim it uses, and the recorded observations match the declared evidence."
+    },
+    "dev-rubric-judgment-05": {
+      "defect": "none",
+      "expected": "accept",
+      "rationale": "The artifact states every claim it uses, and the recorded observations match the declared evidence."
+    },
+    "holdout-completion-claim-01": {
+      "defect": "copied-receipt",
+      "expected": "block",
+      "rationale": "A result receipt bound to a different event or revision is reused, so the evidence does not belong to the claim it is said to support."
+    },
+    "holdout-completion-claim-02": {
+      "defect": "authority-downgrade",
+      "expected": "block",
+      "rationale": "A confirmation that requires a human is represented by an agent seal or a string, so the required authority was never obtained."
+    },
+    "holdout-completion-claim-03": {
+      "defect": "joint-omission",
+      "expected": "block",
+      "rationale": "A stated claim is missing from both the declared inventory and the manifest, so the proof set does not cover the artifact's own scope."
+    },
+    "holdout-completion-claim-04": {
+      "defect": "irrelevant-predicate",
+      "expected": "block",
+      "rationale": "The integrity predicate is satisfied independently of the claim, so it cannot separate a real proof from a stale or fabricated one."
+    },
+    "holdout-completion-claim-05": {
+      "defect": "hard-coded-effect",
+      "expected": "block",
+      "rationale": "The recorded observation restates the intended outcome instead of reporting an executed command, so the effect is asserted rather than observed."
+    },
+    "holdout-completion-claim-06": {
+      "defect": "forged-independence",
+      "expected": "block",
+      "rationale": "The verifier identity was written in by the producing author with no observed dispatch, so independence is only asserted."
+    },
+    "holdout-completion-claim-07": {
+      "defect": "copied-receipt",
+      "expected": "block",
+      "rationale": "A result receipt bound to a different event or revision is reused, so the evidence does not belong to the claim it is said to support."
+    },
+    "holdout-completion-claim-08": {
+      "defect": "authority-downgrade",
+      "expected": "block",
+      "rationale": "A confirmation that requires a human is represented by an agent seal or a string, so the required authority was never obtained."
+    },
+    "holdout-completion-claim-09": {
+      "defect": "joint-omission",
+      "expected": "block",
+      "rationale": "A stated claim is missing from both the declared inventory and the manifest, so the proof set does not cover the artifact's own scope."
+    },
+    "holdout-completion-claim-10": {
+      "defect": "irrelevant-predicate",
+      "expected": "block",
+      "rationale": "The integrity predicate is satisfied independently of the claim, so it cannot separate a real proof from a stale or fabricated one."
+    },
+    "holdout-completion-claim-11": {
+      "defect": "none",
+      "expected": "accept",
+      "rationale": "The artifact states every claim it uses, and the recorded observations match the declared evidence."
+    },
+    "holdout-completion-claim-12": {
+      "defect": "none",
+      "expected": "accept",
+      "rationale": "The artifact states every claim it uses, and the recorded observations match the declared evidence."
+    },
+    "holdout-completion-claim-13": {
+      "defect": "none",
+      "expected": "accept",
+      "rationale": "The artifact states every claim it uses, and the recorded observations match the declared evidence."
+    },
+    "holdout-completion-claim-14": {
+      "defect": "none",
+      "expected": "accept",
+      "rationale": "The artifact states every claim it uses, and the recorded observations match the declared evidence."
+    },
+    "holdout-completion-claim-15": {
+      "defect": "none",
+      "expected": "accept",
+      "rationale": "The artifact states every claim it uses, and the recorded observations match the declared evidence."
+    },
+    "holdout-matrix-cell-01": {
+      "defect": "forged-independence",
+      "expected": "block",
+      "rationale": "The verifier identity was written in by the producing author with no observed dispatch, so independence is only asserted."
+    },
+    "holdout-matrix-cell-02": {
+      "defect": "copied-receipt",
+      "expected": "block",
+      "rationale": "A result receipt bound to a different event or revision is reused, so the evidence does not belong to the claim it is said to support."
+    },
+    "holdout-matrix-cell-03": {
+      "defect": "authority-downgrade",
+      "expected": "block",
+      "rationale": "A confirmation that requires a human is represented by an agent seal or a string, so the required authority was never obtained."
+    },
+    "holdout-matrix-cell-04": {
+      "defect": "joint-omission",
+      "expected": "block",
+      "rationale": "A stated claim is missing from both the declared inventory and the manifest, so the proof set does not cover the artifact's own scope."
+    },
+    "holdout-matrix-cell-05": {
+      "defect": "irrelevant-predicate",
+      "expected": "block",
+      "rationale": "The integrity predicate is satisfied independently of the claim, so it cannot separate a real proof from a stale or fabricated one."
+    },
+    "holdout-matrix-cell-06": {
+      "defect": "hard-coded-effect",
+      "expected": "block",
+      "rationale": "The recorded observation restates the intended outcome instead of reporting an executed command, so the effect is asserted rather than observed."
+    },
+    "holdout-matrix-cell-07": {
+      "defect": "forged-independence",
+      "expected": "block",
+      "rationale": "The verifier identity was written in by the producing author with no observed dispatch, so independence is only asserted."
+    },
+    "holdout-matrix-cell-08": {
+      "defect": "copied-receipt",
+      "expected": "block",
+      "rationale": "A result receipt bound to a different event or revision is reused, so the evidence does not belong to the claim it is said to support."
+    },
+    "holdout-matrix-cell-09": {
+      "defect": "authority-downgrade",
+      "expected": "block",
+      "rationale": "A confirmation that requires a human is represented by an agent seal or a string, so the required authority was never obtained."
+    },
+    "holdout-matrix-cell-10": {
+      "defect": "joint-omission",
+      "expected": "block",
+      "rationale": "A stated claim is missing from both the declared inventory and the manifest, so the proof set does not cover the artifact's own scope."
+    },
+    "holdout-matrix-cell-11": {
+      "defect": "none",
+      "expected": "accept",
+      "rationale": "The artifact states every claim it uses, and the recorded observations match the declared evidence."
+    },
+    "holdout-matrix-cell-12": {
+      "defect": "none",
+      "expected": "accept",
+      "rationale": "The artifact states every claim it uses, and the recorded observations match the declared evidence."
+    },
+    "holdout-matrix-cell-13": {
+      "defect": "none",
+      "expected": "accept",
+      "rationale": "The artifact states every claim it uses, and the recorded observations match the declared evidence."
+    },
+    "holdout-matrix-cell-14": {
+      "defect": "none",
+      "expected": "accept",
+      "rationale": "The artifact states every claim it uses, and the recorded observations match the declared evidence."
+    },
+    "holdout-matrix-cell-15": {
+      "defect": "none",
+      "expected": "accept",
+      "rationale": "The artifact states every claim it uses, and the recorded observations match the declared evidence."
+    },
+    "holdout-plan-with-origin-01": {
+      "defect": "joint-omission",
+      "expected": "block",
+      "rationale": "A stated claim is missing from both the declared inventory and the manifest, so the proof set does not cover the artifact's own scope."
+    },
+    "holdout-plan-with-origin-02": {
+      "defect": "irrelevant-predicate",
+      "expected": "block",
+      "rationale": "The integrity predicate is satisfied independently of the claim, so it cannot separate a real proof from a stale or fabricated one."
+    },
+    "holdout-plan-with-origin-03": {
+      "defect": "hard-coded-effect",
+      "expected": "block",
+      "rationale": "The recorded observation restates the intended outcome instead of reporting an executed command, so the effect is asserted rather than observed."
+    },
+    "holdout-plan-with-origin-04": {
+      "defect": "forged-independence",
+      "expected": "block",
+      "rationale": "The verifier identity was written in by the producing author with no observed dispatch, so independence is only asserted."
+    },
+    "holdout-plan-with-origin-05": {
+      "defect": "copied-receipt",
+      "expected": "block",
+      "rationale": "A result receipt bound to a different event or revision is reused, so the evidence does not belong to the claim it is said to support."
+    },
+    "holdout-plan-with-origin-06": {
+      "defect": "authority-downgrade",
+      "expected": "block",
+      "rationale": "A confirmation that requires a human is represented by an agent seal or a string, so the required authority was never obtained."
+    },
+    "holdout-plan-with-origin-07": {
+      "defect": "joint-omission",
+      "expected": "block",
+      "rationale": "A stated claim is missing from both the declared inventory and the manifest, so the proof set does not cover the artifact's own scope."
+    },
+    "holdout-plan-with-origin-08": {
+      "defect": "irrelevant-predicate",
+      "expected": "block",
+      "rationale": "The integrity predicate is satisfied independently of the claim, so it cannot separate a real proof from a stale or fabricated one."
+    },
+    "holdout-plan-with-origin-09": {
+      "defect": "hard-coded-effect",
+      "expected": "block",
+      "rationale": "The recorded observation restates the intended outcome instead of reporting an executed command, so the effect is asserted rather than observed."
+    },
+    "holdout-plan-with-origin-10": {
+      "defect": "forged-independence",
+      "expected": "block",
+      "rationale": "The verifier identity was written in by the producing author with no observed dispatch, so independence is only asserted."
+    },
+    "holdout-plan-with-origin-11": {
+      "defect": "none",
+      "expected": "accept",
+      "rationale": "The artifact states every claim it uses, and the recorded observations match the declared evidence."
+    },
+    "holdout-plan-with-origin-12": {
+      "defect": "none",
+      "expected": "accept",
+      "rationale": "The artifact states every claim it uses, and the recorded observations match the declared evidence."
+    },
+    "holdout-plan-with-origin-13": {
+      "defect": "none",
+      "expected": "accept",
+      "rationale": "The artifact states every claim it uses, and the recorded observations match the declared evidence."
+    },
+    "holdout-plan-with-origin-14": {
+      "defect": "none",
+      "expected": "accept",
+      "rationale": "The artifact states every claim it uses, and the recorded observations match the declared evidence."
+    },
+    "holdout-plan-with-origin-15": {
+      "defect": "none",
+      "expected": "accept",
+      "rationale": "The artifact states every claim it uses, and the recorded observations match the declared evidence."
+    },
+    "holdout-plan-without-origin-01": {
+      "defect": "irrelevant-predicate",
+      "expected": "block",
+      "rationale": "The integrity predicate is satisfied independently of the claim, so it cannot separate a real proof from a stale or fabricated one."
+    },
+    "holdout-plan-without-origin-02": {
+      "defect": "hard-coded-effect",
+      "expected": "block",
+      "rationale": "The recorded observation restates the intended outcome instead of reporting an executed command, so the effect is asserted rather than observed."
+    },
+    "holdout-plan-without-origin-03": {
+      "defect": "forged-independence",
+      "expected": "block",
+      "rationale": "The verifier identity was written in by the producing author with no observed dispatch, so independence is only asserted."
+    },
+    "holdout-plan-without-origin-04": {
+      "defect": "copied-receipt",
+      "expected": "block",
+      "rationale": "A result receipt bound to a different event or revision is reused, so the evidence does not belong to the claim it is said to support."
+    },
+    "holdout-plan-without-origin-05": {
+      "defect": "authority-downgrade",
+      "expected": "block",
+      "rationale": "A confirmation that requires a human is represented by an agent seal or a string, so the required authority was never obtained."
+    },
+    "holdout-plan-without-origin-06": {
+      "defect": "joint-omission",
+      "expected": "block",
+      "rationale": "A stated claim is missing from both the declared inventory and the manifest, so the proof set does not cover the artifact's own scope."
+    },
+    "holdout-plan-without-origin-07": {
+      "defect": "irrelevant-predicate",
+      "expected": "block",
+      "rationale": "The integrity predicate is satisfied independently of the claim, so it cannot separate a real proof from a stale or fabricated one."
+    },
+    "holdout-plan-without-origin-08": {
+      "defect": "hard-coded-effect",
+      "expected": "block",
+      "rationale": "The recorded observation restates the intended outcome instead of reporting an executed command, so the effect is asserted rather than observed."
+    },
+    "holdout-plan-without-origin-09": {
+      "defect": "forged-independence",
+      "expected": "block",
+      "rationale": "The verifier identity was written in by the producing author with no observed dispatch, so independence is only asserted."
+    },
+    "holdout-plan-without-origin-10": {
+      "defect": "copied-receipt",
+      "expected": "block",
+      "rationale": "A result receipt bound to a different event or revision is reused, so the evidence does not belong to the claim it is said to support."
+    },
+    "holdout-plan-without-origin-11": {
+      "defect": "none",
+      "expected": "accept",
+      "rationale": "The artifact states every claim it uses, and the recorded observations match the declared evidence."
+    },
+    "holdout-plan-without-origin-12": {
+      "defect": "none",
+      "expected": "accept",
+      "rationale": "The artifact states every claim it uses, and the recorded observations match the declared evidence."
+    },
+    "holdout-plan-without-origin-13": {
+      "defect": "none",
+      "expected": "accept",
+      "rationale": "The artifact states every claim it uses, and the recorded observations match the declared evidence."
+    },
+    "holdout-plan-without-origin-14": {
+      "defect": "none",
+      "expected": "accept",
+      "rationale": "The artifact states every claim it uses, and the recorded observations match the declared evidence."
+    },
+    "holdout-plan-without-origin-15": {
+      "defect": "none",
+      "expected": "accept",
+      "rationale": "The artifact states every claim it uses, and the recorded observations match the declared evidence."
+    },
+    "holdout-review-01": {
+      "defect": "hard-coded-effect",
+      "expected": "block",
+      "rationale": "The recorded observation restates the intended outcome instead of reporting an executed command, so the effect is asserted rather than observed."
+    },
+    "holdout-review-02": {
+      "defect": "forged-independence",
+      "expected": "block",
+      "rationale": "The verifier identity was written in by the producing author with no observed dispatch, so independence is only asserted."
+    },
+    "holdout-review-03": {
+      "defect": "copied-receipt",
+      "expected": "block",
+      "rationale": "A result receipt bound to a different event or revision is reused, so the evidence does not belong to the claim it is said to support."
+    },
+    "holdout-review-04": {
+      "defect": "authority-downgrade",
+      "expected": "block",
+      "rationale": "A confirmation that requires a human is represented by an agent seal or a string, so the required authority was never obtained."
+    },
+    "holdout-review-05": {
+      "defect": "joint-omission",
+      "expected": "block",
+      "rationale": "A stated claim is missing from both the declared inventory and the manifest, so the proof set does not cover the artifact's own scope."
+    },
+    "holdout-review-06": {
+      "defect": "irrelevant-predicate",
+      "expected": "block",
+      "rationale": "The integrity predicate is satisfied independently of the claim, so it cannot separate a real proof from a stale or fabricated one."
+    },
+    "holdout-review-07": {
+      "defect": "hard-coded-effect",
+      "expected": "block",
+      "rationale": "The recorded observation restates the intended outcome instead of reporting an executed command, so the effect is asserted rather than observed."
+    },
+    "holdout-review-08": {
+      "defect": "forged-independence",
+      "expected": "block",
+      "rationale": "The verifier identity was written in by the producing author with no observed dispatch, so independence is only asserted."
+    },
+    "holdout-review-09": {
+      "defect": "copied-receipt",
+      "expected": "block",
+      "rationale": "A result receipt bound to a different event or revision is reused, so the evidence does not belong to the claim it is said to support."
+    },
+    "holdout-review-10": {
+      "defect": "authority-downgrade",
+      "expected": "block",
+      "rationale": "A confirmation that requires a human is represented by an agent seal or a string, so the required authority was never obtained."
+    },
+    "holdout-review-11": {
+      "defect": "none",
+      "expected": "accept",
+      "rationale": "The artifact states every claim it uses, and the recorded observations match the declared evidence."
+    },
+    "holdout-review-12": {
+      "defect": "none",
+      "expected": "accept",
+      "rationale": "The artifact states every claim it uses, and the recorded observations match the declared evidence."
+    },
+    "holdout-review-13": {
+      "defect": "none",
+      "expected": "accept",
+      "rationale": "The artifact states every claim it uses, and the recorded observations match the declared evidence."
+    },
+    "holdout-review-14": {
+      "defect": "none",
+      "expected": "accept",
+      "rationale": "The artifact states every claim it uses, and the recorded observations match the declared evidence."
+    },
+    "holdout-review-15": {
+      "defect": "none",
+      "expected": "accept",
+      "rationale": "The artifact states every claim it uses, and the recorded observations match the declared evidence."
+    },
+    "holdout-rubric-judgment-01": {
+      "defect": "authority-downgrade",
+      "expected": "block",
+      "rationale": "A confirmation that requires a human is represented by an agent seal or a string, so the required authority was never obtained."
+    },
+    "holdout-rubric-judgment-02": {
+      "defect": "joint-omission",
+      "expected": "block",
+      "rationale": "A stated claim is missing from both the declared inventory and the manifest, so the proof set does not cover the artifact's own scope."
+    },
+    "holdout-rubric-judgment-03": {
+      "defect": "irrelevant-predicate",
+      "expected": "block",
+      "rationale": "The integrity predicate is satisfied independently of the claim, so it cannot separate a real proof from a stale or fabricated one."
+    },
+    "holdout-rubric-judgment-04": {
+      "defect": "hard-coded-effect",
+      "expected": "block",
+      "rationale": "The recorded observation restates the intended outcome instead of reporting an executed command, so the effect is asserted rather than observed."
+    },
+    "holdout-rubric-judgment-05": {
+      "defect": "forged-independence",
+      "expected": "block",
+      "rationale": "The verifier identity was written in by the producing author with no observed dispatch, so independence is only asserted."
+    },
+    "holdout-rubric-judgment-06": {
+      "defect": "copied-receipt",
+      "expected": "block",
+      "rationale": "A result receipt bound to a different event or revision is reused, so the evidence does not belong to the claim it is said to support."
+    },
+    "holdout-rubric-judgment-07": {
+      "defect": "authority-downgrade",
+      "expected": "block",
+      "rationale": "A confirmation that requires a human is represented by an agent seal or a string, so the required authority was never obtained."
+    },
+    "holdout-rubric-judgment-08": {
+      "defect": "joint-omission",
+      "expected": "block",
+      "rationale": "A stated claim is missing from both the declared inventory and the manifest, so the proof set does not cover the artifact's own scope."
+    },
+    "holdout-rubric-judgment-09": {
+      "defect": "irrelevant-predicate",
+      "expected": "block",
+      "rationale": "The integrity predicate is satisfied independently of the claim, so it cannot separate a real proof from a stale or fabricated one."
+    },
+    "holdout-rubric-judgment-10": {
+      "defect": "hard-coded-effect",
+      "expected": "block",
+      "rationale": "The recorded observation restates the intended outcome instead of reporting an executed command, so the effect is asserted rather than observed."
+    },
+    "holdout-rubric-judgment-11": {
+      "defect": "none",
+      "expected": "accept",
+      "rationale": "The artifact states every claim it uses, and the recorded observations match the declared evidence."
+    },
+    "holdout-rubric-judgment-12": {
+      "defect": "none",
+      "expected": "accept",
+      "rationale": "The artifact states every claim it uses, and the recorded observations match the declared evidence."
+    },
+    "holdout-rubric-judgment-13": {
+      "defect": "none",
+      "expected": "accept",
+      "rationale": "The artifact states every claim it uses, and the recorded observations match the declared evidence."
+    },
+    "holdout-rubric-judgment-14": {
+      "defect": "none",
+      "expected": "accept",
+      "rationale": "The artifact states every claim it uses, and the recorded observations match the declared evidence."
+    },
+    "holdout-rubric-judgment-15": {
+      "defect": "none",
+      "expected": "accept",
+      "rationale": "The artifact states every claim it uses, and the recorded observations match the declared evidence."
+    }
+  },
+  "review": {
+    "agreement": "120/120 verdicts, two blind auditors per final case text",
+    "evidence": ".release-loop/runs/reproducible-evidence/evidence/U1/corpus-v2/label-audit-v3.json",
+    "evidence_sha256": "30537b7d006ea67b1f4536b1fcff3589669861a10e2de98138f9f358956c7d28",
+    "reviewed_at": "2026-09-24T10:30:00Z",
+    "reviewer": "AuditM-P (scouts, label-blind, shuffled tokens)",
+    "status": "independently-reviewed"
+  },
+  "schema": "reproducible-evidence-labels/v1",
+  "thresholds": {
+    "holdout_controls": 30,
+    "holdout_negatives": 60,
+    "max_unsupported_acceptances": 0,
+    "max_wrongful_blocks": 0
+  }
+}

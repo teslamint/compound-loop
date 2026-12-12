@@ -1131,6 +1131,86 @@ EOF
   return $result
 }
 
+write_cutover_plan() {
+  local plan="$1" body="$2"
+  cat >"$plan" <<'EOF'
+---
+schema: plan/v1
+title: Cutover inventory fixture
+type: feat
+status: draft
+date: 2026-09-24
+execution: code
+---
+EOF
+  printf '%s\n' "$body" >>"$plan"
+}
+
+case_41_inventory_marker_requires_section() {
+  local dir plan result=0
+  dir="$(setup_dir)" || return 1
+  plan="$dir/docs/plans/case-41.md"
+  write_cutover_plan "$plan" $'No stateful ceremony in the deliverable; no mutation/failure-state matrix required.\n\n## Scope\nEmpty claim inventory: no acceptance criterion was added.'
+  PARITY_MODE=0
+  run_validator "$plan"
+  [[ $RV_CODE -eq 1 ]] || { echo "  expected exit 1, got $RV_CODE"; result=1; }
+  assert_contains "$RV_STDERR" "claim inventory" "names missing section" || result=1
+  rm -rf "$dir"
+  return $result
+}
+
+case_42_claim_table_requires_section() {
+  local dir plan result=0
+  dir="$(setup_dir)" || return 1
+  plan="$dir/docs/plans/case-42.md"
+  write_cutover_plan "$plan" $'No stateful ceremony in the deliverable; no mutation/failure-state matrix required.\n\n## Scope\n| ID | Statement | Layer | Obligation | Owner | Gate | Reviewer class |\n|---|---|---|---|---|---|---|\n| C1 | Scope claim | unit | implementation-time | implementer | test | independent-agent |'
+  PARITY_MODE=0
+  run_validator "$plan"
+  [[ $RV_CODE -eq 1 ]] || { echo "  expected exit 1, got $RV_CODE"; result=1; }
+  assert_contains "$RV_STDERR" "claim inventory" "names missing section" || result=1
+  rm -rf "$dir"
+  return $result
+}
+
+case_43_duplicate_inventory_sections_rejected() {
+  local dir plan result=0
+  dir="$(setup_dir)" || return 1
+  plan="$dir/docs/plans/case-43.md"
+  write_cutover_plan "$plan" $'No stateful ceremony in the deliverable; no mutation/failure-state matrix required.\n\n## Claim inventory\n| ID | Statement | Layer | Obligation | Owner | Gate | Reviewer class |\n|---|---|---|---|---|---|---|\n| C1 | Scope claim | unit | implementation-time | implementer | test | independent-agent |\n\n## Claim inventory\n'
+  PARITY_MODE=0
+  run_validator "$plan"
+  [[ $RV_CODE -eq 1 ]] || { echo "  expected exit 1, got $RV_CODE"; result=1; }
+  assert_contains "$RV_STDERR" "claim inventory" "names duplicate section" || result=1
+  rm -rf "$dir"
+  return $result
+}
+
+case_44_nested_fence_inventory_example_rejected() {
+  local dir plan result=0
+  dir="$(setup_dir)" || return 1
+  plan="$dir/docs/plans/case-44.md"
+  write_cutover_plan "$plan" $'No stateful ceremony in the deliverable; no mutation/failure-state matrix required.\n\n## Scope\n````markdown\n```\n## Claim inventory\nEmpty claim inventory: example only\n```\n````'
+  PARITY_MODE=0
+  run_validator "$plan"
+  [[ $RV_CODE -eq 1 ]] || { echo "  expected exit 1, got $RV_CODE"; result=1; }
+  assert_contains "$RV_STDERR" "claim inventory" "names missing section" || result=1
+  rm -rf "$dir"
+  return $result
+}
+
+case_45_malformed_claim_table_outside_section_rejected() {
+  local dir plan result=0
+  dir="$(setup_dir)" || return 1
+  plan="$dir/docs/plans/case-45.md"
+  write_cutover_plan "$plan" $'No stateful ceremony in the deliverable; no mutation/failure-state matrix required.\n\n## Claim inventory\n| ID | Statement | Layer | Obligation | Owner | Gate | Reviewer class |\n|---|---|---|---|---|---|---|\n| C1 | Scope claim | unit | implementation-time | implementer | test | independent-agent |\n\n## Scope\n| ID | Statement |\n|---|---|'
+  PARITY_MODE=0
+  run_validator "$plan"
+  [[ $RV_CODE -eq 1 ]] || { echo "  expected exit 1, got $RV_CODE"; result=1; }
+  assert_contains "$RV_STDERR" "claim inventory" "names declaration outside section" || result=1
+  rm -rf "$dir"
+  return $result
+}
+
 case_40_body_without_probes() {
   local dir plan result=0
   dir="$(setup_dir)" || return 1
@@ -1158,6 +1238,94 @@ EOF
   run_validator "$plan"
   [[ $RV_CODE -eq 0 ]] || { echo "  expected exit 0, got $RV_CODE"; result=1; }
   assert_contains "$RV_STDOUT" "OK:" "stdout OK" || result=1
+  rm -rf "$dir"
+  return $result
+}
+
+case_46_invalid_calendar_date_rejected() {
+  local dir plan result=0
+  dir="$(setup_dir)" || return 1
+  plan="$dir/docs/plans/case-46.md"
+  cat >"$plan" <<'EOF'
+---
+schema: plan/v1
+title: Invalid calendar date
+type: feat
+status: draft
+date: 2026-08-32
+execution: code
+---
+No stateful ceremony in the deliverable; no mutation/failure-state matrix required.
+EOF
+  PARITY_MODE=0
+  run_validator "$plan"
+  [[ $RV_CODE -eq 1 ]] || { echo "  expected exit 1, got $RV_CODE"; result=1; }
+  assert_contains "$RV_STDERR" "not a valid calendar date" "names invalid calendar date" || result=1
+  rm -rf "$dir"
+  return $result
+}
+
+write_terminal_probe_plan() {
+  local plan="$1" status="$2" extra="$3"
+  cat >"$plan" <<EOF
+---
+schema: plan/v1
+title: Post-cutover plan without item 7 sections
+type: refactor
+status: $status
+${extra}date: 2026-12-02
+execution: code
+---
+
+# Plan
+
+## Mutation/failure-state matrix
+
+No stateful ceremony in the deliverable; no mutation/failure-state matrix required.
+EOF
+}
+
+case_47_terminal_plan_skips_item7_contracts() {
+  local dir plan result=0 status
+  dir="$(setup_dir)" || return 1
+  for status in done superseded; do
+    plan="$dir/docs/plans/case-47-$status.md"
+    if [[ $status == done ]]; then
+      write_terminal_probe_plan "$plan" done $'completed_by: abc1234\n'
+    else
+      : >"$dir/docs/plans/case-47-successor.md"
+      write_terminal_probe_plan "$plan" superseded $'superseded_by: docs/plans/case-47-successor.md\n'
+    fi
+    PARITY_MODE=0
+    run_validator "$plan"
+    [[ $RV_CODE -eq 0 ]] || { echo "  $status: expected exit 0, got $RV_CODE: $RV_STDERR"; result=1; }
+  done
+  rm -rf "$dir"
+  return $result
+}
+
+case_48_approved_plan_keeps_item7_contracts() {
+  local dir plan result=0
+  dir="$(setup_dir)" || return 1
+  plan="$dir/docs/plans/case-48.md"
+  write_terminal_probe_plan "$plan" approved ""
+  PARITY_MODE=0
+  run_validator "$plan"
+  [[ $RV_CODE -eq 1 ]] || { echo "  expected exit 1, got $RV_CODE"; result=1; }
+  assert_contains "$RV_STDERR" "no-ceremony sentence beside matrix tables" "matrix rule still applies" || result=1
+  assert_contains "$RV_STDERR" "plan declares no claim inventory section" "inventory rule still applies" || result=1
+  # A list-valued status is not terminal: it keeps item 7 and fails as a non-scalar, never a traceback.
+  plan="$dir/docs/plans/case-48-list.md"
+  write_terminal_probe_plan "$plan" "" ""
+  python3 - "$plan" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]); t = p.read_text()
+p.write_text(t.replace("status: \n", "status:\n  - done\n", 1))
+PY
+  run_validator "$plan"
+  [[ $RV_CODE -eq 1 ]] || { echo "  list status: expected exit 1, got $RV_CODE"; result=1; }
+  assert_contains "$RV_STDERR" "'status' must be a scalar value" "list status reported" || result=1
+  if [[ "$RV_STDERR" == *Traceback* ]]; then echo "  list status: validator crashed"; result=1; fi
   rm -rf "$dir"
   return $result
 }
@@ -1195,6 +1363,14 @@ run_case 37 case_37_extra_cli_argument
 run_case 38 case_38_cwd_print_seal_ambiguity_red
 run_case 39 case_39_body_with_probes
 run_case 40 case_40_body_without_probes
+run_case 41 case_41_inventory_marker_requires_section
+run_case 42 case_42_claim_table_requires_section
+run_case 43 case_43_duplicate_inventory_sections_rejected
+run_case 44 case_44_nested_fence_inventory_example_rejected
+run_case 45 case_45_malformed_claim_table_outside_section_rejected
+run_case 46 case_46_invalid_calendar_date_rejected
+run_case 47 case_47_terminal_plan_skips_item7_contracts
+run_case 48 case_48_approved_plan_keeps_item7_contracts
 
 echo
 if [[ $FAIL_COUNT -eq 0 ]]; then

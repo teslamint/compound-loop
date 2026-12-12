@@ -1,0 +1,16 @@
+{
+  "overall_correctness": "incorrect",
+  "explanation": "The prior replay/custody, candidate-policy, ordering, engine-profile, freshness, matrix, and carry-forward gaps are closed in the current draft. One blocking interface gap remains: the new review-event CLI still does not define enough per-command inputs and outputs to implement or invoke its core operations without inventing a contract.",
+  "confidence": 0.96,
+  "findings": [
+    {
+      "title": "Close every review-event subcommand interface",
+      "body": "P1 — U2 names eleven public subcommands, but only `allocate`, `bind-manifest`, and `cancel-approval` have concrete command arguments. In particular, `complete` has no defined reviewer-body/result input, `verify-re-review` has no declared linkage inputs or output, `defer` has no fingerprint/rationale contract, and set/verify-gate plus issue/reserve/consume do not define their canonical-requirements encoding, JSON response, or exit statuses. Existing `phase-artifact-integrity.py` cannot supply these semantics because it only initializes, publishes, and compensates. Implementers and U6 consumers would therefore have to invent incompatible CLI shapes, threatening SC4/SC6/SC10, T15–T17, and U2 acceptance. Add exact argv, stdin/file inputs, success JSON, named blocked JSON/stderr behavior, and exit codes for every subcommand.",
+      "priority": 1,
+      "confidence": 0.97,
+      "file_path": "docs/plans/2026-09-22-001-feat-reproducible-evidence-plan.md",
+      "line_start": 325,
+      "line_end": 332
+    }
+  ]
+}

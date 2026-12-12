@@ -1,0 +1,108 @@
+{
+  "schema": "native-omp-assignment-ordering/v1",
+  "scope": "Native OMP transport experiment only; no production event or approval was created.",
+  "unbound": {
+    "actual_return": "{\n  \"state\": \"pending\",\n  \"assignment\": null\n}",
+    "calls": [
+      {
+        "at": 649846.81150575,
+        "bound": false,
+        "released": false
+      },
+      {
+        "at": 649849.519138833,
+        "bound": false,
+        "released": false
+      },
+      {
+        "at": 649851.685274791,
+        "bound": false,
+        "released": false
+      },
+      {
+        "at": 649853.9898515,
+        "bound": false,
+        "released": false
+      },
+      {
+        "at": 649858.276219375,
+        "bound": false,
+        "released": false
+      },
+      {
+        "at": 649861.82310575,
+        "bound": false,
+        "released": false
+      }
+    ],
+    "task_exposed": false
+  },
+  "released": {
+    "actual_return": "{\n  \"result\": \"observed-after-binding-f90149f699abd231e394b239\"\n}",
+    "task": "observed-after-binding-f90149f699abd231e394b239",
+    "transitions": [
+      {
+        "kind": "bind",
+        "at": 649979.407653208
+      },
+      {
+        "kind": "release",
+        "at": 649979.4077045
+      }
+    ],
+    "calls": [
+      {
+        "at": 649986.217937791,
+        "bound": true,
+        "released": true
+      }
+    ],
+    "binding_and_release_before_lookup": true
+  },
+  "same_cell_wait": {
+    "wait_seconds": 20,
+    "outcome": "TimeoutError while agent still running",
+    "actual_callback_observed": [
+      {
+        "at": 650212.752472208,
+        "bound": true,
+        "released": true
+      }
+    ],
+    "transitions": [
+      {
+        "kind": "bind",
+        "at": 650205.375866875
+      },
+      {
+        "kind": "release",
+        "at": 650205.375906083
+      }
+    ],
+    "later_nonblocking_return": "{\n  \"task\": \"same-cell-after-binding-61596a7a0a1167cb4ac30c69\"\n}",
+    "interpretation": "Callback execution occurred before the wait deadline. The timeout does not prove deadlock; its cause is unresolved."
+  },
+  "decision": "Use immediate pending assignment replies and an OMP controller step that yields the Eval cell while native work is pending. Poll the same live handle without resubmitting.",
+  "verification_limits": [
+    "Durable T18 publication is not implemented by this probe.",
+    "Full production observer/archive/restore chain remains a U5/U7 acceptance requirement.",
+    "No Claude or Codex client was started."
+  ],
+  "handle_api_correction": {
+    "observed_callable": [
+      "wait",
+      "send",
+      "cancel",
+      "done"
+    ],
+    "note": "The earlier summary understated the handle surface; the detailed source report lists these members. Cancellation was not exercised."
+  },
+  "bootstrap_recheck": {
+    "namespace_identity": true,
+    "anchor_initially_uninitialized": true,
+    "runner_gate": "_tool_binding_state(user_ns)",
+    "runner_gate_result": "intact",
+    "anchor_identity_after_runner_gate": true,
+    "authentication_claim": false
+  }
+}

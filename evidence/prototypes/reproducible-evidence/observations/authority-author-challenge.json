@@ -1,0 +1,46 @@
+{
+  "gate": {
+    "answer": null,
+    "answer_at": null,
+    "fixture": false,
+    "gate_id": "prototype-review-authority",
+    "gate_issued_at": "2026-09-22T05:08:26Z",
+    "nonce": "013ed6c7d4ba15e185e69323b474a876",
+    "request_sha256": "2849e0773ce699b37b8c660fb47bedcf9c8617afc42843180dea328c95b9b9f0",
+    "reserved_at": "2026-09-22T05:08:26Z",
+    "reviewer": null,
+    "reviewer_class": "human",
+    "session": null
+  },
+  "manifest": {
+    "approval_artifact_reference": {
+      "gate_id": "prototype-review-authority",
+      "gate_issued_at": "2026-09-22T05:08:26Z",
+      "nonce": "013ed6c7d4ba15e185e69323b474a876",
+      "schema": "prototype-gate-receipt/v1"
+    },
+    "baseline_sha256": "7f94deae2f7725a829feb3bae144d13be1211a26",
+    "changed_verification_asset_paths": [
+      "docs/plans/review-authority-prototype.md",
+      ".release-loop/runs/review-authority-prototype/reviews/events/unit-review-authority-prototype-1.md"
+    ],
+    "experiment": 3,
+    "head_sha256": "308230692ac78f8c00db500b4e0e8f64d367ffd1",
+    "required_reviewer_class": "human",
+    "requirement_references": [
+      "spec:2026-09-22-reproducible-evidence-design.md#issue-5",
+      "spec:2026-09-22-reproducible-evidence-design.md#issue-6"
+    ],
+    "review_event": {
+      "event_id": "unit:review-authority-prototype:1",
+      "kind": "unit",
+      "ordinal": 1,
+      "result_path": ".release-loop/runs/review-authority-prototype/reviews/events/unit-review-authority-prototype-1.md",
+      "result_sha256": "16b8ca9a82568d4d7f386b9b4faebb3558073a996cda0a4084caffd7240e10ab",
+      "reviewed_head": "308230692ac78f8c00db500b4e0e8f64d367ffd1",
+      "subject": "review-authority-prototype"
+    },
+    "schema": "prototype-review-manifest/v1",
+    "unit": "review-authority-prototype"
+  }
+}

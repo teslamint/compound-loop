@@ -1,0 +1,19 @@
+{
+  "classification": "NEGATIVE_PROTOCOL_PROBES_ONLY_NOT_HUMAN_APPROVAL",
+  "argv": [
+    "python3",
+    "/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence/evidence/prototypes/reproducible-evidence/authority.py",
+    "verify",
+    "--output",
+    "/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence/.release-loop/runs/reproducible-evidence/.tmp/authority-author-2",
+    "--source-repo",
+    "/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence",
+    "--manifest",
+    "/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence/.release-loop/runs/reproducible-evidence/.tmp/authority-author-2/challenge.json",
+    "--approval-record",
+    "/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence/.release-loop/runs/reproducible-evidence/.tmp/authority-author-2/synthetic-negative.json"
+  ],
+  "returncode": 0,
+  "stdout": "{\n  \"failed\": [],\n  \"output\": \"/Users/teslamint/orca/workspaces/compound-loop/reproducible-evidence/.release-loop/runs/reproducible-evidence/.tmp/authority-author-2\",\n  \"probes\": 11,\n  \"result\": \"pass\"\n}\n",
+  "stderr": ""
+}
