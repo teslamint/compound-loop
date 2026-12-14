@@ -646,5 +646,34 @@ class ApprovalTests(SessionCase):
         self.assertEqual(code, 1, envelope)
 
 
+class BodyFormatTests(unittest.TestCase):
+    """The manifest example every worker prompt shows is one the checker accepts verbatim."""
+
+    def example(self):
+        start = observer_module.BODY_FORMAT.index('{"finding_inventory"')
+        end = observer_module.BODY_FORMAT.index("}", start) + 1
+        return observer_module.BODY_FORMAT[start:end]
+
+    def test_the_prompt_example_is_an_accepted_manifest_line(self):
+        body = (self.example() + "\n\nnotes\n").encode("utf-8")
+        manifest = ef.events._body_manifest(body, "review-body-invalid")
+        self.assertEqual(manifest["outcome"], "clean")
+
+    def test_a_finding_row_written_as_the_prompt_says_is_accepted(self):
+        line = ('{"finding_inventory":[{"fingerprint":"stale-digest-check","severity":"P2","source":"review-body"}],'
+                '"outcome":"actionable","schema":"review-body/v1"}')
+        manifest = ef.events._body_manifest((line + "\nnotes\n").encode("utf-8"), "review-body-invalid")
+        self.assertEqual(manifest["finding_inventory"][0]["severity"], "P2")
+        self.assertIn("ASCII letters, digits, and hyphens", observer_module.BODY_FORMAT)
+
+    def test_the_prompt_names_the_canonical_key_order(self):
+        # A worker copying the example's key order must produce canonical JSON (live
+        # unit:U1:1, 2026-12-14: a schema-first manifest was refused as not canonical).
+        keys = list(json.loads(self.example()))
+        self.assertEqual(keys, sorted(keys))
+        for prompt in (observer_module.WORKER_PROMPT, observer_module.BODY_FORMAT):
+            self.assertIn("finding_inventory, outcome, and schema", prompt)
+
+
 if __name__ == "__main__":
     unittest.main()

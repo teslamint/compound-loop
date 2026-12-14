@@ -477,9 +477,11 @@ STEP_SCHEMA = "native-session-step/v1"
 # worker wrote prose and a code fence before the manifest, so the shape is stated exactly.
 BODY_FORMAT = (
     "Your final reply is the review body. Its first line must be exactly one compact JSON object with exactly the keys "
-    'schema, outcome, and finding_inventory, for example {"schema":"review-body/v1","outcome":"clean","finding_inventory":[]}. '
+    "finding_inventory, outcome, and schema, in that order (keys sorted, no spaces), for example "
+    '{"finding_inventory":[],"outcome":"clean","schema":"review-body/v1"}. '
     "outcome is clean, actionable, or blocked. Each finding_inventory row is "
-    '{"fingerprint":"<short stable id>","severity":"P0|P1|P2|P3","source":"review-body"}. '
+    '{"fingerprint":"<short stable id>","severity":"P0|P1|P2|P3","source":"review-body"}, keys in that sorted order. '
+    "Use only ASCII letters, digits, and hyphens in a fingerprint, and never escape a slash. "
     "Write nothing before that line: no prose, no heading, no code fence. Put your review notes on the following lines. "
     "If the event requires a human reviewer, the controller collects that USER approval separately after your review; "
     "review the event on its merits and do not block for the missing human approval.\n"
