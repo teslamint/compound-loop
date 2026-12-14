@@ -63,6 +63,51 @@ class FakeRunner(object):
         self._tool_binding_state = lambda user_ns: gate
 
 
+class FakeRegistryProxy(object):
+    """Protocol fixture for the omp 19.x prelude tool proxy (measured live on 19.6.0).
+
+    It carries no bridge marker; `tool(fn, name=..., description=...)` writes an
+    entry whose `fn` is the function into the namespace's `__omp_tools__`, which
+    the runner's request handler dispatches from, and `undefine(name)` removes it.
+    """
+
+    def __init__(self, namespace, registers=True, removes=True, undefine_raises=False):
+        self.namespace = namespace
+        self.registers = registers
+        self.removes = removes
+        self.undefine_raises = undefine_raises
+        self.asked = []
+
+    def __call__(self, function, name=None, description=None):
+        if self.registers:
+            entry = type("EvalTool", (), {})()
+            entry.fn = function
+            self.namespace.setdefault("__omp_tools__", {})[name] = entry
+        return function
+
+    def undefine(self, name):
+        if self.undefine_raises:
+            raise RuntimeError("undefine failed")
+        if self.removes:
+            self.namespace.get("__omp_tools__", {}).pop(name, None)
+
+    async def ask(self, payload):
+        self.asked.append(payload)
+
+
+class FakeRunner19(object):
+    """Protocol fixture for the omp 19.x runner: no anchor and no binding gate."""
+
+    def __init__(self, agent, prelude=True, registers=True, removes=True, registry=True, undefine_raises=False):
+        namespace = {"__omp_prelude_loaded__": prelude, "agent": agent}
+        if registry:
+            namespace["__omp_tools__"] = {}
+        self.proxy = FakeRegistryProxy(namespace, registers, removes, undefine_raises)
+        namespace["tool"] = self.proxy
+        self.namespace = namespace
+        self._STATE = type("State", (), {"user_ns": namespace})()
+
+
 class FakeHandle(object):
     """Protocol fixture for AgentHandle; public members match recordings/omp.json.
 
@@ -101,9 +146,9 @@ class FakeAgent(object):
         self.early_assignments = []
         self.calls = []
 
-    # Mirrors the live OMP 18.3.0 Python signature, so a wrong keyword fails here as it does live.
+    # Mirrors the live OMP 19.6.0 Python signature, so a wrong keyword fails here as it does live.
     def __call__(self, prompt, *, agent=None, label=None, schema=None, schema_mode=None, isolated=None,
-                 apply=None, merge=None, tools=None):
+                 apply=None, merge=None, tools=None, model=None):
         self.calls.append({"prompt": prompt, "agent": agent, "tools": list(tools or []),
                            "schema": schema, "schema_mode": schema_mode})
         handle = FakeHandle("child-" + str(len(self.handles) + 1))
@@ -121,7 +166,7 @@ class OmpBase(unittest.TestCase):
         self.agent = FakeAgent(self.proxy)
         self.runs = []
         self.now = datetime.datetime(2099, 1, 1, tzinfo=datetime.timezone.utc)
-        self.patch("resolve_omp_bridge", lambda main=None: {"agent": self.agent, "tool": self.proxy})
+        self.patch("resolve_omp_bridge", lambda version, main=None: {"agent": self.agent, "tool": self.proxy})
         self.patch("load_native_profile", lambda repo: {"executable": "/opt/omp", "version": "omp/18.3.0"})
         self.patch("_replay_runner", lambda repo, progress, manifest: self.runner)
         self.event_id = self.fx.bound_event()
@@ -143,14 +188,18 @@ class OmpBase(unittest.TestCase):
         return self.agent.calls[-1]["tools"]
 
 
+V18 = "omp/18.3.0"
+V19 = "omp/19.6.0"
+
+
 class BridgeTests(unittest.TestCase):
     def resolve(self, **kwargs):
         proxy = FakeProxy()
-        return proxy, observer_module.resolve_omp_bridge(FakeRunner(proxy, lambda *a, **k: None, **kwargs))
+        return proxy, observer_module.resolve_omp_bridge(V18, FakeRunner(proxy, lambda *a, **k: None, **kwargs))
 
-    def refused(self, **kwargs):
+    def refused(self, version, runner):
         with self.assertRaises(Refused) as caught:
-            self.resolve(**kwargs)
+            observer_module.resolve_omp_bridge(version, runner)
         self.assertEqual(caught.exception.diagnostic, "native-runtime-unavailable")
 
     def test_an_intact_anchored_bridge_resolves(self):
@@ -158,18 +207,59 @@ class BridgeTests(unittest.TestCase):
         self.assertIs(bridge["tool"], proxy)
 
     def test_an_unloaded_prelude_is_unavailable(self):
-        self.refused(prelude=False)
+        self.refused(V18, FakeRunner(FakeProxy(), lambda *a, **k: None, prelude=False))
 
     def test_a_broken_runner_gate_is_unavailable(self):
-        self.refused(gate="replaced")
+        self.refused(V18, FakeRunner(FakeProxy(), lambda *a, **k: None, gate="replaced"))
 
     def test_a_tool_that_is_not_the_anchored_bridge_is_unavailable(self):
-        self.refused(anchored=False)
+        self.refused(V18, FakeRunner(FakeProxy(), lambda *a, **k: None, anchored=False))
+
+    def test_an_18x_pin_on_an_anchorless_runner_is_unavailable(self):
+        # The pin selects the anchor check; a runner that drops its anchor cannot opt into the probe.
+        self.refused(V18, FakeRunner19(lambda *a, **k: None))
+
+    def test_a_19x_pin_on_an_anchored_runner_still_runs_the_registry_probe(self):
+        # An intact 18.x anchor cannot stand in for the 19.x probe the pin selects.
+        self.refused(V19, FakeRunner(FakeProxy(), lambda *a, **k: None))
+
+    def test_a_19x_runner_with_the_registry_tool_resolves(self):
+        runner = FakeRunner19(lambda *a, **k: None)
+        bridge = observer_module.resolve_omp_bridge(V19, runner)
+        self.assertIs(bridge["tool"], runner.proxy)
+        self.assertEqual(runner.namespace["__omp_tools__"], {})
+
+    def test_a_19x_tool_that_does_not_register_is_unavailable(self):
+        self.refused(V19, FakeRunner19(lambda *a, **k: None, registers=False))
+
+    def test_a_19x_runner_whose_proxy_leaves_the_probe_is_unavailable(self):
+        self.refused(V19, FakeRunner19(lambda *a, **k: None, removes=False))
+
+    def test_a_19x_runner_without_a_tool_registry_is_unavailable(self):
+        runner = FakeRunner19(lambda *a, **k: None, registry=False)
+        self.refused(V19, runner)
+        # Refused before registering: the probe never enters a registry it created.
+        self.assertNotIn("__omp_tools__", runner.namespace)
+
+    def test_a_refused_probe_leaves_no_tool_behind(self):
+        runner = FakeRunner19(lambda *a, **k: None, removes=False)
+        self.refused(V19, runner)
+        self.assertEqual(runner.namespace["__omp_tools__"], {})
+
+    def test_a_probe_whose_undefine_raises_is_refused_and_removed(self):
+        runner = FakeRunner19(lambda *a, **k: None, undefine_raises=True)
+        self.refused(V19, runner)
+        self.assertEqual(runner.namespace["__omp_tools__"], {})
+
+    def test_a_19x_runner_without_the_prelude_is_unavailable(self):
+        self.refused(V19, FakeRunner19(lambda *a, **k: None, prelude=False))
+
+    def test_an_unmeasured_pinned_version_is_unavailable(self):
+        for version in ("omp/20.0.0", "omp/17.9.9", "19.6.0", "", None):
+            self.refused(version, FakeRunner19(lambda *a, **k: None))
 
     def test_a_kernel_without_runner_state_is_unavailable(self):
-        with self.assertRaises(Refused) as caught:
-            observer_module.resolve_omp_bridge(type("Bare", (), {})())
-        self.assertEqual(caught.exception.diagnostic, "native-runtime-unavailable")
+        self.refused(V19, type("Bare", (), {})())
 
 
 class ProfileTests(unittest.TestCase):
@@ -344,8 +434,18 @@ class StepTests(OmpBase):
         self.assertTrue(self.agent.handles[0]._cancelled)
         self.assertEqual(self.fx.event(self.event_id)["state"], "started")
 
+    def test_the_step_resolves_the_bridge_with_the_pinned_version(self):
+        seen = []
+
+        def bridge(version, main=None):
+            seen.append(version)
+            raise Refused("native-runtime-unavailable", "stop after resolution")
+        self.patch("resolve_omp_bridge", bridge)
+        self.step()
+        self.assertEqual(seen, ["omp/18.3.0"])
+
     def test_an_unavailable_runtime_finishes_blocked_without_dispatch(self):
-        def unavailable(main=None):
+        def unavailable(version, main=None):
             raise Refused("native-runtime-unavailable", "no loaded OMP prelude in this kernel")
         self.patch("resolve_omp_bridge", unavailable)
         step = self.step()

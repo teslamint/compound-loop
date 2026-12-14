@@ -573,28 +573,71 @@ def form_directory(value):
     return value
 
 
-def resolve_omp_bridge(main=None):
-    """Resolve the live agent/tool bindings from the pinned runner-owned kernel state.
+def resolve_omp_bridge(version, main=None):
+    """Resolve the live agent/tool bindings for the pinned omp `version`.
 
-    These private names detect binding mistakes, not hostile same-process code
-    (plan: trusted-orchestrator assumption). Nothing is taken from the caller.
+    The pin, never the runner, selects the check. 18.x compares `tool` with the
+    runner-owned anchor. 19.x has no anchor: its prelude is an ordinary cell and
+    `__omp_tools__` sits in the user namespace, so the registry probe catches a
+    mis-bound `tool` but cannot detect a deliberate shadow. Both detect binding
+    mistakes, not hostile same-process code (plan: trusted-orchestrator
+    assumption). Any other major version is refused. Nothing else is taken from
+    the caller.
     """
     main = main if main is not None else sys.modules.get("__main__")
     state = getattr(main, "_STATE", None)
     user_ns = getattr(state, "user_ns", None)
     if not isinstance(user_ns, dict) or user_ns.get("__omp_prelude_loaded__") is not True:
         refuse("native-runtime-unavailable", "no loaded OMP prelude in this kernel")
-    gate = getattr(main, "_tool_binding_state", None)
-    if not callable(gate) or gate(user_ns) != "intact":
-        refuse("native-runtime-unavailable", "the runner reports the tool binding is not intact")
-    anchor = getattr(main, "_TRUSTED_TOOL_BRIDGE", None)
     tool = user_ns.get("tool")
-    if not isinstance(anchor, dict) or anchor.get("bridge") is not tool or getattr(tool, "__omp_tool_bridge__", None) is not True:
-        refuse("native-runtime-unavailable", "the tool binding does not match the runner-owned anchor")
+    # The pinned profile version selects the check; the runner never selects its own.
+    major = re.fullmatch(r"omp/(\d+)\.\d+\.\d+", str(version))
+    major = int(major.group(1)) if major else None
+    if major == 18:
+        # omp 18.x runner: it anchors the bridge and reports the binding state itself.
+        gate = getattr(main, "_tool_binding_state", None)
+        if not callable(gate) or gate(user_ns) != "intact":
+            refuse("native-runtime-unavailable", "the runner reports the tool binding is not intact")
+        anchor = getattr(main, "_TRUSTED_TOOL_BRIDGE", None)
+        if not isinstance(anchor, dict) or anchor.get("bridge") is not tool or getattr(tool, "__omp_tool_bridge__", None) is not True:
+            refuse("native-runtime-unavailable", "the tool binding does not match the runner-owned anchor")
+    elif major == 19:
+        # omp 19.x runner (measured on 19.6.0): no anchor or gate, and the prelude lives in the
+        # user namespace. The runner dispatches worker tool calls from __omp_tools__, so a `tool`
+        # whose registrations miss that registry is mis-bound. Code in the same namespace can
+        # still fake this, which the trusted-orchestrator assumption already excludes.
+        _probe_tool_registry(user_ns, tool)
+    else:
+        refuse("native-runtime-unavailable", "no bridge check is measured for pinned " + str(version))
     agent = user_ns.get("agent")
     if not callable(agent) or not callable(getattr(tool, "ask", None)):
         refuse("native-runtime-unavailable", "agent or ask is unavailable")
     return {"agent": agent, "tool": tool}
+
+
+def _probe_tool_registry(user_ns, tool):
+    """Register one throwaway tool through `tool`; it must land in, then leave, `__omp_tools__`."""
+    name = "compound_loop_bridge_probe_" + uuid.uuid4().hex[:12]
+
+    def probe():
+        """Bridge resolution probe; removed before resolution returns."""
+        return None
+
+    registry = user_ns.get("__omp_tools__")
+    if not isinstance(registry, dict):
+        # Refuse before registering, so a refused probe never creates or enters a registry.
+        refuse("native-runtime-unavailable", "the prelude has no runner-dispatched tool registry")
+    try:
+        tool(probe, name=name, description="bridge resolution probe")
+        landed = getattr(registry.get(name), "fn", None) is probe
+        tool.undefine(name)
+        left = name in registry
+    except Exception as exc:
+        registry.pop(name, None)
+        refuse("native-runtime-unavailable", "the tool proxy cannot register through the runner registry: " + type(exc).__name__)
+    if not landed or left:
+        registry.pop(name, None)
+        refuse("native-runtime-unavailable", "the tool proxy does not write the runner-dispatched registry")
 
 
 ASK_LABELS = ("Approve", "Decline")
@@ -1774,8 +1817,8 @@ async def step_omp_event(repo, progress_path, event_id, cancel_reason=None, _clo
         if cancel_reason is not None:
             return _step(event_id, "finished", None, {"state": "blocked", "diagnostic": "cancelled", "detail": cancel_reason}, clock)
         try:
-            bridge = resolve_omp_bridge()
             profile = load_native_profile(repo)
+            bridge = resolve_omp_bridge(profile["version"])
             _custody_profile(repo)
         except ArtifactBlocked as exc:
             return _step(event_id, "finished", None, _blocked_exc(exc), clock)
