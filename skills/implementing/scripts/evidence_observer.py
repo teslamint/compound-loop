@@ -624,14 +624,16 @@ def _probe_tool_registry(user_ns, tool):
         return None
 
     registry = user_ns.get("__omp_tools__")
+    if not isinstance(registry, dict):
+        # Refuse before registering, so a refused probe never creates or enters a registry.
+        refuse("native-runtime-unavailable", "the prelude has no runner-dispatched tool registry")
     try:
         tool(probe, name=name, description="bridge resolution probe")
         landed = getattr(registry.get(name), "fn", None) is probe
         tool.undefine(name)
         left = name in registry
     except Exception as exc:
-        if isinstance(registry, dict):
-            registry.pop(name, None)
+        registry.pop(name, None)
         refuse("native-runtime-unavailable", "the tool proxy cannot register through the runner registry: " + type(exc).__name__)
     if not landed or left:
         registry.pop(name, None)

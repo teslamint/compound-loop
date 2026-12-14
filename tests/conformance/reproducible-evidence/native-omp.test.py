@@ -71,10 +71,11 @@ class FakeRegistryProxy(object):
     the runner's request handler dispatches from, and `undefine(name)` removes it.
     """
 
-    def __init__(self, namespace, registers=True, removes=True):
+    def __init__(self, namespace, registers=True, removes=True, undefine_raises=False):
         self.namespace = namespace
         self.registers = registers
         self.removes = removes
+        self.undefine_raises = undefine_raises
         self.asked = []
 
     def __call__(self, function, name=None, description=None):
@@ -85,6 +86,8 @@ class FakeRegistryProxy(object):
         return function
 
     def undefine(self, name):
+        if self.undefine_raises:
+            raise RuntimeError("undefine failed")
         if self.removes:
             self.namespace.get("__omp_tools__", {}).pop(name, None)
 
@@ -95,11 +98,11 @@ class FakeRegistryProxy(object):
 class FakeRunner19(object):
     """Protocol fixture for the omp 19.x runner: no anchor and no binding gate."""
 
-    def __init__(self, agent, prelude=True, registers=True, removes=True, registry=True):
+    def __init__(self, agent, prelude=True, registers=True, removes=True, registry=True, undefine_raises=False):
         namespace = {"__omp_prelude_loaded__": prelude, "agent": agent}
         if registry:
             namespace["__omp_tools__"] = {}
-        self.proxy = FakeRegistryProxy(namespace, registers, removes)
+        self.proxy = FakeRegistryProxy(namespace, registers, removes, undefine_raises)
         namespace["tool"] = self.proxy
         self.namespace = namespace
         self._STATE = type("State", (), {"user_ns": namespace})()
@@ -233,7 +236,20 @@ class BridgeTests(unittest.TestCase):
         self.refused(V19, FakeRunner19(lambda *a, **k: None, removes=False))
 
     def test_a_19x_runner_without_a_tool_registry_is_unavailable(self):
-        self.refused(V19, FakeRunner19(lambda *a, **k: None, registry=False))
+        runner = FakeRunner19(lambda *a, **k: None, registry=False)
+        self.refused(V19, runner)
+        # Refused before registering: the probe never enters a registry it created.
+        self.assertNotIn("__omp_tools__", runner.namespace)
+
+    def test_a_refused_probe_leaves_no_tool_behind(self):
+        runner = FakeRunner19(lambda *a, **k: None, removes=False)
+        self.refused(V19, runner)
+        self.assertEqual(runner.namespace["__omp_tools__"], {})
+
+    def test_a_probe_whose_undefine_raises_is_refused_and_removed(self):
+        runner = FakeRunner19(lambda *a, **k: None, undefine_raises=True)
+        self.refused(V19, runner)
+        self.assertEqual(runner.namespace["__omp_tools__"], {})
 
     def test_a_19x_runner_without_the_prelude_is_unavailable(self):
         self.refused(V19, FakeRunner19(lambda *a, **k: None, prelude=False))
