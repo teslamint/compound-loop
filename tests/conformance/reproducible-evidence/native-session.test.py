@@ -659,6 +659,13 @@ class BodyFormatTests(unittest.TestCase):
         manifest = ef.events._body_manifest(body, "review-body-invalid")
         self.assertEqual(manifest["outcome"], "clean")
 
+    def test_a_finding_row_written_as_the_prompt_says_is_accepted(self):
+        line = ('{"finding_inventory":[{"fingerprint":"stale-digest-check","severity":"P2","source":"review-body"}],'
+                '"outcome":"actionable","schema":"review-body/v1"}')
+        manifest = ef.events._body_manifest((line + "\nnotes\n").encode("utf-8"), "review-body-invalid")
+        self.assertEqual(manifest["finding_inventory"][0]["severity"], "P2")
+        self.assertIn("ASCII letters, digits, and hyphens", observer_module.BODY_FORMAT)
+
     def test_the_prompt_names_the_canonical_key_order(self):
         # A worker copying the example's key order must produce canonical JSON (live
         # unit:U1:1, 2026-12-14: a schema-first manifest was refused as not canonical).

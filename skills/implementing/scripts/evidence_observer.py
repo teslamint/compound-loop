@@ -481,6 +481,7 @@ BODY_FORMAT = (
     '{"finding_inventory":[],"outcome":"clean","schema":"review-body/v1"}. '
     "outcome is clean, actionable, or blocked. Each finding_inventory row is "
     '{"fingerprint":"<short stable id>","severity":"P0|P1|P2|P3","source":"review-body"}, keys in that sorted order. '
+    "Use only ASCII letters, digits, and hyphens in a fingerprint, and never escape a slash. "
     "Write nothing before that line: no prose, no heading, no code fence. Put your review notes on the following lines. "
     "If the event requires a human reviewer, the controller collects that USER approval separately after your review; "
     "review the event on its merits and do not block for the missing human approval.\n"
